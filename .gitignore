@@ -1,0 +1,31 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Runtime user state & logs
+data/
+
+# Packaging outputs
+build/
+dist/
+*.spec
+
+# Large raw video caches & debug preview sheets
+assets/generated_videos/
+assets/sprites/contact_sheet.png
+
+# Local root-level raw photos (kept locally, not tracked)
+/*.jpg
+/*.jpeg
+/*.png
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

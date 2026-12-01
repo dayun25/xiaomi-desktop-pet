@@ -1,0 +1,134 @@
+name: Build Standalone Offline macOS XiaoMi App (Apple Silicon + Intel)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch_label: Apple芯片-M系列
+            artifact_name: xiaomi-macos-arm64
+          - os: macos-15-intel
+            arch_label: Intel芯片
+            artifact_name: xiaomi-macos-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build native offline 小咪.app
+        run: |
+          set -euo pipefail
+          uname -m
+          sw_vers
+          mkdir -p build
+
+          # Generate macOS .icns icon from sprites/icon.png
+          uv run --python 3.12 --no-project --with pillow python -c "from PIL import Image; im = Image.open('assets/sprites/icon.png').convert('RGBA').resize((256, 256), Image.Resampling.LANCZOS); im.save('build/xiaomi.icns', format='ICNS')"
+
+          printf '%s\n' "from app.main import main" "if __name__ == '__main__':" "    raise SystemExit(main())" > build/run_xiaomi.py
+
+          # Use PyQt6 6.10.0 for broad macOS 12+ compatibility on both arm64 & x86_64
+          uv run --python 3.12 --no-project --with "PyQt6==6.10.0" --with pyinstaller pyinstaller \
+            --noconfirm --clean --windowed --onedir \
+            --name "小咪" \
+            --icon "build/xiaomi.icns" \
+            --paths "." \
+            --add-data "assets/manifest.json:assets" \
+            --add-data "assets/sprites:assets/sprites" \
+            --exclude-module PyQt6.QtWebEngineCore \
+            --exclude-module PyQt6.QtWebEngineWidgets \
+            --exclude-module PyQt6.QtMultimedia \
+            --exclude-module PyQt6.QtMultimediaWidgets \
+            --exclude-module PyQt6.QtQuick \
+            --exclude-module PyQt6.QtQml \
+            --exclude-module PyQt6.Qt3DCore \
+            --exclude-module PyQt6.QtBluetooth \
+            --exclude-module PyQt6.QtNfc \
+            --exclude-module PyQt6.QtPositioning \
+            --exclude-module PyQt6.QtSensors \
+            --exclude-module PyQt6.QtSerialPort \
+            --exclude-module PyQt6.QtSql \
+            --exclude-module PyQt6.QtSvg \
+            --exclude-module PyQt6.QtTest \
+            --exclude-module PyQt6.QtXml \
+            --osx-bundle-identifier "com.xiaomi.desktoppet" \
+            build/run_xiaomi.py
+
+          # Remove debug contact sheet if present
+          rm -f "dist/小咪.app/Contents/Resources/assets/sprites/contact_sheet.png"
+          rm -f "dist/小咪.app/Contents/Frameworks/assets/sprites/contact_sheet.png"
+
+          # Hide Dock icon (menu-bar desktop pet) & enable Retina HiDPI
+          /usr/libexec/PlistBuddy -c "Delete :LSUIElement" "dist/小咪.app/Contents/Info.plist" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :LSUIElement bool true" "dist/小咪.app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Delete :NSHighResolutionCapable" "dist/小咪.app/Contents/Info.plist" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :NSHighResolutionCapable bool true" "dist/小咪.app/Contents/Info.plist"
+
+          # Re-apply clean ad-hoc signature after Info.plist edit
+          codesign --force --deep --sign - "dist/小咪.app"
+          codesign --verify --deep --strict "dist/小咪.app"
+
+      - name: Smoke test built 小咪.app on real macOS
+        run: |
+          set -euo pipefail
+          TMP_DATA="$(mktemp -d)"
+          QT_QPA_PLATFORM=offscreen "dist/小咪.app/Contents/MacOS/小咪" --data-dir "$TMP_DATA" &
+          PID=$!
+          for i in $(seq 1 20); do
+            if [ -s "$TMP_DATA/app.log" ]; then
+              break
+            fi
+            sleep 0.5
+          done
+          cat "$TMP_DATA/app.log" || true
+          grep -q "XiaoMi started with manifest=" "$TMP_DATA/app.log"
+          kill "$PID" 2>/dev/null || true
+          wait "$PID" 2>/dev/null || true
+
+      - name: Package DingTalk-ready zip
+        run: |
+          set -euo pipefail
+          STAGE="dist/小咪桌宠-macOS-${{ matrix.arch_label }}"
+          mkdir -p "$STAGE"
+          cp -R "dist/小咪.app" "$STAGE/小咪.app"
+
+          printf '%s\n' \
+            '#!/bin/bash' \
+            'cd "$(dirname "$0")"' \
+            'xattr -cr "小咪.app" 2>/dev/null || true' \
+            'open "小咪.app"' \
+            > "$STAGE/首次点我启动小咪.command"
+          chmod +x "$STAGE/首次点我启动小咪.command"
+
+          printf '%s\n' \
+            '「小咪」桌面宠物 — macOS 纯离线独立版（无需安装任何环境、无需联网）' \
+            '==================================================================' \
+            '' \
+            '1. 首次启动（避开苹果未签名拦截）：' \
+            '   • 解压后，先右键「首次点我启动小咪.command」→ 点「打开」→ 再点一次「打开」。' \
+            '   • 之后直接把「小咪.app」拖进「应用程序 (Applications)」文件夹，随时双击秒开！' \
+            '' \
+            '2. 基本玩法：' \
+            '   • 左键单击小咪：摸头（眯眼蹭蹭 + 飘小心心）' \
+            '   • 左键按住拖动：拎起小咪（松手后自由落体回弹）' \
+            '   • 左键双击小咪：随机触发彩蛋姿势（枕樱桃小枕头 / 大字趴 / 翻肚皮）' \
+            '   • 右键小咪或顶部菜单栏小咪图标：喂食、切换姿势、调整大小、番茄钟/喝水提醒、退出' \
+            > "$STAGE/使用说明.txt"
+
+          cd dist
+          ditto -c -k --sequesterRsrc --keepParent "小咪桌宠-macOS-${{ matrix.arch_label }}" "小咪桌宠-macOS-${{ matrix.arch_label }}.zip"
+          ls -lh "小咪桌宠-macOS-${{ matrix.arch_label }}.zip"
+
+      - name: Upload macOS zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: dist/小咪桌宠-macOS-${{ matrix.arch_label }}.zip

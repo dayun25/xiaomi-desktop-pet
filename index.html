@@ -1,0 +1,2746 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>小咪桌宠 XiaoMi — Windows / macOS / Android 写实桌面宠物</title>
+  <meta name="description" content="基于真实小猫「小咪」实拍照片打造的写实照片风、纯本地离线桌面宠物。现已全面支持 Windows、macOS（M 系列 / Intel）与 Android 全局悬浮窗，12 种写实状态 98 帧透明序列帧，下载即用。" />
+  <meta name="theme-color" content="#FAF6F0" />
+  <meta property="og:title" content="小咪桌宠 XiaoMi — Windows / macOS / Android 写实桌面宠物" />
+  <meta property="og:description" content="把自家小猫「小咪」养在电脑桌面与安卓手机上。实拍写实动画、纯本地离线、下载即用。" />
+  <meta property="og:image" content="./assets/sprites/icon.png" />
+  <link rel="icon" type="image/png" href="./assets/sprites/icon.png" />
+  <style>
+    :root {
+      --bg: #FAF6F0;
+      --bg-warm: #F3ECE2;
+      --surface: #FFFDF9;
+      --surface-soft: #F7F1E8;
+      --ink: #241C16;
+      --ink-secondary: #67584C;
+      --ink-muted: #958577;
+      --border: rgba(58, 43, 31, 0.10);
+      --border-strong: rgba(58, 43, 31, 0.18);
+      --accent: #C7743A;
+      --accent-hover: #AE602A;
+      --accent-soft: #F9EDE2;
+      --cherry: #E06D7A;
+      --cherry-soft: #FCECEF;
+      --sage: #3F8466;
+      --sage-soft: #E8F4EE;
+      --shadow-sm: 0 2px 8px rgba(45, 30, 18, 0.05);
+      --shadow-md: 0 12px 32px rgba(45, 30, 18, 0.08);
+      --shadow-lg: 0 24px 60px rgba(45, 30, 18, 0.11);
+      --radius-sm: 10px;
+      --radius-md: 16px;
+      --radius-lg: 24px;
+      --radius-xl: 30px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Segoe UI", "Noto Sans SC", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --container: 1160px;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      color: var(--ink);
+      background:
+        radial-gradient(900px 500px at 88% -6%, rgba(232, 166, 114, 0.16), transparent 62%),
+        radial-gradient(700px 460px at 6% 12%, rgba(224, 109, 122, 0.09), transparent 60%),
+        var(--bg);
+      line-height: 1.65;
+      overflow-x: hidden;
+    }
+
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    button {
+      font-family: inherit;
+      cursor: pointer;
+    }
+
+    img {
+      display: block;
+      max-width: 100%;
+    }
+
+    .container {
+      width: 100%;
+      max-width: var(--container);
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* ---------- Header ---------- */
+    .site-header {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      background: rgba(250, 246, 240, 0.84);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .header-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 68px;
+      gap: 20px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 11px;
+      font-weight: 700;
+      font-size: 16px;
+      letter-spacing: -0.01em;
+    }
+
+    .brand-avatar {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      object-fit: cover;
+      border: 2px solid #FFFDF9;
+      box-shadow: 0 2px 10px rgba(45, 30, 18, 0.14);
+    }
+
+    .version-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent-hover);
+      font-size: 12px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      border: 1px solid rgba(199, 116, 58, 0.22);
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 26px;
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--ink-secondary);
+    }
+
+    .nav-links a {
+      transition: color 0.18s ease;
+    }
+
+    .nav-links a:hover {
+      color: var(--ink);
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 10px 18px;
+      border-radius: 999px;
+      font-size: 14px;
+      font-weight: 600;
+      border: 1px solid transparent;
+      transition: transform 0.16s ease, background-color 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+      white-space: nowrap;
+    }
+
+    .btn:active {
+      transform: translateY(1px) scale(0.985);
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: #FFFDF9;
+      box-shadow: 0 6px 18px rgba(199, 116, 58, 0.28);
+    }
+
+    .btn-primary:hover {
+      background: var(--accent-hover);
+      box-shadow: 0 10px 24px rgba(199, 116, 58, 0.34);
+      transform: translateY(-1px);
+    }
+
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--ink);
+      border-color: var(--border-strong);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .btn-secondary:hover {
+      background: #FFFFFF;
+      border-color: rgba(58, 43, 31, 0.30);
+      transform: translateY(-1px);
+    }
+
+    .btn-ghost {
+      background: transparent;
+      color: var(--ink-secondary);
+      border-color: transparent;
+      padding: 8px 12px;
+    }
+
+    .btn-ghost:hover {
+      background: rgba(58, 43, 31, 0.05);
+      color: var(--ink);
+    }
+
+    .btn-lg {
+      padding: 13px 24px;
+      font-size: 15px;
+    }
+
+    /* ---------- Hero ---------- */
+    .hero {
+      padding: 52px 0 68px;
+    }
+
+    .hero-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.02fr) minmax(0, 1.08fr);
+      gap: 44px;
+      align-items: center;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 13px;
+      border-radius: 999px;
+      background: var(--sage-soft);
+      color: var(--sage);
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 18px;
+      border: 1px solid rgba(63, 132, 102, 0.18);
+    }
+
+    .eyebrow-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--sage);
+      box-shadow: 0 0 0 4px rgba(63, 132, 102, 0.16);
+    }
+
+    .hero-title {
+      margin: 0 0 18px;
+      font-size: clamp(34px, 4.4vw, 52px);
+      line-height: 1.15;
+      letter-spacing: -0.025em;
+      font-weight: 800;
+      color: var(--ink);
+    }
+
+    .hero-title .highlight {
+      color: var(--accent);
+      position: relative;
+      display: inline-block;
+    }
+
+    .hero-title .highlight::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 4px;
+      height: 10px;
+      background: rgba(224, 109, 122, 0.22);
+      border-radius: 999px;
+      z-index: -1;
+    }
+
+    .hero-desc {
+      margin: 0 0 28px;
+      font-size: 16.5px;
+      color: var(--ink-secondary);
+      max-width: 520px;
+    }
+
+    .hero-cta-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+
+    .hero-meta-note {
+      font-size: 13px;
+      color: var(--ink-muted);
+      margin-bottom: 30px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 14px;
+    }
+
+    .hero-meta-note span {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .hero-stats {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      padding-top: 22px;
+      border-top: 1px solid var(--border);
+    }
+
+    .stat-item {
+      padding: 4px 0;
+    }
+
+    .stat-value {
+      font-size: 20px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+      font-variant-numeric: tabular-nums;
+      line-height: 1.2;
+    }
+
+    .stat-label {
+      font-size: 12.5px;
+      color: var(--ink-muted);
+      margin-top: 3px;
+    }
+
+    /* ---------- Interactive Pet Playground ---------- */
+    .playground-shell {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-xl);
+      box-shadow: var(--shadow-lg);
+      overflow: hidden;
+      position: relative;
+    }
+
+    .desktop-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 16px;
+      background: rgba(247, 241, 232, 0.9);
+      border-bottom: 1px solid var(--border);
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+    }
+
+    .window-dots {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .window-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+    }
+
+    .window-dot.red { background: #ED6A5E; }
+    .window-dot.yellow { background: #F4BF4F; }
+    .window-dot.green { background: #61C554; }
+
+    .stage-status-hud {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+    }
+
+    .hud-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      background: #FFFDF9;
+      border: 1px solid var(--border);
+      font-size: 11.5px;
+      color: var(--ink-secondary);
+    }
+
+    .hud-pill strong {
+      color: var(--ink);
+    }
+
+    .pet-stage {
+      position: relative;
+      height: 340px;
+      background:
+        radial-gradient(280px 180px at 84% 16%, rgba(255, 224, 178, 0.55), transparent 72%),
+        linear-gradient(180deg, #FBF4E9 0%, #F4E8D8 72%, #E9D9C5 72.5%, #E3D0B8 100%);
+      overflow: hidden;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
+    }
+
+    /* Subtle desk decor inside stage */
+    .stage-window-sun {
+      position: absolute;
+      top: 18px;
+      right: 26px;
+      width: 110px;
+      height: 92px;
+      border-radius: 14px;
+      background: linear-gradient(155deg, rgba(255, 253, 247, 0.72), rgba(255, 236, 206, 0.35));
+      border: 1px solid rgba(255, 255, 255, 0.75);
+      box-shadow: inset 0 0 20px rgba(255, 255, 255, 0.6);
+      pointer-events: none;
+    }
+
+    .stage-window-sun::before,
+    .stage-window-sun::after {
+      content: "";
+      position: absolute;
+      background: rgba(226, 205, 180, 0.45);
+    }
+
+    .stage-window-sun::before {
+      left: 50%;
+      top: 0;
+      bottom: 0;
+      width: 1.5px;
+    }
+
+    .stage-window-sun::after {
+      top: 50%;
+      left: 0;
+      right: 0;
+      height: 1.5px;
+    }
+
+    .stage-sticky-note {
+      position: absolute;
+      top: 22px;
+      left: 20px;
+      padding: 10px 13px;
+      border-radius: 12px;
+      background: rgba(255, 253, 249, 0.86);
+      border: 1px solid rgba(58, 43, 31, 0.08);
+      box-shadow: 0 6px 16px rgba(45, 30, 18, 0.06);
+      font-size: 12px;
+      color: var(--ink-secondary);
+      line-height: 1.5;
+      pointer-events: none;
+      backdrop-filter: blur(6px);
+    }
+
+    .stage-sticky-note strong {
+      color: var(--ink);
+      display: block;
+      margin-bottom: 2px;
+      font-size: 12.5px;
+    }
+
+    .stage-state-badge {
+      position: absolute;
+      left: 16px;
+      bottom: 14px;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      background: rgba(36, 28, 22, 0.72);
+      color: #FFFDF9;
+      font-size: 12px;
+      font-weight: 500;
+      backdrop-filter: blur(6px);
+      pointer-events: none;
+    }
+
+    .stage-state-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #8BE0B0;
+    }
+
+    .pet-actor {
+      position: absolute;
+      width: 184px;
+      height: 184px;
+      left: 0;
+      top: 0;
+      cursor: grab;
+      will-change: transform;
+      touch-action: none;
+    }
+
+    .pet-actor.dragging {
+      cursor: grabbing;
+    }
+
+    .pet-sprite-img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      pointer-events: none;
+      user-select: none;
+      -webkit-user-drag: none;
+      filter: drop-shadow(0 6px 10px rgba(45, 30, 18, 0.14));
+      transition: transform 0.12s ease;
+    }
+
+    .pet-bubble {
+      position: absolute;
+      left: 50%;
+      top: 12px;
+      transform: translate(-50%, 6px) scale(0.92);
+      opacity: 0;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: #FFFDF9;
+      border: 1px solid rgba(58, 43, 31, 0.12);
+      box-shadow: 0 8px 20px rgba(45, 30, 18, 0.12);
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink);
+      white-space: nowrap;
+      pointer-events: none;
+      transition: opacity 0.22s ease, transform 0.22s ease;
+      z-index: 6;
+    }
+
+    .pet-bubble.show {
+      opacity: 1;
+      transform: translate(-50%, 0) scale(1);
+    }
+
+    .float-particle {
+      position: absolute;
+      pointer-events: none;
+      z-index: 8;
+      animation: floatUp 1.05s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    @keyframes floatUp {
+      0% {
+        opacity: 0;
+        transform: translate(-50%, 0) scale(0.6);
+      }
+      20% {
+        opacity: 1;
+        transform: translate(-50%, -14px) scale(1.08);
+      }
+      100% {
+        opacity: 0;
+        transform: translate(calc(-50% + var(--dx, 0px)), -68px) scale(0.92);
+      }
+    }
+
+    .playground-controls {
+      padding: 14px 16px;
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .action-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+    }
+
+    .action-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      color: var(--ink);
+      font-size: 12.5px;
+      font-weight: 600;
+      transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.14s ease, color 0.16s ease;
+    }
+
+    .action-pill:hover {
+      background: var(--accent-soft);
+      border-color: rgba(199, 116, 58, 0.3);
+      color: var(--accent-hover);
+      transform: translateY(-1px);
+    }
+
+    .action-pill.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #FFFDF9;
+    }
+
+    .roam-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px dashed rgba(199, 116, 58, 0.45);
+      background: transparent;
+      color: var(--accent-hover);
+      font-size: 12.5px;
+      font-weight: 600;
+      transition: background-color 0.16s ease, color 0.16s ease;
+    }
+
+    .roam-toggle:hover,
+    .roam-toggle.active {
+      background: var(--accent-soft);
+      border-style: solid;
+    }
+
+    /* ---------- Sections ---------- */
+    section.section {
+      padding: 64px 0;
+    }
+
+    .section-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 20px;
+      margin-bottom: 30px;
+      flex-wrap: wrap;
+    }
+
+    .section-kicker {
+      font-size: 12.5px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 6px;
+    }
+
+    .section-title {
+      margin: 0;
+      font-size: clamp(24px, 3vw, 34px);
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      line-height: 1.2;
+    }
+
+    .section-sub {
+      margin: 8px 0 0;
+      font-size: 15px;
+      color: var(--ink-secondary);
+      max-width: 600px;
+    }
+
+    /* ---------- Download Grid ---------- */
+    .download-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .dl-card {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 22px 20px 20px;
+      box-shadow: var(--shadow-sm);
+      transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+    }
+
+    .dl-card:hover {
+      transform: translateY(-3px);
+      box-shadow: var(--shadow-md);
+      border-color: var(--border-strong);
+    }
+
+    .dl-card.recommended {
+      border: 2px solid var(--accent);
+      box-shadow: 0 14px 36px rgba(199, 116, 58, 0.14);
+      background: linear-gradient(180deg, #FFFDF9 0%, #FFF9F3 100%);
+    }
+
+    .rec-badge {
+      position: absolute;
+      top: -12px;
+      right: 18px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: var(--accent);
+      color: #FFFDF9;
+      font-size: 11.5px;
+      font-weight: 700;
+      box-shadow: 0 4px 12px rgba(199, 116, 58, 0.28);
+    }
+
+    .dl-icon-wrap {
+      width: 44px;
+      height: 44px;
+      border-radius: 13px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--ink);
+      margin-bottom: 16px;
+    }
+
+    .dl-card.recommended .dl-icon-wrap {
+      background: var(--accent-soft);
+      color: var(--accent-hover);
+      border-color: rgba(199, 116, 58, 0.22);
+    }
+
+    .dl-title {
+      margin: 0 0 4px;
+      font-size: 17px;
+      font-weight: 700;
+    }
+
+    .dl-subtitle {
+      margin: 0 0 14px;
+      font-size: 13px;
+      color: var(--ink-muted);
+    }
+
+    .dl-specs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 16px;
+    }
+
+    .spec-chip {
+      padding: 3px 8px;
+      border-radius: 7px;
+      background: var(--surface-soft);
+      font-size: 11.5px;
+      color: var(--ink-secondary);
+      font-variant-numeric: tabular-nums;
+      font-weight: 500;
+    }
+
+    .dl-note {
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+      margin: 0 0 18px;
+      flex: 1;
+      line-height: 1.55;
+    }
+
+    .dl-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .dl-actions .btn {
+      width: 100%;
+    }
+
+    .sha-btn {
+      background: transparent;
+      border: none;
+      padding: 4px 0;
+      font-size: 11.5px;
+      color: var(--ink-muted);
+      font-family: var(--font-mono);
+      text-align: center;
+      transition: color 0.16s ease;
+    }
+
+    .sha-btn:hover {
+      color: var(--accent-hover);
+    }
+
+    .release-bar {
+      margin-top: 20px;
+      padding: 14px 20px;
+      border-radius: var(--radius-md);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 13.5px;
+      color: var(--ink-secondary);
+    }
+
+    .release-bar a {
+      color: var(--accent-hover);
+      font-weight: 600;
+    }
+
+    .release-bar a:hover {
+      text-decoration: underline;
+    }
+
+    /* ---------- Sprite Gallery ---------- */
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .filter-btn {
+      padding: 7px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink-secondary);
+      font-size: 13px;
+      font-weight: 600;
+      transition: all 0.16s ease;
+    }
+
+    .filter-btn:hover {
+      border-color: var(--border-strong);
+      color: var(--ink);
+    }
+
+    .filter-btn.active {
+      background: var(--ink);
+      border-color: var(--ink);
+      color: #FFFDF9;
+    }
+
+    .gallery-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .sprite-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+      transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+      cursor: pointer;
+    }
+
+    .sprite-card:hover {
+      transform: translateY(-3px);
+      box-shadow: var(--shadow-md);
+      border-color: rgba(199, 116, 58, 0.32);
+    }
+
+    .sprite-preview {
+      position: relative;
+      height: 170px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background:
+        radial-gradient(120px 60px at 50% 82%, rgba(185, 152, 118, 0.22), transparent 72%),
+        var(--surface-soft);
+      padding: 12px;
+    }
+
+    .sprite-preview img {
+      width: 146px;
+      height: 146px;
+      object-fit: contain;
+      filter: drop-shadow(0 5px 8px rgba(45, 30, 18, 0.12));
+    }
+
+    .sprite-tag {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: rgba(255, 253, 249, 0.9);
+      color: var(--ink-secondary);
+      border: 1px solid var(--border);
+    }
+
+    .sprite-tag.easter {
+      background: var(--cherry-soft);
+      color: var(--cherry);
+      border-color: rgba(224, 109, 122, 0.24);
+    }
+
+    .sprite-live-dot {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--border-strong);
+      transition: background-color 0.16s ease, box-shadow 0.16s ease;
+    }
+
+    .sprite-card.playing .sprite-live-dot {
+      background: var(--sage);
+      box-shadow: 0 0 0 4px rgba(63, 132, 102, 0.18);
+    }
+
+    .sprite-info {
+      padding: 13px 15px 15px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .sprite-name {
+      font-size: 15px;
+      font-weight: 700;
+      margin: 0;
+    }
+
+    .sprite-meta {
+      font-size: 12px;
+      color: var(--ink-muted);
+      font-variant-numeric: tabular-nums;
+      margin-top: 2px;
+    }
+
+    .try-chip {
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 4px 9px;
+      border-radius: 999px;
+      background: var(--surface-soft);
+      color: var(--ink-secondary);
+      transition: background-color 0.16s ease, color 0.16s ease;
+      white-space: nowrap;
+    }
+
+    .sprite-card:hover .try-chip {
+      background: var(--accent-soft);
+      color: var(--accent-hover);
+    }
+
+    /* ---------- Features Bento ---------- */
+    .features-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .feature-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 24px 22px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .feature-icon {
+      width: 40px;
+      height: 40px;
+      border-radius: 12px;
+      background: var(--accent-soft);
+      color: var(--accent-hover);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 14px;
+    }
+
+    .feature-card.cherry .feature-icon {
+      background: var(--cherry-soft);
+      color: var(--cherry);
+    }
+
+    .feature-card.sage .feature-icon {
+      background: var(--sage-soft);
+      color: var(--sage);
+    }
+
+    .feature-card h3 {
+      margin: 0 0 8px;
+      font-size: 17px;
+      font-weight: 700;
+    }
+
+    .feature-card p {
+      margin: 0;
+      font-size: 14px;
+      color: var(--ink-secondary);
+      line-height: 1.65;
+    }
+
+    /* ---------- Setup Guide ---------- */
+    .guide-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-xl);
+      padding: 28px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .guide-tabs {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 5px;
+      background: var(--surface-soft);
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      margin-bottom: 24px;
+    }
+
+    .guide-tab {
+      padding: 8px 18px;
+      border-radius: 999px;
+      border: none;
+      background: transparent;
+      color: var(--ink-secondary);
+      font-size: 13.5px;
+      font-weight: 600;
+      transition: all 0.16s ease;
+    }
+
+    .guide-tab.active {
+      background: var(--surface);
+      color: var(--ink);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .guide-panel {
+      display: none;
+    }
+
+    .guide-panel.active {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .step-card {
+      padding: 20px;
+      border-radius: var(--radius-md);
+      background: var(--bg);
+      border: 1px solid var(--border);
+    }
+
+    .step-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: var(--accent);
+      color: #FFFDF9;
+      font-size: 13px;
+      font-weight: 700;
+      margin-bottom: 12px;
+    }
+
+    .step-card h4 {
+      margin: 0 0 6px;
+      font-size: 15.5px;
+      font-weight: 700;
+    }
+
+    .step-card p {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--ink-secondary);
+    }
+
+    code.inline-code {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      padding: 2px 6px;
+      border-radius: 6px;
+      background: rgba(58, 43, 31, 0.07);
+      color: var(--ink);
+      word-break: break-all;
+    }
+
+    .guide-callout {
+      margin-top: 20px;
+      padding: 14px 18px;
+      border-radius: var(--radius-md);
+      background: var(--accent-soft);
+      border: 1px solid rgba(199, 116, 58, 0.22);
+      font-size: 13.5px;
+      color: #6B3D1B;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    /* ---------- Changelog ---------- */
+    .changelog-list {
+      display: grid;
+      gap: 16px;
+    }
+
+    .release-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 22px 24px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .release-card-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+
+    .release-tag-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .release-tag {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 8px;
+      background: var(--ink);
+      color: #FFFDF9;
+    }
+
+    .release-latest-badge {
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+      background: var(--sage-soft);
+      color: var(--sage);
+    }
+
+    .release-title {
+      font-size: 17px;
+      font-weight: 700;
+      margin: 0;
+    }
+
+    .release-date {
+      font-size: 13px;
+      color: var(--ink-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .release-bullets {
+      margin: 0;
+      padding-left: 18px;
+      color: var(--ink-secondary);
+      font-size: 14px;
+      display: grid;
+      gap: 6px;
+    }
+
+    /* ---------- Footer ---------- */
+    .site-footer {
+      margin-top: 24px;
+      padding: 36px 0 48px;
+      border-top: 1px solid var(--border);
+      background: rgba(243, 236, 226, 0.55);
+    }
+
+    .footer-inner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+    }
+
+    .footer-meta {
+      font-size: 13.5px;
+      color: var(--ink-secondary);
+    }
+
+    .footer-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 18px;
+      font-size: 13.5px;
+      font-weight: 500;
+      color: var(--ink-secondary);
+    }
+
+    .footer-links a:hover {
+      color: var(--ink);
+    }
+
+    /* ---------- Floating Page-Bottom Roaming Pet ---------- */
+    .roaming-pet {
+      position: fixed;
+      bottom: 0;
+      left: 40px;
+      width: 138px;
+      height: 138px;
+      z-index: 90;
+      display: none;
+      cursor: pointer;
+      user-select: none;
+      pointer-events: auto;
+    }
+
+    .roaming-pet.active {
+      display: block;
+    }
+
+    .roaming-pet img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      filter: drop-shadow(0 6px 12px rgba(36, 28, 22, 0.22));
+      pointer-events: none;
+    }
+
+    .roaming-close {
+      position: absolute;
+      top: 14px;
+      right: 10px;
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      border: 1px solid var(--border);
+      background: rgba(255, 253, 249, 0.92);
+      color: var(--ink-secondary);
+      font-size: 13px;
+      line-height: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      opacity: 0;
+      transition: opacity 0.16s ease;
+    }
+
+    .roaming-pet:hover .roaming-close {
+      opacity: 1;
+    }
+
+    /* ---------- Toast ---------- */
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 28px;
+      transform: translateX(-50%) translateY(14px);
+      padding: 10px 18px;
+      border-radius: 999px;
+      background: var(--ink);
+      color: #FFFDF9;
+      font-size: 13.5px;
+      font-weight: 500;
+      box-shadow: var(--shadow-md);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.22s ease, transform 0.22s ease;
+      z-index: 100;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    /* ---------- Responsive ---------- */
+    @media (max-width: 1040px) {
+      .hero-grid {
+        grid-template-columns: 1fr;
+        gap: 36px;
+      }
+      .download-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .gallery-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+      .features-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 760px) {
+      .nav-links {
+        display: none;
+      }
+      .hero {
+        padding: 32px 0 48px;
+      }
+      .hero-stats {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .pet-stage {
+        height: 300px;
+      }
+      .pet-actor {
+        width: 158px;
+        height: 158px;
+      }
+      .download-grid,
+      .features-grid,
+      .guide-panel.active {
+        grid-template-columns: 1fr;
+      }
+      .gallery-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .guide-box {
+        padding: 20px;
+      }
+      .stage-sticky-note {
+        display: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <!-- Header -->
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="#top" class="brand">
+        <img class="brand-avatar" src="./assets/sprites/icon.png" alt="小咪头像" width="36" height="36" />
+        <span>小咪桌宠</span>
+        <span class="version-pill" id="header-version">v1.0.1</span>
+      </a>
+
+      <nav class="nav-links" aria-label="主导航">
+        <a href="#download">下载中心</a>
+        <a href="#gallery">动作图鉴</a>
+        <a href="#features">核心特性</a>
+        <a href="#guide">安装指南</a>
+        <a href="#changelog">更新日志</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="btn btn-ghost" href="https://github.com/dayun25/xiaomi-desktop-pet" target="_blank" rel="noopener noreferrer" aria-label="GitHub 仓库">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+          </svg>
+          <span>GitHub</span>
+        </a>
+        <a class="btn btn-primary" href="#download">立即下载</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <div class="eyebrow">
+            <span class="eyebrow-dot"></span>
+            <span>现已支持 Windows · macOS · Android 悬浮版</span>
+          </div>
+
+          <h1 class="hero-title">
+            把真实小猫<span class="highlight">小咪</span>，<br />养在电脑与手机上
+          </h1>
+
+          <p class="hero-desc">
+            基于自家小猫「小咪」实拍照片打造的写实照片风轻量桌宠。完整 12 组状态、98 帧透明逐帧动画，支持摸头、干饭、后颈拎起回弹与樱桃小枕头彩蛋，纯本地离线，下载即用。
+          </p>
+
+          <div class="hero-cta-group">
+            <a class="btn btn-primary btn-lg" id="hero-primary-dl" href="https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.0.1/XiaoMi-Pet-v1.0.1-Windows-x64.zip">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+              <span id="hero-primary-label">下载 Windows 独立版</span>
+            </a>
+            <a class="btn btn-secondary btn-lg" href="#download">全部平台安装包</a>
+          </div>
+
+          <div class="hero-meta-note" id="hero-meta-note">
+            <span id="hero-detected-os">已为你匹配当前设备</span>
+            <span>·</span>
+            <span id="hero-version-meta">最新版本 v1.0.1</span>
+            <span>·</span>
+            <span>无需环境配置 · 纯离线</span>
+          </div>
+
+          <div class="hero-stats">
+            <div class="stat-item">
+              <div class="stat-value">三端支持</div>
+              <div class="stat-label">Win / Mac / Android</div>
+            </div>
+            <div class="stat-item">
+              <div class="stat-value">12 组</div>
+              <div class="stat-label">98 帧实拍动画</div>
+            </div>
+            <div class="stat-item">
+              <div class="stat-value">7.6 MB</div>
+              <div class="stat-label">安卓 APK 极轻体积</div>
+            </div>
+            <div class="stat-item">
+              <div class="stat-value">100%</div>
+              <div class="stat-label">纯本地零联网</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Live Interactive XiaoMi Desktop Playground -->
+        <div class="playground-shell" aria-label="在线互动演示台">
+          <div class="desktop-topbar">
+            <div class="window-dots" aria-hidden="true">
+              <span class="window-dot red"></span>
+              <span class="window-dot yellow"></span>
+              <span class="window-dot green"></span>
+              <span style="margin-left: 6px; font-weight: 600; color: var(--ink);">在线试玩 · 真实素材运行中</span>
+            </div>
+            <div class="stage-status-hud">
+              <span class="hud-pill">心情 <strong id="hud-mood">92</strong></span>
+              <span class="hud-pill">亲密 <strong id="hud-affection">18</strong></span>
+            </div>
+          </div>
+
+          <div class="pet-stage" id="pet-stage">
+            <div class="stage-window-sun" aria-hidden="true"></div>
+            <div class="stage-sticky-note">
+              <strong>试试直接撸小咪</strong>
+              单击摸头 · 双击看彩蛋<br />
+              按住拎到半空再松手试试
+            </div>
+
+            <div class="pet-actor" id="pet-actor" role="button" tabindex="0" aria-label="与小咪互动：单击摸头，双击看彩蛋，按住拖动">
+              <div class="pet-bubble" id="pet-bubble">喵~ 欢迎来看小咪</div>
+              <img class="pet-sprite-img" id="pet-sprite-img" src="./assets/sprites/stand/stand_0.png" alt="小咪实时动画" draggable="false" />
+            </div>
+
+            <div class="stage-state-badge">
+              <span class="stage-state-dot"></span>
+              <span id="stage-state-text">当前状态：发呆</span>
+            </div>
+          </div>
+
+          <div class="playground-controls">
+            <div class="action-pills" role="group" aria-label="快捷动作">
+              <button class="action-pill" type="button" data-action="patpat">摸摸头</button>
+              <button class="action-pill" type="button" data-action="feed">喂小鱼干</button>
+              <button class="action-pill" type="button" data-action="walk">散散步</button>
+              <button class="action-pill" type="button" data-action="sleep">打个盹</button>
+              <button class="action-pill" type="button" data-action="easter">随机彩蛋</button>
+            </div>
+            <button class="roam-toggle" type="button" id="roam-toggle">
+              <span>放小咪到网页底部溜达</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Download Center -->
+    <section class="section" id="download">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <div class="section-kicker">DOWNLOAD RELEASES</div>
+            <h2 class="section-title">下载中心 · 选择你的设备</h2>
+            <p class="section-sub">
+              直接同步 GitHub Releases 最新产物，纯离线独立打包，无需安装 Python 或任何第三方依赖。
+            </p>
+          </div>
+          <a class="btn btn-secondary" href="https://github.com/dayun25/xiaomi-desktop-pet/releases" target="_blank" rel="noopener noreferrer">
+            查看全部历史版本 ↗
+          </a>
+        </div>
+
+        <div class="download-grid" id="download-grid">
+          <!-- Windows -->
+          <article class="dl-card" data-platform="windows">
+            <div class="dl-icon-wrap" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M3 5.55 10.35 4.5v7.1H3V5.55Zm8.4-1.2L21 3v8.6h-9.6V4.35ZM3 12.65h7.35v7.05L3 18.65v-6Zm8.4 0H21V21l-9.6-1.35v-7Z" />
+              </svg>
+            </div>
+            <h3 class="dl-title">Windows 电脑</h3>
+            <p class="dl-subtitle">Windows 10 / 11 (64 位 x64)</p>
+            <div class="dl-specs">
+              <span class="spec-chip" data-field="version">v1.0.1</span>
+              <span class="spec-chip" data-field="size">36.9 MB</span>
+              <span class="spec-chip">免安装 ZIP</span>
+            </div>
+            <p class="dl-note">全部解压缩后直接双击 <code class="inline-code">小咪.exe</code>，支持高分屏 DPI 与系统托盘快捷菜单。</p>
+            <div class="dl-actions">
+              <a class="btn btn-primary" data-field="url" href="https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.0.1/XiaoMi-Pet-v1.0.1-Windows-x64.zip">下载 Windows 版</a>
+              <button class="sha-btn" type="button" data-field="sha" data-sha="eef07d0ff53e335cb7f63495eff257f7d41bb03a10a74f8f1e22ec1856d771d3">复制 SHA-256 校验码</button>
+            </div>
+          </article>
+
+          <!-- macOS Apple Silicon -->
+          <article class="dl-card" data-platform="macos-arm">
+            <div class="dl-icon-wrap" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M16.365 12.695c-.022-2.203 1.8-3.266 1.882-3.318-1.027-1.503-2.624-1.703-3.19-1.727-1.345-.137-2.648.795-3.334.795-.695 0-1.745-.777-2.875-.755-1.466.022-2.828.857-3.583 2.172-1.54 2.668-.392 6.608 1.094 8.768.732 1.057 1.601 2.24 2.742 2.198 1.105-.044 1.522-.71 2.857-.71 1.33 0 1.711.71 2.872.687 1.192-.02 1.944-1.073 2.665-2.134.848-1.235 1.195-2.437 1.213-2.5-.027-.011-2.321-.891-2.343-3.576ZM14.173 6.245c.604-.735 1.013-1.751.901-2.775-.87.036-1.933.581-2.556 1.312-.554.64-.104 1.682-.914 2.68.97.075 1.964-.489 2.569-1.217Z" />
+              </svg>
+            </div>
+            <h3 class="dl-title">macOS · Apple 芯片</h3>
+            <p class="dl-subtitle">M1 / M2 / M3 / M4 系列原生</p>
+            <div class="dl-specs">
+              <span class="spec-chip" data-field="version">v1.0.1</span>
+              <span class="spec-chip" data-field="size">30.9 MB</span>
+              <span class="spec-chip">Retina 零残影</span>
+            </div>
+            <p class="dl-note">原生 arm64 打包，支持跨多桌面 Spaces 跟随，首次右键启动脚本即可绕过未签名拦截。</p>
+            <div class="dl-actions">
+              <a class="btn btn-primary" data-field="url" href="https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.0.1/XiaoMi-Pet-v1.0.1-macOS-AppleSilicon.zip">下载 M 系列 Mac 版</a>
+              <button class="sha-btn" type="button" data-field="sha" data-sha="f8c78670221899f0b22319f12d88c89a6522a924b45f3c914f0436f9e08a02a7">复制 SHA-256 校验码</button>
+            </div>
+          </article>
+
+          <!-- macOS Intel -->
+          <article class="dl-card" data-platform="macos-intel">
+            <div class="dl-icon-wrap" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="4" y="4" width="16" height="16" rx="2" />
+                <rect x="9" y="9" width="6" height="6" />
+                <path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3" />
+              </svg>
+            </div>
+            <h3 class="dl-title">macOS · Intel 芯片</h3>
+            <p class="dl-subtitle">老款 Intel 处理器 Mac (x86_64)</p>
+            <div class="dl-specs">
+              <span class="spec-chip" data-field="version">v1.0.1</span>
+              <span class="spec-chip" data-field="size">33.6 MB</span>
+              <span class="spec-chip">macOS 12+</span>
+            </div>
+            <p class="dl-note">与 M 系列版完全一致的高清素材与交互体验，支持 <code class="inline-code">Control + 左键</code> 呼出菜单。</p>
+            <div class="dl-actions">
+              <a class="btn btn-secondary" data-field="url" href="https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.0.1/XiaoMi-Pet-v1.0.1-macOS-Intel.zip">下载 Intel Mac 版</a>
+              <button class="sha-btn" type="button" data-field="sha" data-sha="fe86b098f321321785f4f3d0d253f0df2cf7464a75add24ca3d18b6c7b92491f">复制 SHA-256 校验码</button>
+            </div>
+          </article>
+
+          <!-- Android -->
+          <article class="dl-card" data-platform="android">
+            <div class="dl-icon-wrap" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="6" y="2" width="12" height="20" rx="2.5" />
+                <line x1="12" y1="18" x2="12.01" y2="18" />
+              </svg>
+            </div>
+            <h3 class="dl-title">Android 悬浮版</h3>
+            <p class="dl-subtitle">全局透明悬浮窗 · 原生 Kotlin</p>
+            <div class="dl-specs">
+              <span class="spec-chip" data-field="version">v1.0.1</span>
+              <span class="spec-chip" data-field="size">7.6 MB</span>
+              <span class="spec-chip" style="background: var(--sage-soft); color: var(--sage);">APK 直装</span>
+            </div>
+            <p class="dl-note">在手机桌面、微信、浏览器上方自由散步，支持单击摸头、双击彩蛋、长按菜单与通知栏一键喂食。</p>
+            <div class="dl-actions">
+              <a class="btn btn-primary" data-field="url" href="https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.0.1/XiaoMi-Pet-v1.0.1-Android.apk">下载 Android APK</a>
+              <button class="sha-btn" type="button" data-field="sha" data-sha="924fdeef67df7675de43c5706af10bf89f10049e5e78e712233387a50138861f">复制 SHA-256 校验码</button>
+            </div>
+          </article>
+        </div>
+
+        <div class="release-bar">
+          <span id="release-sync-status">当前展示版本：<strong>v1.0.1</strong>（已内置校验信息，页面加载时会自动查询 GitHub 最新 Release）</span>
+          <span>
+            遇到问题？<a href="https://github.com/dayun25/xiaomi-desktop-pet/issues" target="_blank" rel="noopener noreferrer">提交反馈 Issue</a>
+          </span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 12-State Sprite Gallery -->
+    <section class="section" id="gallery">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <div class="section-kicker">ANIMATION SHOWCASE</div>
+            <h2 class="section-title">12 组实拍写实动作图鉴</h2>
+            <p class="section-sub">
+              鼠标悬停或点击卡片即可预览真实序列帧动画，点击「去演示台试玩」立刻让顶部的小咪做出对应动作。
+            </p>
+          </div>
+          <div class="filter-bar">
+            <button class="filter-btn active" type="button" data-filter="all">全部 (12)</button>
+            <button class="filter-btn" type="button" data-filter="daily">日常 (4)</button>
+            <button class="filter-btn" type="button" data-filter="interact">互动物理 (5)</button>
+            <button class="filter-btn" type="button" data-filter="easter">实拍彩蛋 (3)</button>
+            <button class="filter-btn" type="button" id="toggle-all-play">全部动起来</button>
+          </div>
+        </div>
+
+        <div class="gallery-grid" id="gallery-grid"></div>
+      </div>
+    </section>
+
+    <!-- Features Bento -->
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <div class="section-kicker">WHY XIAOMI PET</div>
+            <h2 class="section-title">轻量不打扰，细节却满满当当</h2>
+            <p class="section-sub">从写实抠图到透明窗口残影修复，每一个细节都围绕「长期陪伴办公桌」打磨。</p>
+          </div>
+        </div>
+
+        <div class="features-grid">
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 20h9" />
+                <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+              </svg>
+            </div>
+            <h3>真实照片 × 防滑步逐帧动画</h3>
+            <p>不是简笔画或像素块——以自家小咪实拍为基底，经恒速抽帧与 <code class="inline-code">birefnet-general</code> 精细去背，四肢迈步与呼吸自然贴地。</p>
+          </article>
+
+          <article class="feature-card cherry">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z" />
+              </svg>
+            </div>
+            <h3>自然物理手感与随机彩蛋</h3>
+            <p>左键摸头会眯眼蹭蹭并飘出粉红小心心；按住后颈拎起来悬空蹬腿，松手重力落体回弹；双击解锁樱桃小枕头、大字趴与翻肚皮。</p>
+          </article>
+
+          <article class="feature-card sage">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+                <path d="m9 12 2 2 4-4" />
+              </svg>
+            </div>
+            <h3>100% 纯本地离线与隐私安心</h3>
+            <p>客户端完全不发网络请求、无需账号登录、无广告弹窗与遥测追踪。所有互动记录仅存在你自己的设备本地。</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="3" width="20" height="14" rx="2" />
+                <line x1="8" y1="21" x2="16" y2="21" />
+                <line x1="12" y1="17" x2="12" y2="21" />
+              </svg>
+            </div>
+            <h3>桌面 & 手机三端全覆盖</h3>
+            <p>Windows / macOS 按物理像素锐利渲染、零阴影残影；Android 原生 <code class="inline-code">WindowManager</code> 悬浮窗（7.6 MB）可在任意 App 上方自由散步。</p>
+          </article>
+
+          <article class="feature-card cherry">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10" />
+                <polyline points="12 6 12 12 16 14" />
+              </svg>
+            </div>
+            <h3>轻巧办公搭子：番茄钟 & 喝水提醒</h3>
+            <p>电脑右键小咪 / 系统托盘，或安卓长按小咪 / 下拉状态栏，即可开启番茄专注、喝水提醒、缩放比例调整与一键喂小鱼干。</p>
+          </article>
+
+          <article class="feature-card sage">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="16 18 22 12 16 6" />
+                <polyline points="8 6 2 12 8 18" />
+              </svg>
+            </div>
+            <h3>开源可定制你自己的毛孩子</h3>
+            <p>仓库开放完整 PyQt6 客户端、Android 原生 Kotlin 悬浮端、AI 首尾帧生成与本地自动抠图流水线，轻松把你家猫狗搬上屏幕。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- First-Run Guide -->
+    <section class="section" id="guide">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <div class="section-kicker">QUICK START</div>
+            <h2 class="section-title">首次启动指南（30 秒上手）</h2>
+            <p class="section-sub">开源个人应用未购买商业签名证书，按下面对应系统的提示操作即可一键放行。</p>
+          </div>
+        </div>
+
+        <div class="guide-box">
+          <div class="guide-tabs" role="tablist" aria-label="系统启动教程">
+            <button class="guide-tab active" type="button" role="tab" aria-selected="true" data-tab="windows">Windows 指南</button>
+            <button class="guide-tab" type="button" role="tab" aria-selected="false" data-tab="macos">macOS 指南（必看）</button>
+            <button class="guide-tab" type="button" role="tab" aria-selected="false" data-tab="android">Android 指南</button>
+          </div>
+
+          <div class="guide-panel active" data-panel="windows">
+            <div class="step-card">
+              <span class="step-num">1</span>
+              <h4>完整解压缩 ZIP</h4>
+              <p>右键下载的 <code class="inline-code">XiaoMi-Pet-*-Windows-x64.zip</code>，选择「全部解压缩」到本地文件夹（请勿直接在压缩包预览里双击）。</p>
+            </div>
+            <div class="step-card">
+              <span class="step-num">2</span>
+              <h4>双击运行「小咪.exe」</h4>
+              <p>进入解压目录双击 <code class="inline-code">小咪.exe</code>。若 Windows SmartScreen 弹出未签名提示，点「更多信息 → 仍要运行」即可。</p>
+            </div>
+            <div class="step-card">
+              <span class="step-num">3</span>
+              <h4>开始互动与设置</h4>
+              <p>小咪会出现在桌面右下角。右键小咪或右下角系统托盘图标，可喂食、切姿势、调整缩放比例或开启番茄钟。</p>
+            </div>
+          </div>
+
+          <div class="guide-panel" data-panel="macos">
+            <div class="step-card">
+              <span class="step-num">1</span>
+              <h4>按芯片下载并解压</h4>
+              <p>点击屏幕左上角苹果图标 →「关于本机」确认芯片：M1–M4 选 Apple 芯片版，老款 Intel Mac 选 Intel 版。</p>
+            </div>
+            <div class="step-card">
+              <span class="step-num">2</span>
+              <h4>首次右键启动脚本</h4>
+              <p>解压后<strong>右键</strong>（或双指轻点）<code class="inline-code">首次点我启动小咪.command</code> → 点「打开」→ 弹窗再点「打开」，自动解除系统隔离拦截。</p>
+            </div>
+            <div class="step-card">
+              <span class="step-num">3</span>
+              <h4>拖入「应用程序」秒开</h4>
+              <p>首次成功启动后，把 <code class="inline-code">小咪.app</code> 拖进应用程序文件夹即可随时双击秒开；支持右键或 <code class="inline-code">Control + 左键</code> 呼出菜单。</p>
+            </div>
+          </div>
+
+          <div class="guide-panel" data-panel="android">
+            <div class="step-card">
+              <span class="step-num">1</span>
+              <h4>下载安装 APK（7.6 MB）</h4>
+              <p>在手机上直接安装 <code class="inline-code">XiaoMi-Pet-v1.0.1-Android.apk</code>，按系统提示允许安装未知来源应用。</p>
+            </div>
+            <div class="step-card">
+              <span class="step-num">2</span>
+              <h4>开启悬浮窗并召唤小咪</h4>
+              <p>打开 App 按提示开启「悬浮窗权限」，随后点击「召唤小咪到桌面」，小咪即可悬浮在微信、浏览器等任意界面上方。</p>
+            </div>
+            <div class="step-card">
+              <span class="step-num">3</span>
+              <h4>触屏手势与保活建议</h4>
+              <p>单击摸头、双击彩蛋、拖动拎起落体、长按唤出快捷菜单；建议开启通知权限与「电池无限制」避免切后台被系统清理。</p>
+            </div>
+          </div>
+
+          <div class="guide-callout">
+            <span>想从源码运行或定制自己的宠物？克隆仓库后使用 <code class="inline-code">uv sync &amp;&amp; uv run python -m app.main</code> 即可本地启动。</span>
+            <button class="btn btn-secondary" type="button" id="copy-dev-cmd" style="padding: 7px 14px; font-size: 12.5px;">复制开发启动命令</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Changelog -->
+    <section class="section" id="changelog">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <div class="section-kicker">RELEASE NOTES</div>
+            <h2 class="section-title">版本更新日志</h2>
+            <p class="section-sub">自动同步 GitHub Releases 发布记录，透明记录每一次修复与打磨。</p>
+          </div>
+        </div>
+
+        <div class="changelog-list" id="changelog-list"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Footer -->
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="brand">
+        <img class="brand-avatar" src="./assets/sprites/icon.png" alt="小咪" width="32" height="32" style="width: 32px; height: 32px;" />
+        <div>
+          <div style="font-size: 14.5px; font-weight: 700;">小咪桌宠 · XiaoMi Desktop Pet</div>
+          <div class="footer-meta">为真实的小猫小咪而做 · 由 GitHub Pages 静态托管</div>
+        </div>
+      </div>
+
+      <div class="footer-links">
+        <a href="https://github.com/dayun25/xiaomi-desktop-pet" target="_blank" rel="noopener noreferrer">GitHub 源码</a>
+        <a href="https://github.com/dayun25/xiaomi-desktop-pet/releases" target="_blank" rel="noopener noreferrer">Releases 下载</a>
+        <a href="https://github.com/dayun25/xiaomi-desktop-pet/actions" target="_blank" rel="noopener noreferrer">自动构建 Actions</a>
+        <a href="https://github.com/dayun25/xiaomi-desktop-pet/issues" target="_blank" rel="noopener noreferrer">问题反馈</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Optional Floating Page-Bottom Roaming XiaoMi -->
+  <div class="roaming-pet" id="roaming-pet" aria-label="网页底部散步的小咪，点击摸头">
+    <button class="roaming-close" id="roaming-close" type="button" title="收起小咪" aria-label="收起小咪">×</button>
+    <img id="roaming-img" src="./assets/sprites/walk_right/walk_right_0.png" alt="散步中的小咪" draggable="false" />
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const REPO = "dayun25/xiaomi-desktop-pet";
+      const RELEASES_API = `https://api.github.com/repos/${REPO}/releases?per_page=6`;
+      const ACTIONS_ANDROID_URL = `https://github.com/${REPO}/actions/workflows/build-android.yml`;
+
+      // Complete manifest embedded so page works identically on GitHub Pages, local HTTP, and file://
+      const SPRITE_STATES = {
+        stand: {
+          label: "发呆",
+          category: "daily",
+          tag: "日常",
+          fps: 5.0,
+          loop: true,
+          move_vx: 0,
+          frames: Array.from({ length: 10 }, (_, i) => `./assets/sprites/stand/stand_${i}.png`)
+        },
+        walk_right: {
+          label: "向右散步",
+          category: "daily",
+          tag: "日常",
+          fps: 11.0,
+          loop: true,
+          move_vx: 48,
+          frames: Array.from({ length: 14 }, (_, i) => `./assets/sprites/walk_right/walk_right_${i}.png`)
+        },
+        walk_left: {
+          label: "向左散步",
+          category: "daily",
+          tag: "日常",
+          fps: 11.0,
+          loop: true,
+          move_vx: -48,
+          frames: Array.from({ length: 14 }, (_, i) => `./assets/sprites/walk_left/walk_left_${i}.png`)
+        },
+        sleep: {
+          label: "打盹",
+          category: "daily",
+          tag: "日常",
+          fps: 4.0,
+          loop: true,
+          move_vx: 0,
+          frames: Array.from({ length: 8 }, (_, i) => `./assets/sprites/sleep/sleep_${i}.png`)
+        },
+        patpat: {
+          label: "摸头享受",
+          category: "interact",
+          tag: "互动",
+          fps: 7.5,
+          loop: false,
+          repeat: 1,
+          move_vx: 0,
+          frames: Array.from({ length: 10 }, (_, i) => `./assets/sprites/patpat/patpat_${i}.png`)
+        },
+        feed: {
+          label: "干饭",
+          category: "interact",
+          tag: "互动",
+          fps: 7.5,
+          loop: false,
+          repeat: 1,
+          move_vx: 0,
+          frames: Array.from({ length: 10 }, (_, i) => `./assets/sprites/feed/feed_${i}.png`)
+        },
+        drag: {
+          label: "被拎起",
+          category: "interact",
+          tag: "物理",
+          fps: 8.0,
+          loop: true,
+          move_vx: 0,
+          frames: Array.from({ length: 10 }, (_, i) => `./assets/sprites/drag/drag_${i}.png`)
+        },
+        fall: {
+          label: "下落",
+          category: "interact",
+          tag: "物理",
+          fps: 6.0,
+          loop: true,
+          move_vx: 0,
+          frames: Array.from({ length: 2 }, (_, i) => `./assets/sprites/fall/fall_${i}.png`)
+        },
+        sulk: {
+          label: "小脾气",
+          category: "interact",
+          tag: "互动",
+          fps: 3.0,
+          loop: false,
+          repeat: 2,
+          move_vx: 0,
+          frames: Array.from({ length: 2 }, (_, i) => `./assets/sprites/sulk/sulk_${i}.png`)
+        },
+        easter_pillow: {
+          label: "枕樱桃小枕头",
+          category: "easter",
+          tag: "彩蛋",
+          fps: 2.5,
+          loop: true,
+          move_vx: 0,
+          frames: Array.from({ length: 6 }, (_, i) => `./assets/sprites/easter_pillow/easter_pillow_${i}.png`)
+        },
+        easter_sploot: {
+          label: "大字趴",
+          category: "easter",
+          tag: "彩蛋",
+          fps: 3.0,
+          loop: true,
+          move_vx: 0,
+          frames: Array.from({ length: 6 }, (_, i) => `./assets/sprites/easter_sploot/easter_sploot_${i}.png`)
+        },
+        easter_belly: {
+          label: "翻肚皮",
+          category: "easter",
+          tag: "彩蛋",
+          fps: 3.0,
+          loop: true,
+          move_vx: 0,
+          frames: Array.from({ length: 6 }, (_, i) => `./assets/sprites/easter_belly/easter_belly_${i}.png`)
+        }
+      };
+
+      const FALLBACK_RELEASES = [
+        {
+          tag_name: "v1.0.1",
+          name: "小咪桌面宠物 v1.0.1（Windows / macOS / Android）",
+          published_at: "2026-12-01T08:19:52Z",
+          html_url: `https://github.com/${REPO}/releases/tag/v1.0.1`,
+          highlights: [
+            "新增 Android 原生全局悬浮桌宠（7.6 MB APK）：支持在微信/浏览器等任意 App 上方散步、单击摸头、双击彩蛋、拖拽落体、长按菜单与状态栏快捷操作",
+            "修复 macOS 透明窗口阴影残影，走路与睡觉切换更干净利落",
+            "按物理像素 devicePixelRatio 锐利渲染，Mac Retina 与 Windows 高缩放下更清晰",
+            "新增 macOS 多桌面 Spaces 跨空间跟随与 Control + 左键菜单支持"
+          ],
+          assets: [
+            {
+              name: "XiaoMi-Pet-v1.0.1-Android.apk",
+              size: 7984980,
+              browser_download_url: `https://github.com/${REPO}/releases/download/v1.0.1/XiaoMi-Pet-v1.0.1-Android.apk`,
+              digest: "sha256:924fdeef67df7675de43c5706af10bf89f10049e5e78e712233387a50138861f"
+            },
+            {
+              name: "XiaoMi-Pet-v1.0.1-Windows-x64.zip",
+              size: 38724502,
+              browser_download_url: `https://github.com/${REPO}/releases/download/v1.0.1/XiaoMi-Pet-v1.0.1-Windows-x64.zip`,
+              digest: "sha256:eef07d0ff53e335cb7f63495eff257f7d41bb03a10a74f8f1e22ec1856d771d3"
+            },
+            {
+              name: "XiaoMi-Pet-v1.0.1-macOS-AppleSilicon.zip",
+              size: 32416110,
+              browser_download_url: `https://github.com/${REPO}/releases/download/v1.0.1/XiaoMi-Pet-v1.0.1-macOS-AppleSilicon.zip`,
+              digest: "sha256:f8c78670221899f0b22319f12d88c89a6522a924b45f3c914f0436f9e08a02a7"
+            },
+            {
+              name: "XiaoMi-Pet-v1.0.1-macOS-Intel.zip",
+              size: 35190407,
+              browser_download_url: `https://github.com/${REPO}/releases/download/v1.0.1/XiaoMi-Pet-v1.0.1-macOS-Intel.zip`,
+              digest: "sha256:fe86b098f321321785f4f3d0d253f0df2cf7464a75add24ca3d18b6c7b92491f"
+            }
+          ]
+        },
+        {
+          tag_name: "v1.0.0",
+          name: "小咪桌面宠物 v1.0.0",
+          published_at: "2026-12-01T08:06:42Z",
+          html_url: `https://github.com/${REPO}/releases/tag/v1.0.0`,
+          highlights: [
+            "首发 12 组状态 / 98 帧写实透明序列动画，恒速防滑步真四肢行走",
+            "完整贴地彩蛋姿态：枕樱桃小枕头、大字趴、翻肚皮与飞机耳小脾气",
+            "后颈跟手拖拽 + 重力落体回弹、摸头飘小心心、番茄钟与喝水提醒",
+            "提供 Windows 与 macOS 双架构纯离线免安装独立包"
+          ],
+          assets: []
+        }
+      ];
+
+      // ---------- Utilities ----------
+      const toastEl = document.getElementById("toast");
+      let toastTimer = null;
+      function showToast(msg) {
+        toastEl.textContent = msg;
+        toastEl.classList.add("show");
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toastEl.classList.remove("show"), 2300);
+      }
+
+      function formatMB(bytes) {
+        if (!bytes || isNaN(bytes)) return "";
+        return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+      }
+
+      function formatDate(iso) {
+        if (!iso) return "";
+        const d = new Date(iso);
+        if (isNaN(d.getTime())) return "";
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, "0");
+        const day = String(d.getDate()).padStart(2, "0");
+        return `${y}-${m}-${day}`;
+      }
+
+      function stripShaPrefix(digest) {
+        if (!digest) return "";
+        return digest.replace(/^sha256:/i, "");
+      }
+
+      function detectPlatform() {
+        const ua = navigator.userAgent || "";
+        const plat = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
+        if (/Android/i.test(ua)) return "android";
+        if (/Mac/i.test(plat) || /Macintosh/i.test(ua)) {
+          // Best-effort Apple Silicon detection via WebGL renderer
+          try {
+            const canvas = document.createElement("canvas");
+            const gl = canvas.getContext("webgl") || canvas.getContext("experimental-webgl");
+            const dbg = gl && gl.getExtension("WEBGL_debug_renderer_info");
+            const renderer = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : "";
+            if (/Intel/i.test(renderer)) return "macos-intel";
+          } catch (_) {}
+          return "macos-arm";
+        }
+        return "windows";
+      }
+
+      function preloadStateFrames(stateKey) {
+        const state = SPRITE_STATES[stateKey];
+        if (!state || state._preloaded) return;
+        state._preloaded = true;
+        state.frames.forEach((src) => {
+          const img = new Image();
+          img.src = src;
+        });
+      }
+
+      // ---------- Hero Interactive Pet Playground ----------
+      const stageEl = document.getElementById("pet-stage");
+      const actorEl = document.getElementById("pet-actor");
+      const spriteImg = document.getElementById("pet-sprite-img");
+      const bubbleEl = document.getElementById("pet-bubble");
+      const stateTextEl = document.getElementById("stage-state-text");
+      const hudMoodEl = document.getElementById("hud-mood");
+      const hudAffectionEl = document.getElementById("hud-affection");
+
+      const pet = {
+        state: "stand",
+        frameIdx: 0,
+        frameTimer: 0,
+        repeatsLeft: 0,
+        x: 160,
+        y: 0,
+        vy: 0,
+        dragging: false,
+        dragPointerId: null,
+        dragStartX: 0,
+        dragStartY: 0,
+        dragOffsetX: 0,
+        dragOffsetY: 0,
+        dragMoved: false,
+        dropPeakY: 0,
+        aiTimer: 3.4,
+        mood: 92,
+        affection: 18,
+        lastTapTime: 0,
+        bubbleTimer: null,
+        lockedUntil: 0
+      };
+
+      function getStageBounds() {
+        const sw = stageEl.clientWidth || 520;
+        const sh = stageEl.clientHeight || 340;
+        const aw = actorEl.offsetWidth || 184;
+        const ah = actorEl.offsetHeight || 184;
+        return {
+          sw,
+          sh,
+          aw,
+          ah,
+          floorY: sh - ah - 18,
+          minX: 8,
+          maxX: Math.max(8, sw - aw - 8)
+        };
+      }
+
+      function renderPetTransform() {
+        actorEl.style.transform = `translate3d(${Math.round(pet.x)}px, ${Math.round(pet.y)}px, 0)`;
+      }
+
+      function showBubble(text, ms = 2200) {
+        bubbleEl.textContent = text;
+        bubbleEl.classList.add("show");
+        clearTimeout(pet.bubbleTimer);
+        pet.bubbleTimer = setTimeout(() => bubbleEl.classList.remove("show"), ms);
+      }
+
+      function spawnParticle(kind = "heart") {
+        const b = getStageBounds();
+        const el = document.createElement("div");
+        el.className = "float-particle";
+        const px = pet.x + b.aw * (0.38 + Math.random() * 0.24);
+        const py = pet.y + b.ah * 0.28;
+        el.style.left = `${px}px`;
+        el.style.top = `${py}px`;
+        el.style.setProperty("--dx", `${Math.round((Math.random() - 0.5) * 34)}px`);
+        if (kind === "heart") {
+          el.innerHTML = `<svg width="20" height="20" viewBox="0 0 24 24" fill="#E06D7A"><path d="M12 21s-6.7-4.35-9.33-8.28C.6 9.65 2.02 5.2 5.9 4.26c2.16-.52 4.37.3 6.1 2.04 1.73-1.74 3.94-2.56 6.1-2.04 3.88.94 5.3 5.39 3.23 8.46C18.7 16.65 12 21 12 21Z"/></svg>`;
+        } else {
+          el.innerHTML = `<svg width="22" height="22" viewBox="0 0 24 24" fill="#C7743A"><path d="M21 12c-2.6-3.1-5.8-4.5-9.5-4.5-2.6 0-5.1.9-7.1 2.5L2 8.2v7.6l2.4-1.8c2 1.6 4.5 2.5 7.1 2.5 3.7 0 6.9-1.4 9.5-4.5Z"/><circle cx="15.5" cy="11" r="1.2" fill="#FFFDF9"/></svg>`;
+        }
+        stageEl.appendChild(el);
+        setTimeout(() => el.remove(), 1100);
+      }
+
+      function setPetState(nextKey, { bubbleText = "", lockSec = 0 } = {}) {
+        const cfg = SPRITE_STATES[nextKey];
+        if (!cfg) return;
+        preloadStateFrames(nextKey);
+        pet.state = nextKey;
+        pet.frameIdx = 0;
+        pet.frameTimer = 0;
+        pet.repeatsLeft = cfg.loop ? 0 : (cfg.repeat || 1);
+        spriteImg.src = cfg.frames[0];
+        stateTextEl.textContent = `当前状态：${cfg.label}`;
+        if (bubbleText) showBubble(bubbleText);
+        if (lockSec > 0) {
+          pet.lockedUntil = performance.now() + lockSec * 1000;
+        }
+      }
+
+      function updateHud() {
+        hudMoodEl.textContent = String(Math.min(100, Math.max(0, pet.mood)));
+        hudAffectionEl.textContent = String(pet.affection);
+      }
+
+      function triggerPat() {
+        const msgs = ["呼噜呼噜~", "再摸摸小脑袋~", "眯眼睛享受中...", "喵呜，好舒服~"];
+        setPetState("patpat", { bubbleText: msgs[Math.floor(Math.random() * msgs.length)], lockSec: 2.2 });
+        pet.mood = Math.min(100, pet.mood + 2);
+        pet.affection += 1;
+        updateHud();
+        spawnParticle("heart");
+        setTimeout(() => spawnParticle("heart"), 180);
+      }
+
+      function triggerFeed() {
+        const msgs = ["啊呜！小鱼干真香~", "舔嘴吧唧吧唧~", "干饭猫最快乐！"];
+        setPetState("feed", { bubbleText: msgs[Math.floor(Math.random() * msgs.length)], lockSec: 2.6 });
+        pet.mood = Math.min(100, pet.mood + 3);
+        pet.affection += 2;
+        updateHud();
+        spawnParticle("fish");
+        setTimeout(() => spawnParticle("heart"), 260);
+      }
+
+      function triggerRandomEaster() {
+        const list = [
+          { key: "easter_pillow", msg: "靠着樱桃小枕头歇会儿~" },
+          { key: "easter_sploot", msg: "摊成一张暖呼呼猫饼~" },
+          { key: "easter_belly", msg: "给你看软软的小肚皮~" }
+        ];
+        const pick = list[Math.floor(Math.random() * list.length)];
+        setPetState(pick.key, { bubbleText: pick.msg, lockSec: 5.5 });
+      }
+
+      function initPlayground() {
+        const b = getStageBounds();
+        pet.x = Math.round((b.sw - b.aw) * 0.52);
+        pet.y = b.floorY;
+        renderPetTransform();
+        ["stand", "walk_left", "walk_right", "patpat", "drag", "fall"].forEach(preloadStateFrames);
+      }
+
+      actorEl.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0 && e.pointerType === "mouse") return;
+        e.preventDefault();
+        actorEl.setPointerCapture(e.pointerId);
+        const rect = stageEl.getBoundingClientRect();
+        pet.dragging = true;
+        pet.dragPointerId = e.pointerId;
+        pet.dragMoved = false;
+        pet.dragStartX = e.clientX;
+        pet.dragStartY = e.clientY;
+        pet.dragOffsetX = e.clientX - rect.left - pet.x;
+        pet.dragOffsetY = e.clientY - rect.top - pet.y;
+        pet.dropPeakY = pet.y;
+        pet.vy = 0;
+      });
+
+      actorEl.addEventListener("pointermove", (e) => {
+        if (!pet.dragging || e.pointerId !== pet.dragPointerId) return;
+        const dist = Math.hypot(e.clientX - pet.dragStartX, e.clientY - pet.dragStartY);
+        if (!pet.dragMoved && dist > 6) {
+          pet.dragMoved = true;
+          actorEl.classList.add("dragging");
+          setPetState("drag", { bubbleText: "诶诶诶，拎着后颈了！" });
+        }
+        if (pet.dragMoved) {
+          const rect = stageEl.getBoundingClientRect();
+          const b = getStageBounds();
+          pet.x = Math.max(b.minX, Math.min(b.maxX, e.clientX - rect.left - pet.dragOffsetX));
+          pet.y = Math.max(-18, Math.min(b.floorY, e.clientY - rect.top - pet.dragOffsetY));
+          if (pet.y < pet.dropPeakY) pet.dropPeakY = pet.y;
+          renderPetTransform();
+        }
+      });
+
+      function finishPointer(e) {
+        if (!pet.dragging || e.pointerId !== pet.dragPointerId) return;
+        pet.dragging = false;
+        actorEl.classList.remove("dragging");
+        try { actorEl.releasePointerCapture(e.pointerId); } catch (_) {}
+
+        if (pet.dragMoved) {
+          const b = getStageBounds();
+          if (pet.y < b.floorY - 6) {
+            pet.vy = 20;
+            setPetState("fall");
+          } else {
+            pet.y = b.floorY;
+            setPetState("stand", { bubbleText: "平安着陆~" });
+          }
+        } else {
+          const now = performance.now();
+          if (now - pet.lastTapTime < 310) {
+            pet.lastTapTime = 0;
+            triggerRandomEaster();
+          } else {
+            pet.lastTapTime = now;
+            triggerPat();
+          }
+        }
+      }
+
+      actorEl.addEventListener("pointerup", finishPointer);
+      actorEl.addEventListener("pointercancel", finishPointer);
+      actorEl.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          triggerPat();
+        }
+      });
+
+      document.querySelectorAll(".action-pill[data-action]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const act = btn.dataset.action;
+          const b = getStageBounds();
+          pet.y = b.floorY;
+          pet.vy = 0;
+          renderPetTransform();
+          if (act === "patpat") triggerPat();
+          else if (act === "feed") triggerFeed();
+          else if (act === "walk") {
+            const dir = pet.x > (b.minX + b.maxX) / 2 ? "walk_left" : "walk_right";
+            setPetState(dir, { bubbleText: "出去巡逻一圈~", lockSec: 3.6 });
+          } else if (act === "sleep") {
+            setPetState("sleep", { bubbleText: "呼呼... 眯一小会儿", lockSec: 5.0 });
+          } else if (act === "easter") {
+            triggerRandomEaster();
+          }
+        });
+      });
+
+      window.addEventListener("resize", () => {
+        const b = getStageBounds();
+        pet.x = Math.max(b.minX, Math.min(b.maxX, pet.x));
+        if (!pet.dragging && pet.state !== "fall") pet.y = b.floorY;
+        renderPetTransform();
+      });
+
+      // Main animation loop for Hero pet + Roaming pet + Gallery active cards
+      const galleryAnimators = new Set();
+      let roamingActive = false;
+      const roamingEl = document.getElementById("roaming-pet");
+      const roamingImg = document.getElementById("roaming-img");
+      const roamToggleBtn = document.getElementById("roam-toggle");
+      const roamState = {
+        x: 36,
+        dir: 1,
+        mode: "walk_right",
+        frameIdx: 0,
+        frameTimer: 0,
+        patUntil: 0
+      };
+
+      function setRoamActive(on) {
+        roamingActive = on;
+        roamingEl.classList.toggle("active", on);
+        roamToggleBtn.classList.toggle("active", on);
+        roamToggleBtn.querySelector("span").textContent = on ? "收起底部散步小咪" : "放小咪到网页底部溜达";
+        if (on) {
+          ["walk_left", "walk_right", "patpat"].forEach(preloadStateFrames);
+          showToast("小咪已放到网页底边散步，点她可以摸头~");
+        }
+      }
+
+      roamToggleBtn.addEventListener("click", () => setRoamActive(!roamingActive));
+      document.getElementById("roaming-close").addEventListener("click", (e) => {
+        e.stopPropagation();
+        setRoamActive(false);
+      });
+      roamingEl.addEventListener("click", () => {
+        roamState.mode = "patpat";
+        roamState.frameIdx = 0;
+        roamState.frameTimer = 0;
+        roamState.patUntil = performance.now() + 1450;
+        showToast("呼噜呼噜~ 底部的小咪被摸得很开心！");
+      });
+
+      let lastTs = performance.now();
+      function tick(now) {
+        const dt = Math.min(0.05, (now - lastTs) / 1000);
+        lastTs = now;
+
+        // 1. Hero pet animation & physics
+        const cfg = SPRITE_STATES[pet.state];
+        if (cfg) {
+          pet.frameTimer += dt;
+          const interval = 1 / (cfg.fps || 6);
+          if (pet.frameTimer >= interval) {
+            pet.frameTimer -= interval;
+            pet.frameIdx += 1;
+            if (pet.frameIdx >= cfg.frames.length) {
+              if (cfg.loop) {
+                pet.frameIdx = 0;
+              } else if (pet.repeatsLeft > 1) {
+                pet.repeatsLeft -= 1;
+                pet.frameIdx = 0;
+              } else {
+                setPetState("stand");
+              }
+            }
+            const curCfg = SPRITE_STATES[pet.state];
+            if (curCfg && curCfg.frames[pet.frameIdx]) {
+              spriteImg.src = curCfg.frames[pet.frameIdx];
+            }
+          }
+
+          const b = getStageBounds();
+          if (!pet.dragging) {
+            if (pet.state === "fall") {
+              pet.vy += 1250 * dt;
+              pet.y += pet.vy * dt;
+              if (pet.y >= b.floorY) {
+                pet.y = b.floorY;
+                const dropHeight = b.floorY - pet.dropPeakY;
+                pet.vy = 0;
+                spriteImg.style.transform = "scale(1.06, 0.93)";
+                setTimeout(() => { spriteImg.style.transform = ""; }, 130);
+                if (dropHeight > b.sh * 0.34 && Math.random() < 0.65) {
+                  setPetState("sulk", { bubbleText: "哼！差点摔到本咪尾巴！", lockSec: 2.2 });
+                } else {
+                  setPetState("stand", { bubbleText: "轻巧落地~" });
+                }
+              }
+              renderPetTransform();
+            } else if (cfg.move_vx) {
+              pet.x += cfg.move_vx * dt;
+              if (pet.x <= b.minX) {
+                pet.x = b.minX;
+                setPetState("walk_right");
+              } else if (pet.x >= b.maxX) {
+                pet.x = b.maxX;
+                setPetState("walk_left");
+              }
+              renderPetTransform();
+            }
+
+            // Gentle autonomous AI
+            if (now > pet.lockedUntil && pet.state !== "fall") {
+              pet.aiTimer -= dt;
+              if (pet.aiTimer <= 0) {
+                pet.aiTimer = 3.2 + Math.random() * 3.8;
+                const r = Math.random();
+                if (r < 0.34) setPetState("stand");
+                else if (r < 0.62) setPetState("walk_right");
+                else if (r < 0.88) setPetState("walk_left");
+                else setPetState("sleep");
+              }
+            }
+          }
+        }
+
+        // 2. Floating bottom roaming pet
+        if (roamingActive) {
+          if (roamState.mode === "patpat" && now > roamState.patUntil) {
+            roamState.mode = roamState.dir > 0 ? "walk_right" : "walk_left";
+            roamState.frameIdx = 0;
+          }
+          const rCfg = SPRITE_STATES[roamState.mode];
+          roamState.frameTimer += dt;
+          if (roamState.frameTimer >= 1 / rCfg.fps) {
+            roamState.frameTimer = 0;
+            roamState.frameIdx = (roamState.frameIdx + 1) % rCfg.frames.length;
+            roamingImg.src = rCfg.frames[roamState.frameIdx];
+          }
+          if (roamState.mode !== "patpat") {
+            const maxX = Math.max(20, window.innerWidth - 150);
+            roamState.x += roamState.dir * 52 * dt;
+            if (roamState.x >= maxX) {
+              roamState.x = maxX;
+              roamState.dir = -1;
+              roamState.mode = "walk_left";
+            } else if (roamState.x <= 12) {
+              roamState.x = 12;
+              roamState.dir = 1;
+              roamState.mode = "walk_right";
+            }
+            roamingEl.style.left = `${Math.round(roamState.x)}px`;
+          }
+        }
+
+        // 3. Active gallery cards
+        galleryAnimators.forEach((anim) => {
+          const gCfg = SPRITE_STATES[anim.key];
+          anim.timer += dt;
+          if (anim.timer >= 1 / gCfg.fps) {
+            anim.timer = 0;
+            anim.idx = (anim.idx + 1) % gCfg.frames.length;
+            anim.img.src = gCfg.frames[anim.idx];
+          }
+        });
+
+        requestAnimationFrame(tick);
+      }
+
+      // ---------- Build 12-State Gallery ----------
+      const galleryGrid = document.getElementById("gallery-grid");
+      const galleryCards = [];
+      let allGalleryPlaying = false;
+
+      Object.entries(SPRITE_STATES).forEach(([key, cfg]) => {
+        const card = document.createElement("article");
+        card.className = "sprite-card";
+        card.dataset.category = cfg.category;
+        card.innerHTML = `
+          <div class="sprite-preview">
+            <span class="sprite-tag ${cfg.category === "easter" ? "easter" : ""}">${cfg.tag}</span>
+            <span class="sprite-live-dot" title="动画预览指示灯"></span>
+            <img src="${cfg.frames[0]}" alt="${cfg.label}" loading="lazy" />
+          </div>
+          <div class="sprite-info">
+            <div>
+              <h3 class="sprite-name">${cfg.label}</h3>
+              <div class="sprite-meta">${cfg.frames.length} 帧 · ${cfg.fps} FPS</div>
+            </div>
+            <span class="try-chip">试玩</span>
+          </div>
+        `;
+
+        const imgEl = card.querySelector("img");
+        const animator = { key, img: imgEl, idx: 0, timer: 0 };
+
+        function startCardAnim() {
+          preloadStateFrames(key);
+          card.classList.add("playing");
+          galleryAnimators.add(animator);
+        }
+
+        function stopCardAnim() {
+          if (allGalleryPlaying) return;
+          card.classList.remove("playing");
+          galleryAnimators.delete(animator);
+          animator.idx = 0;
+          imgEl.src = cfg.frames[0];
+        }
+
+        card.addEventListener("mouseenter", startCardAnim);
+        card.addEventListener("mouseleave", stopCardAnim);
+        card.addEventListener("click", () => {
+          const b = getStageBounds();
+          pet.y = b.floorY;
+          pet.vy = 0;
+          renderPetTransform();
+          setPetState(key, { bubbleText: `正在演示：${cfg.label}`, lockSec: 4.2 });
+          document.getElementById("top").scrollIntoView({ behavior: "smooth" });
+        });
+
+        galleryCards.push({ card, startCardAnim, stopCardAnim, animator });
+        galleryGrid.appendChild(card);
+      });
+
+      document.querySelectorAll(".filter-btn[data-filter]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll(".filter-btn[data-filter]").forEach((b) => b.classList.remove("active"));
+          btn.classList.add("active");
+          const filter = btn.dataset.filter;
+          galleryCards.forEach(({ card }) => {
+            card.style.display = (filter === "all" || card.dataset.category === filter) ? "" : "none";
+          });
+        });
+      });
+
+      const toggleAllPlayBtn = document.getElementById("toggle-all-play");
+      toggleAllPlayBtn.addEventListener("click", () => {
+        allGalleryPlaying = !allGalleryPlaying;
+        toggleAllPlayBtn.classList.toggle("active", allGalleryPlaying);
+        toggleAllPlayBtn.textContent = allGalleryPlaying ? "暂停全部" : "全部动起来";
+        galleryCards.forEach(({ startCardAnim, stopCardAnim }) => {
+          if (allGalleryPlaying) startCardAnim();
+          else stopCardAnim();
+        });
+      });
+
+      // ---------- Setup Guide Tabs & Copy ----------
+      document.querySelectorAll(".guide-tab").forEach((tab) => {
+        tab.addEventListener("click", () => {
+          const target = tab.dataset.tab;
+          document.querySelectorAll(".guide-tab").forEach((t) => {
+            t.classList.toggle("active", t === tab);
+            t.setAttribute("aria-selected", String(t === tab));
+          });
+          document.querySelectorAll(".guide-panel").forEach((p) => {
+            p.classList.toggle("active", p.dataset.panel === target);
+          });
+        });
+      });
+
+      function copyText(text, okMsg) {
+        if (!text) return;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(() => showToast(okMsg)).catch(() => fallbackCopy(text, okMsg));
+        } else {
+          fallbackCopy(text, okMsg);
+        }
+      }
+
+      function fallbackCopy(text, okMsg) {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand("copy");
+          showToast(okMsg);
+        } catch (_) {
+          showToast("复制失败，请手动复制");
+        }
+        ta.remove();
+      }
+
+      document.getElementById("copy-dev-cmd").addEventListener("click", () => {
+        copyText("uv sync && uv run python -m app.main", "已复制开发态启动命令");
+      });
+
+      document.querySelectorAll(".sha-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const sha = btn.dataset.sha;
+          if (!sha) return;
+          copyText(sha, `已复制 SHA-256：${sha.slice(0, 12)}...`);
+        });
+      });
+
+      // ---------- Release Sync & Platform Highlight ----------
+      function extractReleaseBullets(body) {
+        if (!body) return [];
+        const lines = body.split(/\r?\n/);
+        const bullets = [];
+        for (const raw of lines) {
+          const m = raw.trim().match(/^[-*]\s+(.+)$/);
+          if (!m) continue;
+          const clean = m[1]
+            .replace(/\*\*(.+?)\*\*/g, "$1")
+            .replace(/`([^`]+)`/g, "$1")
+            .trim();
+          // Skip repetitive package selection lines already shown in Download cards
+          if (/^(Windows 电脑|Mac（|Android 手机)/.test(clean)) continue;
+          bullets.push(clean);
+        }
+        return bullets.slice(0, 6);
+      }
+
+      function renderChangelog(releases) {
+        const list = document.getElementById("changelog-list");
+        list.innerHTML = "";
+        releases.slice(0, 4).forEach((rel, idx) => {
+          const bullets = rel.highlights && rel.highlights.length
+            ? rel.highlights
+            : extractReleaseBullets(rel.body);
+          const card = document.createElement("article");
+          card.className = "release-card";
+          const itemsHtml = bullets.length
+            ? bullets.map((b) => `<li>${b.replace(/</g, "&lt;")}</li>`).join("")
+            : `<li>点击查看 GitHub Release 完整说明</li>`;
+          card.innerHTML = `
+            <div class="release-card-head">
+              <div class="release-tag-row">
+                <span class="release-tag">${rel.tag_name}</span>
+                ${idx === 0 ? `<span class="release-latest-badge">最新版本</span>` : ""}
+                <h3 class="release-title">${(rel.name || rel.tag_name).replace(/</g, "&lt;")}</h3>
+              </div>
+              <a class="release-date" href="${rel.html_url}" target="_blank" rel="noopener noreferrer">
+                ${formatDate(rel.published_at)} · 查看详情 ↗
+              </a>
+            </div>
+            <ul class="release-bullets">${itemsHtml}</ul>
+          `;
+          list.appendChild(card);
+        });
+      }
+
+      function applyReleaseToCards(latestRelease, detectedOs) {
+        const tag = latestRelease.tag_name || "v1.0.1";
+        document.getElementById("header-version").textContent = tag;
+        document.getElementById("hero-version-meta").textContent = `最新版本 ${tag}`;
+
+        const assets = latestRelease.assets || [];
+        const matched = {
+          windows: assets.find((a) => /windows/i.test(a.name) && /\.(zip|exe)$/i.test(a.name)),
+          "macos-arm": assets.find((a) => /(applesilicon|arm64|m1|m2|m3|m4)/i.test(a.name)),
+          "macos-intel": assets.find((a) => /intel/i.test(a.name) && /mac/i.test(a.name)),
+          android: assets.find((a) => /\.apk$/i.test(a.name))
+        };
+
+        const osLabels = {
+          windows: { hero: "下载 Windows 独立版", detect: "已检测到 Windows 设备" },
+          "macos-arm": { hero: "下载 macOS Apple 芯片版", detect: "已检测到 macOS（推荐 M 系列）" },
+          "macos-intel": { hero: "下载 macOS Intel 芯片版", detect: "已检测到 Intel Mac 设备" },
+          android: { hero: matched.android ? "下载 Android APK" : "获取 Android 悬浮版", detect: "已检测到 Android 手机" }
+        };
+
+        document.querySelectorAll(".dl-card").forEach((card) => {
+          const p = card.dataset.platform;
+          card.classList.toggle("recommended", p === detectedOs);
+          const oldBadge = card.querySelector(".rec-badge");
+          if (oldBadge) oldBadge.remove();
+          if (p === detectedOs) {
+            const badge = document.createElement("span");
+            badge.className = "rec-badge";
+            badge.textContent = "推荐你的设备";
+            card.appendChild(badge);
+          }
+
+          const asset = matched[p];
+          const urlEl = card.querySelector('[data-field="url"]');
+          const verEl = card.querySelector('[data-field="version"]');
+          const sizeEl = card.querySelector('[data-field="size"]');
+          const shaEl = card.querySelector('[data-field="sha"]');
+
+          if (asset) {
+            if (urlEl) {
+              urlEl.href = asset.browser_download_url;
+              urlEl.removeAttribute("target");
+              if (p === "android") {
+                urlEl.textContent = "下载 Android APK";
+                urlEl.className = "btn btn-primary";
+              }
+            }
+            if (verEl) verEl.textContent = tag;
+            if (sizeEl) sizeEl.textContent = formatMB(asset.size);
+            const sha = stripShaPrefix(asset.digest);
+            if (shaEl && sha) {
+              shaEl.dataset.sha = sha;
+              shaEl.style.visibility = "visible";
+              shaEl.textContent = "复制 SHA-256 校验码";
+            }
+          } else if (p === "android" && urlEl) {
+            urlEl.href = ACTIONS_ANDROID_URL;
+          }
+        });
+
+        // Update Hero primary CTA for detected OS
+        const heroBtn = document.getElementById("hero-primary-dl");
+        const heroLabel = document.getElementById("hero-primary-label");
+        const heroDetect = document.getElementById("hero-detected-os");
+        const chosenAsset = matched[detectedOs] || matched.windows;
+        const labelInfo = osLabels[detectedOs] || osLabels.windows;
+
+        heroDetect.textContent = labelInfo.detect;
+        if (chosenAsset) {
+          heroBtn.href = chosenAsset.browser_download_url;
+          heroLabel.textContent = `${labelInfo.hero} (${formatMB(chosenAsset.size)})`;
+        } else if (detectedOs === "android") {
+          heroBtn.href = ACTIONS_ANDROID_URL;
+          heroBtn.target = "_blank";
+          heroLabel.textContent = labelInfo.hero;
+        }
+
+        // Sync setup guide default tab to user's OS
+        const tabMap = { windows: "windows", "macos-arm": "macos", "macos-intel": "macos", android: "android" };
+        const guideTab = document.querySelector(`.guide-tab[data-tab="${tabMap[detectedOs] || "windows"}"]`);
+        if (guideTab) guideTab.click();
+      }
+
+      async function syncGitHubReleases(detectedOs) {
+        // Immediate render from fallback so page never flickers or blocks
+        applyReleaseToCards(FALLBACK_RELEASES[0], detectedOs);
+        renderChangelog(FALLBACK_RELEASES);
+
+        try {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 5000);
+          const res = await fetch(RELEASES_API, {
+            headers: { Accept: "application/vnd.github+json" },
+            signal: ctrl.signal
+          });
+          clearTimeout(timer);
+          if (!res.ok) return;
+          const data = await res.json();
+          if (!Array.isArray(data) || data.length === 0) return;
+
+          const latest = data.find((r) => !r.draft && !r.prerelease) || data[0];
+          applyReleaseToCards(latest, detectedOs);
+          renderChangelog(data.filter((r) => !r.draft));
+          const totalDownloads = (latest.assets || []).reduce((sum, a) => sum + (a.download_count || 0), 0);
+          const statusEl = document.getElementById("release-sync-status");
+          statusEl.innerHTML = `已实时同步 GitHub 最新版本 <strong>${latest.tag_name}</strong>（发布于 ${formatDate(latest.published_at)}${totalDownloads > 0 ? ` · 当前版本下载 ${totalDownloads} 次` : ""}）`;
+        } catch (_) {
+          // Silently retain built-in fallback release data
+        }
+      }
+
+      // Boot
+      const detectedOs = detectPlatform();
+      initPlayground();
+      syncGitHubReleases(detectedOs);
+      requestAnimationFrame(tick);
+    })();
+  </script>
+</body>
+</html>

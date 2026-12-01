@@ -1,0 +1,55 @@
+name: Deploy XiaoMi Release Page to GitHub Pages
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "index.html"
+      - "assets/manifest.json"
+      - "assets/sprites/**"
+      - ".github/workflows/deploy-pages.yml"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Assemble clean static site bundle
+        run: |
+          set -euo pipefail
+          rm -rf _site
+          mkdir -p _site/assets/sprites
+          cp index.html _site/index.html
+          cp assets/manifest.json _site/assets/manifest.json
+          cp -R assets/sprites/. _site/assets/sprites/
+          rm -f _site/assets/sprites/contact_sheet.png
+          touch _site/.nojekyll
+          du -sh _site
+
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: "_site"
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

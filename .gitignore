@@ -8,7 +8,7 @@ __pycache__/
 .pytest_cache/
 
 # Runtime user state & logs
-data/
+/data/
 
 # Packaging outputs
 build/

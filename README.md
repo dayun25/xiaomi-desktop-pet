@@ -1,30 +1,32 @@
 # 小咪（XiaoMi）写实专属轻量桌面宠物
 
-基于自家小猫「**小咪**」实拍照片打造的**写实照片风、纯本地离线、跨平台（Windows / macOS）**轻量桌面宠物（Python 3.12 + PyQt6），附带完整的 AI 视频生成、本地抠图补帧、自动化验收与双端打包流水线。
+基于自家小猫「**小咪**」实拍照片打造的**写实照片风、纯本地离线、跨平台（Windows / macOS / Android）**轻量桌宠（桌面端 Python 3.12 + PyQt6，安卓端原生 Kotlin 全局悬浮窗），附带完整的 AI 视频生成、本地抠图补帧、自动化验收与三端打包流水线。
 
 ## 下载安装包（纯离线独立版，免环境配置）
 
 👉 **[前往 Releases 下载页（查看全部历史版本）](https://github.com/dayun25/xiaomi-desktop-pet/releases)** · **[最新版直达（Latest）](https://github.com/dayun25/xiaomi-desktop-pet/releases/latest)**
 
-| 适用电脑 | 最新版直链（`v1.0.0`） | 体积 | 首次启动方式 |
+| 适用设备 | 最新版直链（`v1.0.1`） | 体积 | 首次启动方式 |
 | :--- | :--- | :---: | :--- |
-| **Windows 电脑** | [XiaoMi-Pet-v1.0.0-Windows-x64.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.0.0/XiaoMi-Pet-v1.0.0-Windows-x64.zip) | 38.6 MB | 全部解压缩 → 双击 `小咪.exe` |
-| **Mac（Apple M1–M4 芯片）** | [XiaoMi-Pet-v1.0.0-macOS-AppleSilicon.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.0.0/XiaoMi-Pet-v1.0.0-macOS-AppleSilicon.zip) | 32.3 MB | 解压 → 右键 `首次点我启动小咪.command` 点「打开」，之后拖入应用程序双击 `小咪.app` |
-| **Mac（Intel 芯片）** | [XiaoMi-Pet-v1.0.0-macOS-Intel.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.0.0/XiaoMi-Pet-v1.0.0-macOS-Intel.zip) | 35.1 MB | 同上 |
+| **Android 手机（全局悬浮版）** | [XiaoMi-Pet-v1.0.1-Android.apk](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.0.1/XiaoMi-Pet-v1.0.1-Android.apk) | 7.6 MB | 直接安装 → 开启「悬浮窗权限」→ 点击「召唤小咪到桌面」 |
+| **Windows 电脑** | [XiaoMi-Pet-v1.0.1-Windows-x64.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.0.1/XiaoMi-Pet-v1.0.1-Windows-x64.zip) | 38.7 MB | 全部解压缩 → 双击 `小咪.exe` |
+| **Mac（Apple M1–M4 芯片）** | [XiaoMi-Pet-v1.0.1-macOS-AppleSilicon.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.0.1/XiaoMi-Pet-v1.0.1-macOS-AppleSilicon.zip) | 32.4 MB | 解压 → 右键 `首次点我启动小咪.command` 点「打开」，之后拖入应用程序双击 `小咪.app` |
+| **Mac（Intel 芯片）** | [XiaoMi-Pet-v1.0.1-macOS-Intel.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.0.1/XiaoMi-Pet-v1.0.1-macOS-Intel.zip) | 35.2 MB | 同上 |
 
 ## 特性一览
 - **全状态写实真动画**：包含 12 个状态 / 98 帧透明序列帧（恒速防滑步真四肢行走、自然眨眼甩尾待机、眯眼歪头摸头、真实舔嘴干饭、蜷缩呼吸打盹、悬空蹬腿拎起，以及完整樱桃小枕头/大字趴/翻肚皮/飞机耳彩蛋）。
-- **自然桌面交互**：左键摸头（飘小心心）、按住后颈跟手拖拽 + 松手重力落体回弹、双击随机彩蛋、右键/托盘菜单（喂食、切姿势、缩放比例、始终置顶、番茄钟与喝水提醒）。
-- **示例素材开箱即用**：仓库内已包含完整的 `assets/manifest.json`、`assets/sprites/` 与 `assets/generated_raw/` 示例素材，拉下来即可直接运行或重新打包。
+- **自然桌面 / 触屏交互**：摸头（飘小心心）、按住后颈跟手拖拽 + 松手重力落体回弹、双击随机彩蛋、桌面端右键/托盘菜单与手机端长按快捷菜单（喂食、切姿势、缩放比例、番茄钟与喝水提醒）。
+- **示例素材开箱即用**：仓库内已包含完整的 `assets/manifest.json`、`assets/sprites/` 与 `assets/generated_raw/` 示例素材，桌面端与安卓端共用同一份素材，拉下来即可直接运行或重新打包。
 
 ## 目录结构
 ```text
-├── app/                     # PyQt6 桌面宠物应用源码
+├── app/                     # PyQt6 桌面宠物应用源码（Windows / macOS）
+├── android/                 # 原生 Kotlin 全局悬浮桌宠工程（Android 8.0+，复用 ../assets）
 ├── pipeline/                # 视频生成、恒速抽帧、birefnet-general 去背与验收拼图流水线
 ├── scripts/package_apps.py  # Windows 独立版打包脚本（PyInstaller）
-├── .github/workflows/       # macOS 双架构（Apple Silicon + Intel）原生打包工作流
-├── assets/                  # 示例素材（manifest.json / sprites / generated_raw / raw_photos）
-├── tests/                   # 21 项单元测试（应用无头测试 + 素材流水线测试）
+├── .github/workflows/       # macOS 双架构打包、Android APK 构建与 Pages 部署工作流
+├── assets/                  # 共用素材（manifest.json / sprites / generated_raw / raw_photos）
+├── tests/                   # 22 项桌面端单元测试（应用无头测试 + 素材流水线测试）
 ├── start_xiaomi.vbs / .bat  # Windows 开发态一键启动
 └── PLAN.md                  # 架构设计与实现文档
 ```
@@ -60,3 +62,5 @@ uv run python -m pipeline.generate_videos --states stand,patpat,feed,sleep,drag
 ## 打包分发
 - **Windows 独立免安装版**：`uv run python scripts/package_apps.py --win-only` → 生成 `dist/小咪桌宠-Windows.zip`
 - **macOS 纯离线双架构版（M 系列 + Intel）**：在 GitHub 仓库页面打开 **Actions → Build Standalone Offline macOS XiaoMi App → Run workflow**，完成后下载对应芯片的 `.zip` Artifact。
+- **Android 悬浮版 APK**：在 GitHub 仓库页面打开 **Actions → Build Android XiaoMi Floating Pet APK** 下载 Artifact，或本地执行 `cd android && gradle assembleRelease`（详见 [android/README.md](android/README.md)）。
+

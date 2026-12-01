@@ -136,9 +136,9 @@ class SpeechBubble(QWidget):
         self._opacity = 1.0
         self._always_on_top = always_on_top
 
-        self._apply_window_flags()
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self._apply_window_flags()
 
         self._font = QFont(_default_ui_font_family(), 9)
         self._font.setStyleHint(QFont.StyleHint.SansSerif)
@@ -166,9 +166,15 @@ class SpeechBubble(QWidget):
             flags |= Qt.WindowType.WindowStaysOnTopHint
         self.setWindowFlags(flags)
 
+    def _sync_macos_window(self) -> None:
+        if self.isVisible():
+            _configure_macos_window(self)
+
     def showEvent(self, event: QShowEvent) -> None:  # noqa: N802
         super().showEvent(event)
         _configure_macos_window(self)
+        if sys.platform == "darwin":
+            QTimer.singleShot(0, self._sync_macos_window)
 
     def set_always_on_top(self, enabled: bool) -> None:
         self._always_on_top = enabled
@@ -332,10 +338,10 @@ class PetWindow(QWidget):
         self._hearts: list[_HeartParticle] = []
         self._fx_rng = random.Random()
 
-        # Window setup
+        # Window setup (set translucent attribute before applying flags / creating native window)
         self.setWindowTitle(self.manifest.pet_name)
-        self._apply_window_flags()
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self._apply_window_flags()
         self.setMouseTracking(True)
 
         self.bubble = SpeechBubble(always_on_top=self.config.always_on_top)
@@ -361,7 +367,7 @@ class PetWindow(QWidget):
         self._decay_timer.timeout.connect(self._on_decay_tick)
         self._decay_timer.start()
 
-        # Initial sizing, positioning, and animation start
+        # Initial sizing, positioning, and animation start (defer show() to caller)
         self._resize_for_scale(keep_anchor=False)
         self._restore_initial_position()
         self.set_state("stand")
@@ -390,9 +396,15 @@ class PetWindow(QWidget):
             flags |= Qt.WindowType.WindowStaysOnTopHint
         self.setWindowFlags(flags)
 
+    def _sync_macos_window(self) -> None:
+        if self.isVisible():
+            _configure_macos_window(self, join_all_spaces=self.config.always_on_top)
+
     def showEvent(self, event: QShowEvent) -> None:  # noqa: N802
         super().showEvent(event)
         _configure_macos_window(self, join_all_spaces=self.config.always_on_top)
+        if sys.platform == "darwin":
+            QTimer.singleShot(0, self._sync_macos_window)
 
     def _target_window_size(self, scale: float) -> tuple[int, int]:
         base_w, base_h = self.manifest.canvas_size
@@ -466,9 +478,9 @@ class PetWindow(QWidget):
                 cx, cy = self._clamp_pos_to_rect(saved[0], saved[1], avail)
                 self._set_position(cx, cy)
                 return
-        self.recall_to_corner(announce=False)
+        self.recall_to_corner(announce=False, present=False)
 
-    def recall_to_corner(self, announce: bool = True) -> None:
+    def recall_to_corner(self, announce: bool = True, *, present: bool = True) -> None:
         """Move XiaoMi to the bottom-right corner above the primary taskbar."""
         avail = self._primary_screen_geometry()
         target_x = avail.right() - self.width() - 32
@@ -478,8 +490,9 @@ class PetWindow(QWidget):
         self._left_pressed = False
         self._set_position(cx, cy)
         self.set_state("stand")
-        self.show()
-        self.raise_()
+        if present:
+            self.show()
+            self.raise_()
         self._persist_position()
         if announce:
             self.show_bubble(self.scheduler.pick_line("recall"))

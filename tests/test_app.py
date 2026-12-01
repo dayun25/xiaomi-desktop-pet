@@ -358,9 +358,13 @@ def test_macos_window_compat_and_hidpi_scaling(
         state_path=tmp_path / "data" / "state.json",
     )
     try:
+        # 0. Constructing PetWindow must not prematurely show() before caller is ready
+        assert not window.isVisible()
+
         # 1. Even when sys.platform == 'darwin', offscreen QPA must never call ObjC on fake winId
         monkeypatch.setattr(pet_window_mod.sys, "platform", "darwin")
         window.show()
+        qapp.processEvents()
         pet_window_mod._configure_macos_window(window, join_all_spaces=True)
 
         # 2. macOS Control+Left-Click (MetaModifier in Qt) opens context menu instead of patting

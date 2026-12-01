@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">小咪桌宠</string>
+    <string name="pet_subtitle">写实专属轻量悬浮桌宠 · 纯本地离线</string>
+
+    <string name="btn_summon_pet">召唤小咪到桌面</string>
+    <string name="btn_hide_pet">收起小咪</string>
+
+    <string name="perm_section_title">权限与保活</string>
+    <string name="perm_overlay_title">悬浮窗权限（必选）</string>
+    <string name="perm_overlay_granted">已开启，小咪可以在所有应用上方玩耍</string>
+    <string name="perm_overlay_missing">未开启，点击去系统设置允许显示在其他应用上层</string>
+    <string name="perm_notif_title">通知权限（建议）</string>
+    <string name="perm_notif_granted">已开启，支持番茄钟/喝水提醒与状态栏快捷操作</string>
+    <string name="perm_notif_missing">未开启，点击允许通知以接收提醒和防杀后台</string>
+    <string name="perm_battery_title">电池无限制（防杀后台）</string>
+    <string name="perm_battery_desc">国产手机建议将小咪设为“无限制/允许后台高耗电”</string>
+    <string name="btn_go_settings">去开启</string>
+    <string name="btn_battery_settings">去设置</string>
+    <string name="badge_ready">已就绪</string>
+
+    <string name="section_interact">互动与姿势</string>
+    <string name="section_tools">陪伴小工具</string>
+    <string name="section_display">显示设置</string>
+    <string name="section_guide">手势玩法</string>
+
+    <string name="guide_text">• 单击小咪：摸头（眯眼蹭蹭 + 飘小心心）\n• 双击小咪：随机触发真实照片彩蛋姿势\n• 按住拖动：拎起小咪满屏逛，松手自由落体回弹\n• 长按小咪：在任意界面弹出快捷菜单（喂食/切姿势/大小/收起）</string>
+
+    <string name="notif_channel_service">小咪常驻陪伴</string>
+    <string name="notif_channel_service_desc">保持小咪在桌面稳定悬浮，并提供快捷喂食和收起按钮</string>
+    <string name="notif_channel_reminder">小咪陪伴提醒</string>
+    <string name="notif_channel_reminder_desc">番茄钟专注/休息结束提醒与久坐喝水提醒</string>
+</resources>

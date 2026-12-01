@@ -1,0 +1,68 @@
+name: Build Android XiaoMi Floating Pet APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feat/android-pet
+      - main
+    paths:
+      - "android/**"
+      - "assets/manifest.json"
+      - "assets/sprites/**"
+      - ".github/workflows/build-android.yml"
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+          gradle-home-cache-cleanup: true
+
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
+
+      - name: Run Android JVM unit tests
+        working-directory: android
+        run: gradle testDebugUnitTest --stacktrace
+
+      - name: Build installable Android APK
+        working-directory: android
+        run: gradle assembleRelease --stacktrace
+
+      - name: Verify APK bundles manifest & sprites
+        run: |
+          set -euo pipefail
+          APK_SRC="$(find android/app/build/outputs/apk/release -name '*.apk' | head -n 1)"
+          test -n "$APK_SRC"
+          echo "Built APK: $APK_SRC"
+          unzip -l "$APK_SRC" | grep -q "assets/manifest.json"
+          unzip -l "$APK_SRC" | grep -q "assets/sprites/stand/stand_0.png"
+          if unzip -l "$APK_SRC" | grep -q "contact_sheet.png"; then
+            echo "ERROR: contact_sheet.png should not be packaged into APK!"
+            exit 1
+          fi
+          mkdir -p dist
+          cp "$APK_SRC" "dist/XiaoMi-Pet-Android.apk"
+          ls -lh "dist/XiaoMi-Pet-Android.apk"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: xiaomi-android-apk
+          path: dist/XiaoMi-Pet-Android.apk

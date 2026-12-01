@@ -8,7 +8,7 @@ __pycache__/
 .pytest_cache/
 
 # Runtime user state & logs
-data/
+/data/
 
 # Packaging outputs
 build/
@@ -29,3 +29,14 @@ assets/sprites/contact_sheet.png
 Thumbs.db
 .vscode/
 .idea/
+
+# Android build outputs & local config
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/*.iml
+android/app/*.iml
+android/captures/
+android/.cxx/
+

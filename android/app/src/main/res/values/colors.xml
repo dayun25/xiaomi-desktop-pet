@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_cream">#FAF6F1</color>
+    <color name="surface_card">#FFFFFF</color>
+    <color name="surface_warm">#F3ECE3</color>
+    <color name="stroke_warm">#E6DBD0</color>
+
+    <color name="brand_brown">#7D6658</color>
+    <color name="brand_brown_dark">#5C493E</color>
+    <color name="accent_pink">#F28B9C</color>
+    <color name="accent_pink_soft">#FDECEF</color>
+    <color name="status_ok">#4E9A6F</color>
+    <color name="status_ok_soft">#EBF6EF</color>
+    <color name="status_warn">#D9822B</color>
+    <color name="status_warn_soft">#FDF3E7</color>
+
+    <color name="text_primary">#3A2E28</color>
+    <color name="text_secondary">#7A6B62</color>
+    <color name="text_on_primary">#FFFFFF</color>
+    <color name="ic_launcher_background">#F6EFE6</color>
+</resources>

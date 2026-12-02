@@ -11,6 +11,10 @@ on:
         description: "Optional existing workflow run ID to attach artifacts from without rebuilding"
         required: false
         default: ""
+      arm64_runner:
+        description: "macOS Apple Silicon runner label (e.g. macos-14 or macos-15)"
+        required: false
+        default: "macos-14"
 
 permissions:
   contents: write
@@ -23,7 +27,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - os: ${{ inputs.arm64_runner || 'macos-14' }}
             arch_label: Apple芯片-M系列
             artifact_name: xiaomi-macos-arm64
           - os: macos-15-intel

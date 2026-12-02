@@ -166,6 +166,10 @@ class UserConfig:
     water_interval_min: int = 45
     pomodoro_work_min: int = 25
     pomodoro_break_min: int = 5
+    state_duration_scale: float = 1.0
+    micro_look_enabled: bool = True
+    edge_hide_enabled: bool = True
+    social_interactions_enabled: bool = True
     pets: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -177,6 +181,18 @@ class UserConfig:
         self.water_interval_min = _parse_int(self.water_interval_min, 45, 1, 480)
         self.pomodoro_work_min = _parse_int(self.pomodoro_work_min, 25, 1, 180)
         self.pomodoro_break_min = _parse_int(self.pomodoro_break_min, 5, 1, 60)
+        self.state_duration_scale = _parse_float(self.state_duration_scale, 1.0, 0.02, 5.0)
+        self.micro_look_enabled = (
+            self.micro_look_enabled if isinstance(self.micro_look_enabled, bool) else True
+        )
+        self.edge_hide_enabled = (
+            self.edge_hide_enabled if isinstance(self.edge_hide_enabled, bool) else True
+        )
+        self.social_interactions_enabled = (
+            self.social_interactions_enabled
+            if isinstance(self.social_interactions_enabled, bool)
+            else True
+        )
         self.pets = _parse_pets_map(self.pets)
 
     def get_pet_entry(self, pet_id: str) -> dict[str, Any]:
@@ -249,6 +265,22 @@ class UserConfig:
             water_interval_min=_parse_int(data.get("water_interval_min"), 45, 1, 480),
             pomodoro_work_min=_parse_int(data.get("pomodoro_work_min"), 25, 1, 180),
             pomodoro_break_min=_parse_int(data.get("pomodoro_break_min"), 5, 1, 60),
+            state_duration_scale=_parse_float(data.get("state_duration_scale"), 1.0, 0.02, 5.0),
+            micro_look_enabled=(
+                data["micro_look_enabled"]
+                if isinstance(data.get("micro_look_enabled"), bool)
+                else True
+            ),
+            edge_hide_enabled=(
+                data["edge_hide_enabled"]
+                if isinstance(data.get("edge_hide_enabled"), bool)
+                else True
+            ),
+            social_interactions_enabled=(
+                data["social_interactions_enabled"]
+                if isinstance(data.get("social_interactions_enabled"), bool)
+                else True
+            ),
             pets=_parse_pets_map(data.get("pets")),
         )
 

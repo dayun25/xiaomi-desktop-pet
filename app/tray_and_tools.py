@@ -265,6 +265,8 @@ class TrayAndMenuController(QObject):
         self._scale_actions: dict[float, QAction] = {}
         self._pose_actions: dict[str, QAction] = {}
         self._always_on_top_action: QAction
+        self._edge_hide_action: QAction
+        self._micro_look_action: QAction
         self._pomodoro_action: QAction
         self._water_action: QAction
         self._hide_active_action: QAction | None = None
@@ -285,9 +287,13 @@ class TrayAndMenuController(QObject):
             self.pet_manager.pet_stats_changed.connect(lambda _pid: self.update_tooltip())
             self.pet_manager.pets_changed.connect(self._on_pets_changed)
             self.pet_manager.pet_visibility_changed.connect(lambda _pid, _v: self._on_pets_changed())
+            self.pet_manager.pet_state_changed.connect(
+                lambda _pid, _st: self._sync_active_pet_actions()
+            )
         else:
             self.pet_window.context_menu_requested.connect(self.show_context_menu)
             self.pet_window.pet_stats_changed.connect(self.update_tooltip)
+            self.pet_window.state_changed.connect(lambda _st: self._sync_active_pet_actions())
 
         self.tools.status_changed.connect(self._sync_tool_actions)
         self.tools.reminder_triggered.connect(self._on_reminder)
@@ -384,6 +390,16 @@ class TrayAndMenuController(QObject):
         self._always_on_top_action.setChecked(self.pet_window.config.always_on_top)
         self._always_on_top_action.toggled.connect(self._set_always_on_top)
 
+        self._edge_hide_action = display_menu.addAction("贴边躲藏（工作免打扰）")
+        self._edge_hide_action.setCheckable(True)
+        self._edge_hide_action.setChecked(self.pet_window.is_edge_hidden)
+        self._edge_hide_action.toggled.connect(self._toggle_edge_hide)
+
+        self._micro_look_action = display_menu.addAction("视线跟随微动")
+        self._micro_look_action.setCheckable(True)
+        self._micro_look_action.setChecked(self.pet_window.config.micro_look_enabled)
+        self._micro_look_action.toggled.connect(self._set_micro_look_enabled)
+
         if self.pet_manager is not None:
             self._hide_active_action = display_menu.addAction("隐藏当前猫咪")
             self._hide_active_action.triggered.connect(self._hide_active_pet)
@@ -437,6 +453,18 @@ class TrayAndMenuController(QObject):
             action.setChecked(abs(value - target.scale) < 0.02)
             action.blockSignals(False)
 
+        self._always_on_top_action.blockSignals(True)
+        self._always_on_top_action.setChecked(target.config.always_on_top)
+        self._always_on_top_action.blockSignals(False)
+
+        self._edge_hide_action.blockSignals(True)
+        self._edge_hide_action.setChecked(target.is_edge_hidden)
+        self._edge_hide_action.blockSignals(False)
+
+        self._micro_look_action.blockSignals(True)
+        self._micro_look_action.setChecked(target.config.micro_look_enabled)
+        self._micro_look_action.blockSignals(False)
+
     def _trigger_pose(self, state_key: str) -> None:
         target = self._target_window()
         if state_key in ("easter_pillow", "easter_sploot", "easter_belly"):
@@ -461,6 +489,26 @@ class TrayAndMenuController(QObject):
             self.pet_manager.set_always_on_top(enabled)
         else:
             self.pet_window.set_always_on_top(enabled)
+
+    def _toggle_edge_hide(self, enabled: bool) -> None:
+        target = self._target_window()
+        if enabled:
+            if not target.is_edge_hidden:
+                target.enter_edge_hide()
+        else:
+            if target.is_edge_hidden:
+                target.exit_edge_hide(spawn_hearts=True)
+        self._sync_active_pet_actions()
+
+    def _set_micro_look_enabled(self, enabled: bool) -> None:
+        if self.pet_manager is not None:
+            self.pet_manager.config.micro_look_enabled = bool(enabled)
+            for win in self.pet_manager.windows.values():
+                win.set_micro_look_enabled(enabled, persist=False)
+            self.pet_manager.save_config()
+        else:
+            self.pet_window.set_micro_look_enabled(enabled, persist=True)
+        self._sync_active_pet_actions()
 
     def _hide_active_pet(self) -> None:
         target = self._target_window()

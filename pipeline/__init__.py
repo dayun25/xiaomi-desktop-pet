@@ -171,11 +171,12 @@ def build_state_entry(
     *,
     fps: float | None = None,
     repeat: int | None = None,
+    label: str | None = None,
 ) -> dict[str, Any]:
     """Build a manifest state entry following PLAN.md section 4."""
     spec = STATE_SPECS[state_name]
     entry: dict[str, Any] = {
-        "label": spec.label,
+        "label": label.strip() if isinstance(label, str) and label.strip() else spec.label,
         "frames": [p.replace("\\", "/") for p in frames],
         "fps": float(fps) if fps is not None else spec.fps,
         "loop": spec.loop,
@@ -192,6 +193,9 @@ def build_manifest(
     states: dict[str, dict[str, Any]],
     icon: str = ICON_REL_PATH,
     canvas_size: tuple[int, int] = CANVAS_SIZE,
+    *,
+    pet_name: str = PET_NAME,
+    default_scale: float = DEFAULT_SCALE,
 ) -> dict[str, Any]:
     """Build the top-level manifest dictionary following PLAN.md section 4."""
     ordered_states: dict[str, dict[str, Any]] = {}
@@ -202,11 +206,12 @@ def build_manifest(
         if name not in ordered_states:
             ordered_states[name] = entry
 
+    resolved_name = pet_name.strip() if isinstance(pet_name, str) and pet_name.strip() else PET_NAME
     return {
         "version": MANIFEST_VERSION,
-        "pet_name": PET_NAME,
+        "pet_name": resolved_name,
         "canvas_size": [int(canvas_size[0]), int(canvas_size[1])],
-        "default_scale": DEFAULT_SCALE,
+        "default_scale": float(default_scale),
         "icon": icon.replace("\\", "/"),
         "states": ordered_states,
     }

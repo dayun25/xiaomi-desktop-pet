@@ -20,54 +20,78 @@ DEFAULT_MODEL = "wan3.0-prime"
 DEFAULT_DURATION = 3
 DEFAULT_RESOLUTION = "720p"
 
-BASE_STUDIO_PREFIX = (
-    "Fixed completely stationary locked camera, solid flat uniform medium-grey seamless studio "
-    "backdrop (#888888) with zero camera movement, zero zoom, and zero background shift. "
-    "No human hands, no props, no text, no extra objects. Keep the exact brown mackerel-tabby "
-    "and white cat markings strictly consistent (white forehead speck, white right front leg "
-    "with brown toe patch, tabby left front leg with white paw). Crisp photorealistic studio "
-    "pet photography, seamless loop returning cleanly to the exact starting frame. "
+DEFAULT_APPEARANCE_DESC = (
+    "Keep the exact brown mackerel-tabby and white cat markings strictly consistent "
+    "(white forehead speck, white right front leg with brown toe patch, tabby left front leg with white paw)."
 )
 
-STATE_VIDEO_PROMPTS: dict[str, str] = {
+STUDIO_LOCK_PREFIX = (
+    "Fixed completely stationary locked camera, solid flat uniform medium-grey seamless studio "
+    "backdrop (#888888) with zero camera movement, zero zoom, and zero background shift. "
+    "No human hands, no props, no text, no extra objects. "
+)
+
+STUDIO_LOOP_SUFFIX = (
+    " Crisp photorealistic studio pet photography, seamless loop returning cleanly to the exact starting frame. "
+)
+
+
+def build_studio_prefix(appearance_desc: str | None = None) -> str:
+    desc = (
+        appearance_desc.strip()
+        if isinstance(appearance_desc, str) and appearance_desc.strip()
+        else DEFAULT_APPEARANCE_DESC
+    )
+    return STUDIO_LOCK_PREFIX + desc + STUDIO_LOOP_SUFFIX
+
+
+BASE_STUDIO_PREFIX = build_studio_prefix()
+
+STATE_MOTION_PROMPTS: dict[str, str] = {
     "walk": (
-        BASE_STUDIO_PREFIX
-        + "The cat performs a smooth, continuous in-place feline walk cycle facing right: all four "
+        "The cat performs a smooth, continuous in-place feline walk cycle facing right: all four "
         "legs alternate smoothly step by step with paws lifting and planting naturally on the flat "
-        "ground, shoulders shifting gently, fluffy dark-tipped tail swaying softly."
+        "ground, shoulders shifting gently, fluffy tail swaying softly."
     ),
     "stand": (
-        BASE_STUDIO_PREFIX
-        + "The sitting cat stays peacefully in place on the flat ground: it blinks its big round eyes "
-        "naturally once or twice, its ears subtly twitch, its fluffy white chest gently rises and "
-        "falls with calm breathing, and its curled dark-tipped tail swishes slowly at its side."
+        "The sitting cat stays peacefully in place on the flat ground: it blinks its big round eyes "
+        "naturally once or twice, its ears subtly twitch, its fluffy chest gently rises and "
+        "falls with calm breathing, and its curled tail swishes slowly at its side."
     ),
     "patpat": (
-        BASE_STUDIO_PREFIX
-        + "The sitting cat stays in place with eyes blissfully squinted shut as if enjoying gentle "
+        "The sitting cat stays in place with eyes blissfully squinted shut as if enjoying gentle "
         "invisible head scratches (strictly NO human hand visible): it softly tilts and leans its "
         "head with a content happy purring expression, whiskers twitching lightly, chest rising "
         "gently, then settles back to the exact starting pose."
     ),
     "feed": (
-        BASE_STUDIO_PREFIX
-        + "The sitting cat stays in place looking happily at camera, smoothly licking its nose and "
+        "The sitting cat stays in place looking happily at camera, smoothly licking its nose and "
         "lips twice with its cute little pink tongue in delight after eating a tasty treat, slight "
         "happy head bob and whisker movement, returning cleanly to the starting pose."
     ),
     "sleep": (
-        BASE_STUDIO_PREFIX
-        + "The curled-up sleeping cat stays peacefully asleep on the flat ground with eyes tightly "
+        "The curled-up sleeping cat stays peacefully asleep on the flat ground with eyes tightly "
         "closed: its torso and belly rise and fall slowly in deep calm breathing, with a tiny gentle "
         "ear twitch and subtle tail-tip relaxation."
     ),
     "drag": (
-        BASE_STUDIO_PREFIX
-        + "The cat remains gently suspended mid-air in the center of the frame (strictly NO human "
+        "The cat remains gently suspended mid-air in the center of the frame (strictly NO human "
         "hands or strings visible): its bewildered big round eyes blink innocently, its front and "
         "hind paws gently paddle and dangle slightly in the air, and its fluffy tail sways softly "
         "from side to side."
     ),
+    "sulk": (
+        "The grumpy crouched cat stays in place with flattened airplane ears: it gives a tiny annoyed "
+        "slow blink, subtle ear flick and tail-tip twitch, staying compact and returning cleanly to the start."
+    ),
+    "fall": (
+        "The airborne cat stays centered mid-air preparing to land: legs gently reach downward, "
+        "fluffy tail sways slightly for balance, ears stay steady, returning cleanly to the starting pose."
+    ),
+}
+
+STATE_VIDEO_PROMPTS: dict[str, str] = {
+    k: BASE_STUDIO_PREFIX + v for k, v in STATE_MOTION_PROMPTS.items()
 }
 
 
@@ -119,6 +143,21 @@ def _http_json(
             return e.code, {"raw": raw}
 
 
+def _load_appearance_from_meta(base_dir: Path) -> str | None:
+    meta_path = base_dir / "pet_meta.json"
+    if not meta_path.is_file():
+        return None
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            val = data.get("appearance_prompt")
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    except (OSError, json.JSONDecodeError, ValueError):
+        return None
+    return None
+
+
 def generate_one_state(
     state: str,
     *,
@@ -130,6 +169,7 @@ def generate_one_state(
     duration: int = DEFAULT_DURATION,
     resolution: str = DEFAULT_RESOLUTION,
     force: bool = False,
+    appearance_desc: str | None = None,
 ) -> tuple[str, bool, str]:
     out_path = out_dir / f"{state}.mp4"
     if out_path.is_file() and not force:
@@ -144,9 +184,10 @@ def generate_one_state(
     if src_img is None:
         return state, False, f"source image not found in {generated_dir}"
 
-    prompt = STATE_VIDEO_PROMPTS.get(state)
-    if not prompt:
+    motion_prompt = STATE_MOTION_PROMPTS.get(state)
+    if not motion_prompt:
         return state, False, f"no prompt defined for state '{state}'"
+    prompt = build_studio_prefix(appearance_desc) + motion_prompt
 
     data_uri = image_to_data_uri(src_img)
     payload = {
@@ -202,20 +243,26 @@ def generate_one_state(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Generate seamless FLF2V loop videos for XiaoMi.")
+    parser = argparse.ArgumentParser(description="Generate seamless FLF2V loop videos for desktop pets.")
+    parser.add_argument(
+        "--pet-id",
+        default="",
+        help="Optional pet workspace ID under assets/pets/<pet-id> (auto-sets directories and appearance prompt)",
+    )
     parser.add_argument(
         "--states",
-        default="stand,patpat,feed,sleep,drag",
+        default="walk,stand,patpat,feed,sleep,drag",
         help="Comma-separated state names to generate",
     )
-    parser.add_argument("--generated-dir", default="assets/generated_raw")
-    parser.add_argument("--out-dir", default="assets/generated_videos")
+    parser.add_argument("--generated-dir", default=None)
+    parser.add_argument("--out-dir", default=None)
+    parser.add_argument("--appearance", default=None, help="Custom cat appearance prompt override")
     parser.add_argument("--env-file", default=".env")
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--duration", type=int, default=DEFAULT_DURATION)
     parser.add_argument("--resolution", default=DEFAULT_RESOLUTION)
     parser.add_argument("--force", action="store_true")
-    parser.add_argument("--max-workers", type=int, default=5)
+    parser.add_argument("--max-workers", type=int, default=6)
     args = parser.parse_args(argv)
 
     env = load_env(Path(args.env_file))
@@ -225,9 +272,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("Missing VIDEO_GATEWAY_BASE_URL or VIDEO_GATEWAY_API_KEY in .env", file=sys.stderr)
         return 1
 
+    pet_id = args.pet_id.strip()
+    if pet_id and pet_id != "xiaomi":
+        pet_base = Path("assets") / "pets" / pet_id
+        gen_dir = Path(args.generated_dir) if args.generated_dir else (pet_base / "generated_raw")
+        out_dir = Path(args.out_dir) if args.out_dir else (pet_base / "generated_videos")
+        appearance_desc = args.appearance or _load_appearance_from_meta(pet_base)
+    else:
+        gen_dir = Path(args.generated_dir) if args.generated_dir else Path("assets/generated_raw")
+        out_dir = Path(args.out_dir) if args.out_dir else Path("assets/generated_videos")
+        appearance_desc = args.appearance or _load_appearance_from_meta(gen_dir.parent)
+
     states = [s.strip() for s in args.states.split(",") if s.strip()]
-    gen_dir = Path(args.generated_dir)
-    out_dir = Path(args.out_dir)
+    if not states:
+        print("No states specified.", file=sys.stderr)
+        return 1
 
     failures = 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(args.max_workers, len(states))) as pool:
@@ -243,6 +302,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 duration=args.duration,
                 resolution=args.resolution,
                 force=args.force,
+                appearance_desc=appearance_desc,
             )
             for st in states
         ]

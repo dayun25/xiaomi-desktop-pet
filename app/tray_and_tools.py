@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import Any
 
 from PyQt6.QtCore import QObject, QPoint, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
@@ -222,7 +223,7 @@ class CompanionTools(QObject):
 
 
 class TrayAndMenuController(QObject):
-    """Manages XiaoMi's system tray icon and shared Chinese menu."""
+    """Manages system tray icon, multi-cat show/hide menus, and per-cat context menus."""
 
     quit_requested = pyqtSignal()
 
@@ -231,9 +232,18 @@ class TrayAndMenuController(QObject):
         pet_window: PetWindow,
         tools: CompanionTools | None = None,
         parent: QObject | None = None,
+        *,
+        pet_manager: Any | None = None,
+        open_manager_callback: Any | None = None,
+        open_pipeline_callback: Any | None = None,
     ) -> None:
         super().__init__(parent)
         self.pet_window = pet_window
+        self.pet_manager = pet_manager
+        self._active_window: PetWindow = pet_window
+        self._open_manager_callback = open_manager_callback
+        self._open_pipeline_callback = open_pipeline_callback
+
         self.tools = (
             tools
             if tools is not None
@@ -247,12 +257,20 @@ class TrayAndMenuController(QObject):
         )
         self.icon = build_pet_icon(pet_window.manifest.icon)
         self.pet_window.setWindowIcon(self.icon)
+        if self.pet_manager is not None:
+            for win in self.pet_manager.windows.values():
+                win.setWindowIcon(build_pet_icon(win.manifest.icon))
 
         self.menu = QMenu()
         self._scale_actions: dict[float, QAction] = {}
+        self._pose_actions: dict[str, QAction] = {}
         self._always_on_top_action: QAction
         self._pomodoro_action: QAction
         self._water_action: QAction
+        self._hide_active_action: QAction | None = None
+        self._recall_action: QAction
+        self._pets_toggle_menu: QMenu | None = None
+        self._active_header_action: QAction | None = None
         self._build_menu()
 
         self.tray_icon: QSystemTrayIcon | None = None
@@ -262,21 +280,39 @@ class TrayAndMenuController(QObject):
             self.tray_icon.activated.connect(self._on_tray_activated)
             self.tray_icon.show()
 
-        self.pet_window.context_menu_requested.connect(self.show_context_menu)
-        self.pet_window.pet_stats_changed.connect(self.update_tooltip)
+        if self.pet_manager is not None:
+            self.pet_manager.pet_context_menu_requested.connect(self._on_pet_context_menu)
+            self.pet_manager.pet_stats_changed.connect(lambda _pid: self.update_tooltip())
+            self.pet_manager.pets_changed.connect(self._on_pets_changed)
+            self.pet_manager.pet_visibility_changed.connect(lambda _pid, _v: self._on_pets_changed())
+        else:
+            self.pet_window.context_menu_requested.connect(self.show_context_menu)
+            self.pet_window.pet_stats_changed.connect(self.update_tooltip)
+
         self.tools.status_changed.connect(self._sync_tool_actions)
         self.tools.reminder_triggered.connect(self._on_reminder)
 
         self.update_tooltip()
         self._sync_tool_actions()
+        self._sync_multi_pet_menu()
+
+    def _target_window(self) -> PetWindow:
+        if self.pet_manager is not None and self._active_window.pet_id in self.pet_manager.windows:
+            return self.pet_manager.windows[self._active_window.pet_id]
+        return self.pet_window
 
     def _build_menu(self) -> None:
+        if self.pet_manager is not None:
+            self._active_header_action = self.menu.addAction(f"当前猫咪：{self.pet_window.manifest.pet_name}")
+            self._active_header_action.setEnabled(False)
+            self.menu.addSeparator()
+
         # 1. 喂食
         feed_menu = self.menu.addMenu("喂食")
         feed_fish = feed_menu.addAction("喂小鱼干")
-        feed_fish.triggered.connect(lambda: self.pet_window.feed("fish"))
+        feed_fish.triggered.connect(lambda: self._target_window().feed("fish"))
         feed_treat = feed_menu.addAction("喂猫条")
-        feed_treat.triggered.connect(lambda: self.pet_window.feed("treat"))
+        feed_treat.triggered.connect(lambda: self._target_window().feed("treat"))
 
         # 2. 切换姿势
         pose_menu = self.menu.addMenu("切换姿势")
@@ -294,8 +330,25 @@ class TrayAndMenuController(QObject):
             action.triggered.connect(
                 lambda _checked=False, s=state_key: self._trigger_pose(s)
             )
+            self._pose_actions[state_key] = action
 
-        # 3. 陪伴小工具
+        # 3. 猫咪管理与生成流水线
+        if (
+            self.pet_manager is not None
+            or self._open_manager_callback is not None
+            or self._open_pipeline_callback is not None
+        ):
+            self.menu.addSeparator()
+            if self.pet_manager is not None:
+                self._pets_toggle_menu = self.menu.addMenu("显示/隐藏猫咪")
+            if self._open_manager_callback is not None:
+                mgr_action = self.menu.addAction("🐱 猫咪管理中心")
+                mgr_action.triggered.connect(self._open_manager_callback)
+            if self._open_pipeline_callback is not None:
+                pipe_action = self.menu.addAction("🛠️ 生成流水线")
+                pipe_action.triggered.connect(lambda: self._open_pipeline_callback(None))
+
+        # 4. 陪伴小工具
         tools_menu = self.menu.addMenu("陪伴小工具")
         self._pomodoro_action = tools_menu.addAction(
             f"开始番茄钟 ({self.tools.work_min}/{self.tools.break_min} 分钟)"
@@ -309,7 +362,7 @@ class TrayAndMenuController(QObject):
         self._water_action.setChecked(self.tools.water_enabled)
         self._water_action.toggled.connect(self.tools.set_water_reminder)
 
-        # 4. 显示与窗口
+        # 5. 显示与窗口
         display_menu = self.menu.addMenu("显示与窗口")
         scale_menu = display_menu.addMenu("缩放比例")
         scale_group = QActionGroup(self)
@@ -329,31 +382,99 @@ class TrayAndMenuController(QObject):
         self._always_on_top_action = display_menu.addAction("始终置顶")
         self._always_on_top_action.setCheckable(True)
         self._always_on_top_action.setChecked(self.pet_window.config.always_on_top)
-        self._always_on_top_action.toggled.connect(self.pet_window.set_always_on_top)
+        self._always_on_top_action.toggled.connect(self._set_always_on_top)
 
-        recall_action = display_menu.addAction("把小咪召回主屏右下角")
-        recall_action.triggered.connect(lambda: self.pet_window.recall_to_corner(announce=True))
+        if self.pet_manager is not None:
+            self._hide_active_action = display_menu.addAction("隐藏当前猫咪")
+            self._hide_active_action.triggered.connect(self._hide_active_pet)
+
+        self._recall_action = display_menu.addAction("把小咪召回主屏右下角")
+        self._recall_action.triggered.connect(self._recall_target)
 
         self.menu.addSeparator()
-        quit_action = self.menu.addAction("退出小咪")
+        quit_label = "退出全部桌宠" if self.pet_manager is not None and len(self.pet_manager.windows) > 1 else "退出小咪"
+        quit_action = self.menu.addAction(quit_label)
         quit_action.triggered.connect(self._request_quit)
 
+    def _on_pets_changed(self) -> None:
+        if self.pet_manager is not None:
+            for win in self.pet_manager.windows.values():
+                win.setWindowIcon(build_pet_icon(win.manifest.icon))
+        self._sync_multi_pet_menu()
+        self.update_tooltip()
+
+    def _sync_multi_pet_menu(self) -> None:
+        if self.pet_manager is None or self._pets_toggle_menu is None:
+            return
+        self._pets_toggle_menu.clear()
+        for pid, win in self.pet_manager.windows.items():
+            act = self._pets_toggle_menu.addAction(win.manifest.pet_name)
+            act.setCheckable(True)
+            act.setChecked(self.pet_manager.is_pet_visible(pid))
+            act.toggled.connect(
+                lambda checked, p=pid: self.pet_manager.set_pet_visible(p, checked)
+            )
+        self._pets_toggle_menu.addSeparator()
+        show_all = self._pets_toggle_menu.addAction("全部显示")
+        show_all.triggered.connect(self.pet_manager.show_all_pets)
+        hide_all = self._pets_toggle_menu.addAction("全部隐藏")
+        hide_all.triggered.connect(self.pet_manager.hide_all_pets)
+
+    def _sync_active_pet_actions(self) -> None:
+        target = self._target_window()
+        if self._active_header_action is not None:
+            self._active_header_action.setText(f"当前猫咪：{target.manifest.pet_name}")
+        if self._hide_active_action is not None:
+            self._hide_active_action.setText(f"隐藏 {target.manifest.pet_name}")
+        self._recall_action.setText(f"把{target.manifest.pet_name}召回主屏右下角")
+
+        for state_key, action in self._pose_actions.items():
+            if state_key in target.manifest.states and state_key.startswith("easter_"):
+                action.setText(target.manifest.states[state_key].label)
+
+        for value, action in self._scale_actions.items():
+            action.blockSignals(True)
+            action.setChecked(abs(value - target.scale) < 0.02)
+            action.blockSignals(False)
+
     def _trigger_pose(self, state_key: str) -> None:
+        target = self._target_window()
         if state_key in ("easter_pillow", "easter_sploot", "easter_belly"):
-            self.pet_window.trigger_easter_egg(state_key)
+            target.trigger_easter_egg(state_key)
         elif state_key == "sulk":
-            self.pet_window.set_state(
+            target.set_state(
                 "sulk",
                 auto_return_sec=3.0,
-                bubble_text=self.pet_window.scheduler.pick_line("sulk"),
+                bubble_text=target.scheduler.pick_line("sulk"),
             )
         else:
-            self.pet_window.set_state(state_key)
+            target.set_state(state_key)
 
     def _set_scale(self, factor: float) -> None:
-        self.pet_window.set_scale(factor)
+        target = self._target_window()
+        target.set_scale(factor)
         for value, action in self._scale_actions.items():
             action.setChecked(abs(value - factor) < 0.02)
+
+    def _set_always_on_top(self, enabled: bool) -> None:
+        if self.pet_manager is not None:
+            self.pet_manager.set_always_on_top(enabled)
+        else:
+            self.pet_window.set_always_on_top(enabled)
+
+    def _hide_active_pet(self) -> None:
+        target = self._target_window()
+        if self.pet_manager is not None:
+            self.pet_manager.set_pet_visible(target.pet_id, False)
+        else:
+            target.set_pet_visible(False)
+
+    def _recall_target(self) -> None:
+        target = self._target_window()
+        if self.pet_manager is not None:
+            self.pet_manager.recall_pet(target.pet_id, announce=True)
+        else:
+            target.recall_to_corner(announce=True)
 
     def _sync_tool_actions(self) -> None:
         phase = self.tools.pomodoro_phase
@@ -370,6 +491,11 @@ class TrayAndMenuController(QObject):
         self._water_action.blockSignals(False)
 
     def tooltip_text(self) -> str:
+        if self.pet_manager is not None and len(self.pet_manager.windows) > 1:
+            names = " / ".join(w.manifest.pet_name for w in self.pet_manager.windows.values())
+            visible_n = len(self.pet_manager.visible_pet_ids())
+            total_n = len(self.pet_manager.windows)
+            return f"桌面宠物：{names}（显示 {visible_n}/{total_n} 只）"
         name = self.pet_window.manifest.pet_name or APP_NAME
         mood = self.pet_window.pet_state.mood
         hunger = self.pet_window.pet_state.hunger
@@ -379,28 +505,54 @@ class TrayAndMenuController(QObject):
         if self.tray_icon is not None:
             self.tray_icon.setToolTip(self.tooltip_text())
 
+    def _on_pet_context_menu(self, pet_id: str, global_pos: QPoint) -> None:
+        if self.pet_manager is not None:
+            win = self.pet_manager.get_window(pet_id)
+            if win is not None:
+                self._active_window = win
+        self.show_context_menu(global_pos)
+
     def show_context_menu(self, global_pos: QPoint) -> None:
         self._sync_tool_actions()
+        self._sync_multi_pet_menu()
+        self._sync_active_pet_actions()
+        target = self._target_window()
         if sys.platform == "darwin":
-            self.pet_window.raise_()
-            self.pet_window.activateWindow()
+            target.raise_()
+            target.activateWindow()
         self.menu.popup(global_pos)
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if sys.platform == "darwin":
             return
+        if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
+            if self._open_manager_callback is not None:
+                self._open_manager_callback()
+                return
         if reason in (
             QSystemTrayIcon.ActivationReason.Trigger,
             QSystemTrayIcon.ActivationReason.DoubleClick,
         ):
-            self.pet_window.show()
-            self.pet_window.raise_()
+            if self.pet_manager is not None:
+                visible_ids = self.pet_manager.visible_pet_ids()
+                if visible_ids:
+                    for pid in visible_ids:
+                        win = self.pet_manager.get_window(pid)
+                        if win is not None:
+                            win.show()
+                            win.raise_()
+                elif self._open_manager_callback is not None:
+                    self._open_manager_callback()
+            else:
+                self.pet_window.show()
+                self.pet_window.raise_()
 
     def _on_reminder(self, title: str, message: str) -> None:
-        self.pet_window.show_bubble(message, duration_ms=5000)
+        target = self._target_window()
+        target.show_bubble(message, duration_ms=5000)
         if self.tray_icon is not None and self.tray_icon.isVisible():
             self.tray_icon.showMessage(
-                f"{self.pet_window.manifest.pet_name} · {title}",
+                f"{target.manifest.pet_name} · {title}",
                 message,
                 self.icon,
                 3500,

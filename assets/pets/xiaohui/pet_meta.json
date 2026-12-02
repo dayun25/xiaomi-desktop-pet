@@ -1,0 +1,13 @@
+{
+  "pet_id": "xiaohui",
+  "pet_name": "小灰",
+  "breed": "蓝双布偶猫 (Blue Bicolor Ragdoll)",
+  "appearance_prompt": "Keep the exact blue bicolor Ragdoll cat markings strictly consistent: fluffy long snowy-white coat with soft pale dove-grey saddle shading on the back, symmetric cool blue-grey mask patches around both eyes and blue-grey ears with white inner tufts, crisp inverted white V blaze on the forehead and muzzle, bright sapphire-blue eyes, cute pink nose, long white whiskers, fluffy pure-white legs and paws with pink toe beans, and a lush thick smoky blue-grey plume tail.",
+  "state_labels": {
+    "easter_pillow": "枕棒球帽",
+    "easter_belly": "翻肚皮",
+    "easter_sploot": "地板摊平"
+  },
+  "raw_icon_source": "01_cap_pillow",
+  "notes": "特征：正八开脸蓝双布偶、蓝眼粉鼻、蓬松白毛配烟灰大尾巴、粉肉垫；专属彩蛋：枕棒球帽、四脚朝天翻肚皮、地板摊平。"
+}

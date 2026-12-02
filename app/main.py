@@ -20,9 +20,10 @@ from app.config import (
     resolve_paths,
     setup_logging,
 )
-from app.models import ManifestError, ManifestLoader, PetState
-from app.pet_window import PetWindow
-from app.tray_and_tools import TrayAndMenuController
+from app.manager_window import PetCenterWindow
+from app.models import ManifestError
+from app.pet_manager import PetManager
+from app.tray_and_tools import TrayAndMenuController, build_pet_icon
 
 
 class SingleInstanceGuard(QObject):
@@ -81,19 +82,29 @@ class SingleInstanceGuard(QObject):
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="xiaomi-pet",
-        description="「小咪」轻量专属桌面宠物（Windows / macOS）",
+        description="「小咪」多猫写实轻量桌面宠物（Windows / macOS）",
     )
     parser.add_argument(
         "--manifest",
         type=Path,
         default=None,
-        help="指定素材清单路径（默认：assets/manifest.json）",
+        help="指定单只猫咪素材清单路径（默认自动发现 assets/ 与 assets/pets/ 全部猫咪）",
     )
     parser.add_argument(
         "--data-dir",
         type=Path,
         default=None,
         help="指定运行期数据目录（默认：data/）",
+    )
+    parser.add_argument(
+        "--manager",
+        action="store_true",
+        help="启动时直接打开「猫咪管理中心」页面",
+    )
+    parser.add_argument(
+        "--pipeline",
+        action="store_true",
+        help="启动时直接打开「生成流水线」页面",
     )
     return parser
 
@@ -112,7 +123,7 @@ def _is_headless_platform() -> bool:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Launch the XiaoMi desktop pet application."""
+    """Launch the desktop pet application with multi-cat support and management center."""
     parser = build_arg_parser()
     args = parser.parse_args(argv)
     paths = resolve_paths(manifest_path=args.manifest, data_dir=args.data_dir)
@@ -133,8 +144,15 @@ def main(argv: list[str] | None = None) -> int:
         logger.info("Existing XiaoMi instance detected; sent recall signal and exiting.")
         return 0
 
+    config = UserConfig.load(paths.config_path)
+    pet_manager = PetManager(
+        paths=paths,
+        config=config,
+        primary_manifest_only=(args.manifest is not None),
+    )
+
     try:
-        manifest = ManifestLoader.load(paths.manifest_path)
+        loaded_ids = pet_manager.load_all()
     except ManifestError as exc:
         logger.error("Failed to load manifest: %s", exc)
         print(str(exc), file=sys.stderr)
@@ -143,30 +161,38 @@ def main(argv: list[str] | None = None) -> int:
         guard.close()
         return 1
 
-    config = UserConfig.load(paths.config_path)
+    primary_window = pet_manager.primary_window()
+    assert primary_window is not None
     if not paths.config_path.is_file():
-        config.scale = manifest.default_scale
-    pet_state = PetState.load(paths.state_path)
+        config.scale = primary_window.manifest.default_scale
 
-    window = PetWindow(
-        manifest=manifest,
-        config=config,
-        pet_state=pet_state,
-        config_path=paths.config_path,
-        state_path=paths.state_path,
+    app_icon = build_pet_icon(primary_window.manifest.icon)
+    center_window = PetCenterWindow(pet_manager=pet_manager, app_icon=app_icon)
+
+    controller = TrayAndMenuController(
+        primary_window,
+        pet_manager=pet_manager,
+        open_manager_callback=center_window.open_management_tab,
+        open_pipeline_callback=center_window.open_pipeline_tab,
     )
-    controller = TrayAndMenuController(window)
 
-    guard.recall_requested.connect(lambda: window.recall_to_corner(announce=True))
+    guard.recall_requested.connect(lambda: pet_manager.recall_all_pets(announce=True))
 
     def _on_about_to_quit() -> None:
-        window.save_all()
+        pet_manager.save_all()
+        center_window.hide()
         controller.cleanup()
+        pet_manager.cleanup()
         guard.close()
 
     app.aboutToQuit.connect(_on_about_to_quit)
-    window.show()
-    logger.info("XiaoMi started with manifest=%s", paths.manifest_path)
+    pet_manager.show_initial_pets()
+    if args.pipeline:
+        center_window.open_pipeline_tab()
+    elif args.manager:
+        center_window.open_management_tab()
+
+    logger.info("Desktop pets started: %s", ", ".join(loaded_ids))
     return app.exec()
 
 

@@ -76,7 +76,7 @@ def prepare_icons() -> tuple[Path, Path]:
 
 
 def copy_runtime_assets(dest_assets: Path) -> None:
-    """Copy manifest.json and runtime sprites (excluding debug contact_sheet.png)."""
+    """Copy manifest.json and runtime sprites for legacy + multi-cat pets (excluding debug/raw files)."""
     if dest_assets.exists():
         shutil.rmtree(dest_assets)
     dest_assets.mkdir(parents=True, exist_ok=True)
@@ -89,6 +89,27 @@ def copy_runtime_assets(dest_assets: Path) -> None:
         dst_sprites,
         ignore=shutil.ignore_patterns("contact_sheet.png"),
     )
+
+    pets_src = ASSETS_DIR / "pets"
+    if pets_src.is_dir():
+        for pet_dir in sorted(pets_src.iterdir()):
+            if not pet_dir.is_dir():
+                continue
+            manifest_file = pet_dir / "manifest.json"
+            pet_sprites = pet_dir / "sprites"
+            if not manifest_file.is_file() or not pet_sprites.is_dir():
+                continue
+            dst_pet = dest_assets / "pets" / pet_dir.name
+            dst_pet.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(manifest_file, dst_pet / "manifest.json")
+            meta_file = pet_dir / "pet_meta.json"
+            if meta_file.is_file():
+                shutil.copy2(meta_file, dst_pet / "pet_meta.json")
+            shutil.copytree(
+                pet_sprites,
+                dst_pet / "sprites",
+                ignore=shutil.ignore_patterns("contact_sheet.png"),
+            )
 
 
 def build_windows_bundle(ico_path: Path) -> tuple[Path, Path]:

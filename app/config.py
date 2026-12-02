@@ -7,11 +7,12 @@ import logging
 import math
 import os
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 APP_NAME = "小咪"
+APP_CENTER_TITLE = "猫咪中心"
 SINGLE_INSTANCE_KEY = "xiaomi_desktop_pet_instance_v1"
 SUPPORTED_SCALES: tuple[float, ...] = (0.5, 0.72, 0.9, 1.1)
 
@@ -68,6 +69,10 @@ class AppPaths:
     config_path: Path
     state_path: Path
     log_path: Path
+
+    @property
+    def assets_dir(self) -> Path:
+        return self.manifest_path.parent
 
 
 def resolve_paths(
@@ -131,6 +136,26 @@ def _parse_last_pos(value: Any) -> list[int] | None:
     return None
 
 
+def _parse_pets_map(value: Any) -> dict[str, dict[str, Any]]:
+    if not isinstance(value, dict):
+        return {}
+    cleaned: dict[str, dict[str, Any]] = {}
+    for pet_id, entry in value.items():
+        if not isinstance(pet_id, str) or not pet_id.strip() or not isinstance(entry, dict):
+            continue
+        pid = pet_id.strip()
+        norm: dict[str, Any] = {
+            "visible": entry["visible"] if isinstance(entry.get("visible"), bool) else True,
+        }
+        if entry.get("scale") is not None:
+            norm["scale"] = _parse_float(entry.get("scale"), 0.72, 0.25, 3.0)
+        parsed_pos = _parse_last_pos(entry.get("last_pos"))
+        if parsed_pos is not None:
+            norm["last_pos"] = parsed_pos
+        cleaned[pid] = norm
+    return cleaned
+
+
 @dataclass
 class UserConfig:
     """Persisted user preferences stored in data/config.json."""
@@ -141,6 +166,7 @@ class UserConfig:
     water_interval_min: int = 45
     pomodoro_work_min: int = 25
     pomodoro_break_min: int = 5
+    pets: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.scale = _parse_float(self.scale, 0.72, 0.25, 3.0)
@@ -151,6 +177,59 @@ class UserConfig:
         self.water_interval_min = _parse_int(self.water_interval_min, 45, 1, 480)
         self.pomodoro_work_min = _parse_int(self.pomodoro_work_min, 25, 1, 180)
         self.pomodoro_break_min = _parse_int(self.pomodoro_break_min, 5, 1, 60)
+        self.pets = _parse_pets_map(self.pets)
+
+    def get_pet_entry(self, pet_id: str) -> dict[str, Any]:
+        entry = self.pets.get(pet_id)
+        if not isinstance(entry, dict):
+            entry = {"visible": True}
+            self.pets[pet_id] = entry
+        return entry
+
+    def is_pet_visible(self, pet_id: str, default: bool = True) -> bool:
+        entry = self.pets.get(pet_id)
+        if isinstance(entry, dict) and isinstance(entry.get("visible"), bool):
+            return entry["visible"]
+        return default
+
+    def set_pet_visible(self, pet_id: str, visible: bool) -> None:
+        entry = self.get_pet_entry(pet_id)
+        entry["visible"] = bool(visible)
+
+    def get_pet_scale(self, pet_id: str, fallback: float | None = None) -> float:
+        entry = self.pets.get(pet_id)
+        if isinstance(entry, dict) and entry.get("scale") is not None:
+            return _parse_float(entry.get("scale"), self.scale, 0.25, 3.0)
+        if pet_id == "xiaomi":
+            return self.scale
+        return _parse_float(fallback, self.scale, 0.25, 3.0) if fallback is not None else self.scale
+
+    def set_pet_scale(self, pet_id: str, scale: float) -> None:
+        clamped = _parse_float(scale, 0.72, 0.25, 3.0)
+        entry = self.get_pet_entry(pet_id)
+        entry["scale"] = clamped
+        if pet_id == "xiaomi":
+            self.scale = clamped
+
+    def get_pet_last_pos(self, pet_id: str) -> list[int] | None:
+        entry = self.pets.get(pet_id)
+        if isinstance(entry, dict):
+            pos = _parse_last_pos(entry.get("last_pos"))
+            if pos is not None:
+                return pos
+        if pet_id == "xiaomi":
+            return self.last_pos
+        return None
+
+    def set_pet_last_pos(self, pet_id: str, pos: list[int] | None) -> None:
+        parsed = _parse_last_pos(pos)
+        entry = self.get_pet_entry(pet_id)
+        if parsed is None:
+            entry.pop("last_pos", None)
+        else:
+            entry["last_pos"] = parsed
+        if pet_id == "xiaomi":
+            self.last_pos = parsed
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -170,6 +249,7 @@ class UserConfig:
             water_interval_min=_parse_int(data.get("water_interval_min"), 45, 1, 480),
             pomodoro_work_min=_parse_int(data.get("pomodoro_work_min"), 25, 1, 180),
             pomodoro_break_min=_parse_int(data.get("pomodoro_break_min"), 5, 1, 60),
+            pets=_parse_pets_map(data.get("pets")),
         )
 
     @classmethod

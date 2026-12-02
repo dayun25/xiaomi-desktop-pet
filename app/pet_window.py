@@ -291,6 +291,7 @@ class PetWindow(QWidget):
     state_changed = pyqtSignal(str)
     pet_stats_changed = pyqtSignal()
     context_menu_requested = pyqtSignal(QPoint)
+    visibility_changed = pyqtSignal(bool)
 
     def __init__(
         self,
@@ -300,20 +301,28 @@ class PetWindow(QWidget):
         scheduler: BehaviorScheduler | None = None,
         config_path: Path = DEFAULT_CONFIG_PATH,
         state_path: Path = DEFAULT_STATE_PATH,
+        *,
+        pet_id: str = "xiaomi",
+        corner_offset_x: int = 32,
     ) -> None:
         super().__init__(None)
+        self.pet_id = pet_id.strip() or "xiaomi"
+        self.corner_offset_x = max(16, int(corner_offset_x))
         self.manifest = manifest
         self.config = config if config is not None else UserConfig(scale=manifest.default_scale)
         self.pet_state = pet_state if pet_state is not None else PetState()
         self.scheduler = (
             scheduler
             if scheduler is not None
-            else BehaviorScheduler(available_states=manifest.states.keys())
+            else BehaviorScheduler(
+                available_states=manifest.states.keys(),
+                pet_name=manifest.pet_name,
+            )
         )
         self.config_path = Path(config_path)
         self.state_path = Path(state_path)
 
-        self._scale = self.config.scale
+        self._scale = self.config.get_pet_scale(self.pet_id, manifest.default_scale)
         self._raw_pixmaps: dict[Path, QPixmap] = {}
         self._scaled_cache: dict[tuple[str, int, float, float], QPixmap] = {}
 
@@ -469,7 +478,7 @@ class PetWindow(QWidget):
             self.bubble.reposition(self.geometry(), self._current_screen_geometry())
 
     def _restore_initial_position(self) -> None:
-        saved = self.config.last_pos
+        saved = self.config.get_pet_last_pos(self.pet_id)
         if saved is not None:
             target = QPoint(saved[0] + self.width() // 2, saved[1] + self.height() // 2)
             screen = QGuiApplication.screenAt(target)
@@ -481,9 +490,9 @@ class PetWindow(QWidget):
         self.recall_to_corner(announce=False, present=False)
 
     def recall_to_corner(self, announce: bool = True, *, present: bool = True) -> None:
-        """Move XiaoMi to the bottom-right corner above the primary taskbar."""
+        """Move pet to the bottom-right area above the primary taskbar."""
         avail = self._primary_screen_geometry()
-        target_x = avail.right() - self.width() - 32
+        target_x = avail.right() - self.width() - self.corner_offset_x
         target_y = self._ground_y_for(avail)
         cx, cy = self._clamp_pos_to_rect(target_x, target_y, avail)
         self._dragging = False
@@ -491,11 +500,41 @@ class PetWindow(QWidget):
         self._set_position(cx, cy)
         self.set_state("stand")
         if present:
-            self.show()
+            self.set_pet_visible(True, persist=False)
             self.raise_()
         self._persist_position()
         if announce:
             self.show_bubble(self.scheduler.pick_line("recall"))
+
+    def set_pet_visible(self, visible: bool, *, persist: bool = True) -> None:
+        """Show or hide this pet window and optionally persist visibility."""
+        target = bool(visible)
+        if target:
+            self.show()
+            self.raise_()
+        else:
+            self._dragging = False
+            self._left_pressed = False
+            if self.bubble.isVisible():
+                self.bubble.hide()
+            self.hide()
+        if persist:
+            self.config.set_pet_visible(self.pet_id, target)
+            self.save_config()
+        self.visibility_changed.emit(target)
+
+    def reload_manifest(self, manifest: PetManifest) -> None:
+        """Hot-reload sprite frames and metadata from an updated PetManifest."""
+        self.manifest = manifest
+        self.scheduler = BehaviorScheduler(
+            available_states=manifest.states.keys(),
+            pet_name=manifest.pet_name,
+        )
+        self.setWindowTitle(manifest.pet_name)
+        self._raw_pixmaps.clear()
+        self._scaled_cache.clear()
+        self._resize_for_scale(keep_anchor=True)
+        self.set_state(self._current_state_name if manifest.has_state(self._current_state_name) else "stand")
 
     def set_scale(self, scale: float) -> None:
         """Update pet rendering scale and persist config."""
@@ -503,7 +542,7 @@ class PetWindow(QWidget):
         if abs(clamped - self._scale) < 1e-4:
             return
         self._scale = clamped
-        self.config.scale = clamped
+        self.config.set_pet_scale(self.pet_id, clamped)
         self._scaled_cache.clear()
         self._resize_for_scale(keep_anchor=True)
         self._persist_position()
@@ -789,7 +828,7 @@ class PetWindow(QWidget):
         self.pet_stats_changed.emit()
 
     def _persist_position(self) -> None:
-        self.config.last_pos = [self.x(), self.y()]
+        self.config.set_pet_last_pos(self.pet_id, [self.x(), self.y()])
         self.save_config()
 
     def save_config(self) -> None:
@@ -805,7 +844,7 @@ class PetWindow(QWidget):
             pass
 
     def save_all(self) -> None:
-        self.config.last_pos = [self.x(), self.y()]
+        self.config.set_pet_last_pos(self.pet_id, [self.x(), self.y()])
         self.save_config()
         self.save_state()
 

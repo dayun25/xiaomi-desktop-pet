@@ -101,11 +101,13 @@ class BehaviorScheduler:
         self,
         available_states: Iterable[str] | None = None,
         rng: random.Random | None = None,
+        pet_name: str = "小咪",
     ) -> None:
         self._available: set[str] | None = (
             set(available_states) if available_states is not None else None
         )
         self.rng = rng if rng is not None else random.Random()
+        self.pet_name = pet_name.strip() if isinstance(pet_name, str) and pet_name.strip() else "小咪"
 
     def _is_available(self, state_name: str) -> bool:
         return self._available is None or state_name in self._available
@@ -113,7 +115,10 @@ class BehaviorScheduler:
     def pick_line(self, category: str) -> str:
         """Pick a natural Chinese speech line for the given category."""
         lines = BUBBLE_LINES.get(category) or BUBBLE_LINES["pat"]
-        return self.rng.choice(lines)
+        chosen = self.rng.choice(lines)
+        if self.pet_name != "小咪":
+            return chosen.replace("小咪", self.pet_name)
+        return chosen
 
     def choose_easter_egg(self) -> tuple[str, str]:
         """Choose an available photo easter egg state and matching speech line."""

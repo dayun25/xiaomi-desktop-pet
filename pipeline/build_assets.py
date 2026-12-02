@@ -15,9 +15,11 @@ from PIL import Image, ImageChops, ImageDraw, ImageOps
 from pipeline import (
     BOTTOM_MARGIN,
     CANVAS_SIZE,
+    DEFAULT_SCALE,
     ICON_REL_PATH,
     ICON_SIZE,
     NON_GROUNDED_STATES,
+    PET_NAME,
     build_manifest,
     build_state_entry,
     make_ground_shadow,
@@ -695,6 +697,17 @@ def compose_video_sequence(
     return out_frames
 
 
+def _load_pet_meta(out_dir: Path) -> dict[str, Any]:
+    meta_path = out_dir / "pet_meta.json"
+    if not meta_path.is_file():
+        return {}
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError, ValueError):
+        return {}
+
+
 def _save_state_frames(
     out_dir: Path,
     state_name: str,
@@ -702,6 +715,7 @@ def _save_state_frames(
     *,
     fps: float | None = None,
     repeat: int | None = None,
+    label: str | None = None,
 ) -> dict[str, Any]:
     state_dir = out_dir / "sprites" / state_name
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -712,7 +726,7 @@ def _save_state_frames(
         rel = f"sprites/{state_name}/{state_name}_{idx}.png"
         frame.save(out_dir / rel, format="PNG")
         rel_paths.append(rel)
-    return build_state_entry(state_name, rel_paths, fps=fps, repeat=repeat)
+    return build_state_entry(state_name, rel_paths, fps=fps, repeat=repeat, label=label)
 
 
 def build_assets(
@@ -725,6 +739,7 @@ def build_assets(
     alpha_matting: str | bool = "",
     skip_rembg: bool = False,
     only_states: Sequence[str] | None = None,
+    pet_name: str | None = None,
 ) -> tuple[Path, VerificationResult]:
     """Run the full cutout, normalization, micro-motion/video-frames, manifest, and verify pipeline."""
     gen_path = Path(generated_dir)
@@ -732,6 +747,28 @@ def build_assets(
     vid_path = Path(videos_dir) if videos_dir is not None else (gen_path.parent / "generated_videos")
     out_path = Path(out_dir)
     (out_path / "sprites").mkdir(parents=True, exist_ok=True)
+
+    pet_meta = _load_pet_meta(out_path)
+    resolved_pet_name = (
+        pet_name.strip()
+        if isinstance(pet_name, str) and pet_name.strip()
+        else (
+            str(pet_meta["pet_name"]).strip()
+            if isinstance(pet_meta.get("pet_name"), str) and str(pet_meta["pet_name"]).strip()
+            else PET_NAME
+        )
+    )
+    meta_scale = pet_meta.get("default_scale")
+    resolved_default_scale = (
+        float(meta_scale)
+        if isinstance(meta_scale, (int, float)) and not isinstance(meta_scale, bool) and meta_scale > 0
+        else DEFAULT_SCALE
+    )
+    custom_labels: dict[str, str] = {}
+    if isinstance(pet_meta.get("state_labels"), dict):
+        for k, v in pet_meta["state_labels"].items():
+            if isinstance(k, str) and isinstance(v, str) and v.strip():
+                custom_labels[k] = v.strip()
 
     filter_states: set[str] | None = (
         {s.strip().lower() for s in only_states if s.strip()} if only_states else None
@@ -801,7 +838,7 @@ def build_assets(
             cutouts, vid_fps = process_video_source(vid_src, state_name)
             frames = compose_video_sequence(state_name, cutouts)
             states_manifest[state_name] = _save_state_frames(
-                out_path, state_name, frames, fps=vid_fps, repeat=1
+                out_path, state_name, frames, fps=vid_fps, repeat=1, label=custom_labels.get(state_name)
             )
             logger.info(
                 "Built state '%s' (%d video frames @ %.1f fps) from %s",
@@ -825,7 +862,9 @@ def build_assets(
 
         cutout = process_source(src, state_name)
         frames = synthesize_state_frames(state_name, cutout)
-        states_manifest[state_name] = _save_state_frames(out_path, state_name, frames)
+        states_manifest[state_name] = _save_state_frames(
+            out_path, state_name, frames, label=custom_labels.get(state_name)
+        )
         logger.info("Built state '%s' (%d frames) from %s", state_name, len(frames), src.name)
 
     # 2. Walk (video clip > generated image, mirrored into walk_left + walk_right)
@@ -841,10 +880,10 @@ def build_assets(
                 else (primary_frames, mirrored_frames)
             )
             states_manifest["walk_left"] = _save_state_frames(
-                out_path, "walk_left", left_frames, fps=vid_fps
+                out_path, "walk_left", left_frames, fps=vid_fps, label=custom_labels.get("walk_left")
             )
             states_manifest["walk_right"] = _save_state_frames(
-                out_path, "walk_right", right_frames, fps=vid_fps
+                out_path, "walk_right", right_frames, fps=vid_fps, label=custom_labels.get("walk_right")
             )
             logger.info(
                 "Built 'walk_left' & 'walk_right' (%d video frames each @ %.1f fps, walk_facing=%s) from %s",
@@ -860,8 +899,12 @@ def build_assets(
                     first_available_source = walk_src
                 walk_cutout = process_source(walk_src, "walk")
                 left_frames, right_frames = synthesize_walk_frames(walk_cutout, walk_facing=walk_facing)
-                states_manifest["walk_left"] = _save_state_frames(out_path, "walk_left", left_frames)
-                states_manifest["walk_right"] = _save_state_frames(out_path, "walk_right", right_frames)
+                states_manifest["walk_left"] = _save_state_frames(
+                    out_path, "walk_left", left_frames, label=custom_labels.get("walk_left")
+                )
+                states_manifest["walk_right"] = _save_state_frames(
+                    out_path, "walk_right", right_frames, label=custom_labels.get("walk_right")
+                )
                 logger.info(
                     "Built 'walk_left' & 'walk_right' (4 frames each, walk_facing=%s) from %s",
                     walk_facing,
@@ -879,7 +922,7 @@ def build_assets(
             cutouts, vid_fps = process_video_source(vid_src, state_name)
             frames = compose_video_sequence(state_name, cutouts)
             states_manifest[state_name] = _save_state_frames(
-                out_path, state_name, frames, fps=vid_fps
+                out_path, state_name, frames, fps=vid_fps, label=custom_labels.get(state_name)
             )
             logger.info(
                 "Built easter egg '%s' (%d video frames @ %.1f fps) from %s",
@@ -898,7 +941,9 @@ def build_assets(
             first_available_source = src
         cutout = process_source(src, state_name)
         frames = synthesize_state_frames(state_name, cutout)
-        states_manifest[state_name] = _save_state_frames(out_path, state_name, frames)
+        states_manifest[state_name] = _save_state_frames(
+            out_path, state_name, frames, label=custom_labels.get(state_name)
+        )
         logger.info("Built easter egg '%s' (%d frames) from %s", state_name, len(frames), src.name)
 
     if not states_manifest:
@@ -908,8 +953,15 @@ def build_assets(
 
     # 4. Circular avatar icon (sprites/icon.png)
     if filter_states is None or not (out_path / ICON_REL_PATH).is_file():
+        meta_icon_stem = pet_meta.get("raw_icon_source")
         icon_src = (
-            find_source_image(raw_path, RAW_ICON_SOURCE)
+            find_source_image(gen_path, "icon")
+            or (
+                find_source_image(raw_path, str(meta_icon_stem))
+                if isinstance(meta_icon_stem, str) and meta_icon_stem.strip()
+                else None
+            )
+            or find_source_image(raw_path, RAW_ICON_SOURCE)
             or find_source_image(gen_path, "stand")
             or first_available_source
         )
@@ -921,7 +973,12 @@ def build_assets(
             logger.warning("No source image available to generate %s", ICON_REL_PATH)
 
     # 5. Write manifest.json
-    manifest = build_manifest(states_manifest, icon=ICON_REL_PATH)
+    manifest = build_manifest(
+        states_manifest,
+        icon=ICON_REL_PATH,
+        pet_name=resolved_pet_name,
+        default_scale=resolved_default_scale,
+    )
     manifest_path = out_path / "manifest.json"
     manifest_path.write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
@@ -936,16 +993,26 @@ def build_assets(
 def main(argv: Sequence[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="[build_assets] %(levelname)s: %(message)s")
     parser = argparse.ArgumentParser(
-        description="Build XiaoMi transparent 256x256 sprite frames and manifest.json."
+        description="Build transparent 256x256 sprite frames and manifest.json for a desktop pet."
+    )
+    parser.add_argument(
+        "--pet-id",
+        default="",
+        help="Optional pet workspace ID under assets/pets/<pet-id> (auto-sets directories)",
+    )
+    parser.add_argument(
+        "--pet-name",
+        default=None,
+        help="Display name written into manifest.json (defaults to pet_meta.json or 小咪)",
     )
     parser.add_argument(
         "--generated-dir",
-        default="assets/generated_raw",
+        default=None,
         help="Directory with AI-generated pose images (default: assets/generated_raw)",
     )
     parser.add_argument(
         "--raw-dir",
-        default="assets/raw_photos",
+        default=None,
         help="Directory with real photos for easter eggs/icon (default: assets/raw_photos)",
     )
     parser.add_argument(
@@ -955,7 +1022,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--out-dir",
-        default="assets",
+        default=None,
         help="Output assets directory (default: assets)",
     )
     parser.add_argument(
@@ -983,17 +1050,31 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    pet_id = args.pet_id.strip()
+    if pet_id and pet_id != "xiaomi":
+        base_dir = Path("assets") / "pets" / pet_id
+        generated_dir = args.generated_dir or str(base_dir / "generated_raw")
+        raw_dir = args.raw_dir or str(base_dir / "raw_photos")
+        videos_dir = args.videos_dir or str(base_dir / "generated_videos")
+        out_dir = args.out_dir or str(base_dir)
+    else:
+        generated_dir = args.generated_dir or "assets/generated_raw"
+        raw_dir = args.raw_dir or "assets/raw_photos"
+        videos_dir = args.videos_dir
+        out_dir = args.out_dir or "assets"
+
     only_states = [s.strip() for s in args.states.split(",") if s.strip()] or None
     try:
         manifest_path, verification = build_assets(
-            generated_dir=args.generated_dir,
-            raw_dir=args.raw_dir,
-            videos_dir=args.videos_dir,
-            out_dir=args.out_dir,
+            generated_dir=generated_dir,
+            raw_dir=raw_dir,
+            videos_dir=videos_dir,
+            out_dir=out_dir,
             walk_facing=args.walk_facing,
             alpha_matting=args.alpha_matting,
             skip_rembg=args.skip_rembg,
             only_states=only_states,
+            pet_name=args.pet_name,
         )
     except Exception as exc:
         logger.error("Build failed: %s", exc)

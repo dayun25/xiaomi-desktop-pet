@@ -1,0 +1,257 @@
+{
+  "version": 1,
+  "pet_name": "小灰",
+  "canvas_size": [
+    256,
+    256
+  ],
+  "default_scale": 0.72,
+  "icon": "sprites/icon.png",
+  "states": {
+    "stand": {
+      "label": "发呆",
+      "frames": [
+        "sprites/stand/stand_0.png",
+        "sprites/stand/stand_1.png",
+        "sprites/stand/stand_2.png",
+        "sprites/stand/stand_3.png",
+        "sprites/stand/stand_4.png",
+        "sprites/stand/stand_5.png",
+        "sprites/stand/stand_6.png",
+        "sprites/stand/stand_7.png",
+        "sprites/stand/stand_8.png",
+        "sprites/stand/stand_9.png"
+      ],
+      "fps": 5.0,
+      "loop": true,
+      "anchor_offset": [
+        0,
+        0
+      ],
+      "move_vx": 0.0
+    },
+    "walk_left": {
+      "label": "向左散步",
+      "frames": [
+        "sprites/walk_left/walk_left_0.png",
+        "sprites/walk_left/walk_left_1.png",
+        "sprites/walk_left/walk_left_2.png",
+        "sprites/walk_left/walk_left_3.png",
+        "sprites/walk_left/walk_left_4.png",
+        "sprites/walk_left/walk_left_5.png",
+        "sprites/walk_left/walk_left_6.png",
+        "sprites/walk_left/walk_left_7.png",
+        "sprites/walk_left/walk_left_8.png",
+        "sprites/walk_left/walk_left_9.png",
+        "sprites/walk_left/walk_left_10.png",
+        "sprites/walk_left/walk_left_11.png",
+        "sprites/walk_left/walk_left_12.png",
+        "sprites/walk_left/walk_left_13.png"
+      ],
+      "fps": 11.0,
+      "loop": true,
+      "anchor_offset": [
+        0,
+        0
+      ],
+      "move_vx": -45.0
+    },
+    "walk_right": {
+      "label": "向右散步",
+      "frames": [
+        "sprites/walk_right/walk_right_0.png",
+        "sprites/walk_right/walk_right_1.png",
+        "sprites/walk_right/walk_right_2.png",
+        "sprites/walk_right/walk_right_3.png",
+        "sprites/walk_right/walk_right_4.png",
+        "sprites/walk_right/walk_right_5.png",
+        "sprites/walk_right/walk_right_6.png",
+        "sprites/walk_right/walk_right_7.png",
+        "sprites/walk_right/walk_right_8.png",
+        "sprites/walk_right/walk_right_9.png",
+        "sprites/walk_right/walk_right_10.png",
+        "sprites/walk_right/walk_right_11.png",
+        "sprites/walk_right/walk_right_12.png",
+        "sprites/walk_right/walk_right_13.png"
+      ],
+      "fps": 11.0,
+      "loop": true,
+      "anchor_offset": [
+        0,
+        0
+      ],
+      "move_vx": 45.0
+    },
+    "patpat": {
+      "label": "摸头享受",
+      "frames": [
+        "sprites/patpat/patpat_0.png",
+        "sprites/patpat/patpat_1.png",
+        "sprites/patpat/patpat_2.png",
+        "sprites/patpat/patpat_3.png",
+        "sprites/patpat/patpat_4.png",
+        "sprites/patpat/patpat_5.png",
+        "sprites/patpat/patpat_6.png",
+        "sprites/patpat/patpat_7.png",
+        "sprites/patpat/patpat_8.png",
+        "sprites/patpat/patpat_9.png"
+      ],
+      "fps": 7.5,
+      "loop": false,
+      "repeat": 1,
+      "anchor_offset": [
+        0,
+        0
+      ],
+      "move_vx": 0.0
+    },
+    "sleep": {
+      "label": "打盹",
+      "frames": [
+        "sprites/sleep/sleep_0.png",
+        "sprites/sleep/sleep_1.png",
+        "sprites/sleep/sleep_2.png",
+        "sprites/sleep/sleep_3.png",
+        "sprites/sleep/sleep_4.png",
+        "sprites/sleep/sleep_5.png",
+        "sprites/sleep/sleep_6.png",
+        "sprites/sleep/sleep_7.png"
+      ],
+      "fps": 4.0,
+      "loop": true,
+      "anchor_offset": [
+        0,
+        4
+      ],
+      "move_vx": 0.0
+    },
+    "drag": {
+      "label": "被拎起",
+      "frames": [
+        "sprites/drag/drag_0.png",
+        "sprites/drag/drag_1.png",
+        "sprites/drag/drag_2.png",
+        "sprites/drag/drag_3.png",
+        "sprites/drag/drag_4.png",
+        "sprites/drag/drag_5.png",
+        "sprites/drag/drag_6.png",
+        "sprites/drag/drag_7.png",
+        "sprites/drag/drag_8.png",
+        "sprites/drag/drag_9.png"
+      ],
+      "fps": 8.0,
+      "loop": true,
+      "anchor_offset": [
+        0,
+        0
+      ],
+      "move_vx": 0.0
+    },
+    "fall": {
+      "label": "下落",
+      "frames": [
+        "sprites/fall/fall_0.png",
+        "sprites/fall/fall_1.png"
+      ],
+      "fps": 6.0,
+      "loop": true,
+      "anchor_offset": [
+        0,
+        0
+      ],
+      "move_vx": 0.0
+    },
+    "feed": {
+      "label": "干饭",
+      "frames": [
+        "sprites/feed/feed_0.png",
+        "sprites/feed/feed_1.png",
+        "sprites/feed/feed_2.png",
+        "sprites/feed/feed_3.png",
+        "sprites/feed/feed_4.png",
+        "sprites/feed/feed_5.png",
+        "sprites/feed/feed_6.png",
+        "sprites/feed/feed_7.png",
+        "sprites/feed/feed_8.png",
+        "sprites/feed/feed_9.png"
+      ],
+      "fps": 7.5,
+      "loop": false,
+      "repeat": 1,
+      "anchor_offset": [
+        0,
+        0
+      ],
+      "move_vx": 0.0
+    },
+    "sulk": {
+      "label": "小脾气",
+      "frames": [
+        "sprites/sulk/sulk_0.png",
+        "sprites/sulk/sulk_1.png"
+      ],
+      "fps": 3.0,
+      "loop": false,
+      "repeat": 2,
+      "anchor_offset": [
+        0,
+        0
+      ],
+      "move_vx": 0.0
+    },
+    "easter_sploot": {
+      "label": "地板摊平",
+      "frames": [
+        "sprites/easter_sploot/easter_sploot_0.png",
+        "sprites/easter_sploot/easter_sploot_1.png",
+        "sprites/easter_sploot/easter_sploot_2.png",
+        "sprites/easter_sploot/easter_sploot_3.png",
+        "sprites/easter_sploot/easter_sploot_4.png",
+        "sprites/easter_sploot/easter_sploot_5.png"
+      ],
+      "fps": 3.0,
+      "loop": true,
+      "anchor_offset": [
+        0,
+        6
+      ],
+      "move_vx": 0.0
+    },
+    "easter_belly": {
+      "label": "翻肚皮",
+      "frames": [
+        "sprites/easter_belly/easter_belly_0.png",
+        "sprites/easter_belly/easter_belly_1.png",
+        "sprites/easter_belly/easter_belly_2.png",
+        "sprites/easter_belly/easter_belly_3.png",
+        "sprites/easter_belly/easter_belly_4.png",
+        "sprites/easter_belly/easter_belly_5.png"
+      ],
+      "fps": 3.0,
+      "loop": true,
+      "anchor_offset": [
+        0,
+        6
+      ],
+      "move_vx": 0.0
+    },
+    "easter_pillow": {
+      "label": "枕棒球帽",
+      "frames": [
+        "sprites/easter_pillow/easter_pillow_0.png",
+        "sprites/easter_pillow/easter_pillow_1.png",
+        "sprites/easter_pillow/easter_pillow_2.png",
+        "sprites/easter_pillow/easter_pillow_3.png",
+        "sprites/easter_pillow/easter_pillow_4.png",
+        "sprites/easter_pillow/easter_pillow_5.png"
+      ],
+      "fps": 2.5,
+      "loop": true,
+      "anchor_offset": [
+        0,
+        6
+      ],
+      "move_vx": 0.0
+    }
+  }
+}

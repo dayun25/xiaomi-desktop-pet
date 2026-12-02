@@ -11,9 +11,16 @@ from typing import Any
 
 from PyQt6.QtCore import QObject, QPoint, pyqtSignal
 
-from app.config import AppPaths, UserConfig
+from app.config import AppPaths, UserConfig, scale_to_pct
+from app.edge_hide import (
+    ANCHOR_LEFT_EDGE,
+    ANCHOR_RIGHT_EDGE,
+    EDGE_ANCHORS,
+    choose_nearest_free_anchor,
+)
 from app.models import ManifestError, ManifestLoader, PetManifest, PetState
 from app.pet_window import PetWindow
+from app.social import SocialCoordinator
 
 logger = logging.getLogger("xiaomi_pet")
 
@@ -303,6 +310,8 @@ class PetManager(QObject):
     pet_context_menu_requested = pyqtSignal(str, QPoint)
     pet_stats_changed = pyqtSignal(str)
     pet_state_changed = pyqtSignal(str, str)
+    pet_scale_changed = pyqtSignal(str, int)
+    low_disturbance_changed = pyqtSignal(bool)
 
     def __init__(
         self,
@@ -318,6 +327,7 @@ class PetManager(QObject):
         self.primary_manifest_only = primary_manifest_only
         self.descriptors: dict[str, PetDescriptor] = {}
         self.windows: dict[str, PetWindow] = {}
+        self.social = SocialCoordinator(self, config=self.config, parent=self)
 
     def _state_path_for(self, desc: PetDescriptor) -> Path:
         if desc.is_legacy:
@@ -396,22 +406,65 @@ class PetManager(QObject):
             lambda p=pid: self.pet_stats_changed.emit(p)
         )
         window.state_changed.connect(
-            lambda st, p=pid: self.pet_state_changed.emit(p, st)
+            lambda st, p=pid: self._on_window_state_changed(p, st)
+        )
+        window.drag_started.connect(
+            lambda p=pid: self.social.on_pet_drag_started(p)
+        )
+        window.fed.connect(
+            lambda snack, p=pid: self.social.on_pet_fed(p, snack_type=snack)
+        )
+        window.visibility_changed.connect(
+            lambda v, p=pid: self.social.on_pet_hidden(p) if not v else None
+        )
+        window.scale_changed.connect(
+            lambda pct, p=pid: self._on_window_scale_changed(p, pct)
+        )
+        window.hide_state_changed.connect(
+            lambda anchor, p=pid: self.social.on_pet_hidden(p) if anchor else None
+        )
+        window.user_interacted.connect(
+            lambda reason, p=pid: self.social.on_user_interaction(p, reason)
+        )
+        window.mouse_game_finished.connect(
+            lambda _reason, p=pid: self.social.on_mouse_game_ended(p)
         )
         self.descriptors[pid] = desc
         self.windows[pid] = window
 
-        if present_if_visible and self.is_pet_visible(pid):
+        if present_if_visible and self.is_effectively_visible(pid):
             window.set_pet_visible(True, persist=False)
+            if self.config.low_disturbance_mode:
+                self._settle_single_pet_for_dnd(pid, window)
         return window
 
+    def _on_window_state_changed(self, pet_id: str, state_name: str) -> None:
+        self.pet_state_changed.emit(pet_id, state_name)
+        self.social.on_pet_state_changed(pet_id, state_name)
+
+    def _on_window_scale_changed(self, pet_id: str, scale_pct: int) -> None:
+        self.pet_scale_changed.emit(pet_id, scale_pct)
+        if scale_pct == 0:
+            self.social.on_pet_hidden(pet_id)
+
     def show_initial_pets(self) -> None:
-        """Show all pets marked visible in UserConfig."""
+        """Show all effectively visible pets, apply DND or saved hide anchors, and start social."""
         for pid, win in self.windows.items():
-            if self.is_pet_visible(pid):
+            if self.is_effectively_visible(pid):
                 win.set_pet_visible(True, persist=False)
             else:
                 win.set_pet_visible(False, persist=False)
+
+        if self.config.low_disturbance_mode:
+            self._apply_low_disturbance_to_windows(True)
+        else:
+            for pid, win in self.windows.items():
+                if self.is_effectively_visible(pid) and win.isVisible():
+                    saved_anchor = self.config.get_pet_hide_anchor(pid)
+                    if saved_anchor is not None:
+                        win.hide_at_anchor(saved_anchor, persist=False, low_disturbance=False)
+
+        self.social.start()
 
     def reload_pets(self, *, auto_show_new: bool = True) -> tuple[list[str], list[str]]:
         """Rescan assets/ and assets/pets/, adding new cats and hot-reloading existing ones."""
@@ -466,12 +519,23 @@ class PetManager(QObject):
     def is_pet_visible(self, pet_id: str) -> bool:
         return self.config.is_pet_visible(pet_id, default=True)
 
+    def get_pet_scale_pct(self, pet_id: str) -> int:
+        win = self.windows.get(pet_id)
+        if win is not None:
+            return win.scale_pct
+        return self.config.get_pet_scale_pct(pet_id)
+
+    def is_effectively_visible(self, pet_id: str) -> bool:
+        return self.is_pet_visible(pet_id) and self.get_pet_scale_pct(pet_id) > 0
+
     def set_pet_visible(self, pet_id: str, visible: bool) -> bool:
         win = self.windows.get(pet_id)
         if win is None:
             return False
         target = bool(visible)
         win.set_pet_visible(target, persist=True)
+        if target and self.config.low_disturbance_mode and win.scale_pct > 0 and win.isVisible():
+            self._settle_single_pet_for_dnd(pet_id, win)
         self.pet_visibility_changed.emit(pet_id, target)
         return True
 
@@ -488,10 +552,28 @@ class PetManager(QObject):
         for pid in list(self.windows.keys()):
             self.set_pet_visible(pid, False)
 
-    def set_pet_scale(self, pet_id: str, scale: float) -> None:
+    def set_pet_scale_pct(self, pet_id: str, pct: int) -> int:
+        """Unified single entry point for setting a pet's integer scale percentage (0..200)."""
         win = self.windows.get(pet_id)
-        if win is not None:
-            win.set_scale(scale)
+        if win is None:
+            clamped = self.config.set_pet_scale_pct(pet_id, pct)
+            self.save_config()
+            self.pet_scale_changed.emit(pet_id, clamped)
+            return clamped
+        prev_pct = win.scale_pct
+        clamped = win.set_scale_pct(pct, persist=True)
+        if (
+            prev_pct == 0
+            and clamped > 0
+            and self.config.low_disturbance_mode
+            and self.is_pet_visible(pet_id)
+            and win.isVisible()
+        ):
+            self._settle_single_pet_for_dnd(pet_id, win)
+        return clamped
+
+    def set_pet_scale(self, pet_id: str, scale: float) -> None:
+        self.set_pet_scale_pct(pet_id, scale_to_pct(scale))
 
     def set_always_on_top(self, enabled: bool) -> None:
         self.config.always_on_top = bool(enabled)
@@ -499,23 +581,214 @@ class PetManager(QObject):
             win.set_always_on_top(enabled)
         self.save_config()
 
-    def recall_pet(self, pet_id: str, *, announce: bool = True) -> None:
+    def _occupied_anchors_on_same_screen(self, target_pet_id: str) -> set[str]:
+        target_win = self.windows.get(target_pet_id)
+        if target_win is None:
+            return set()
+        target_screen = target_win.screen_key()
+        occupied: set[str] = set()
+        for pid, win in self.windows.items():
+            if pid == target_pet_id:
+                continue
+            if win.isVisible() and win.hide_anchor is not None and win.screen_key() == target_screen:
+                occupied.add(win.hide_anchor)
+        return occupied
+
+    def _choose_edge_anchor(
+        self,
+        pet_id: str,
+        win: PetWindow,
+        preferred_side: str | None = None,
+    ) -> str:
+        avail = win._current_screen_geometry()
+        avail_tuple = (avail.left(), avail.top(), avail.width(), avail.height())
+        occupied = self._occupied_anchors_on_same_screen(pet_id)
+        blocked = win._blocked_edges()
+
+        if preferred_side in ("left", ANCHOR_LEFT_EDGE) and "left" not in blocked:
+            return ANCHOR_LEFT_EDGE
+        if preferred_side in ("right", ANCHOR_RIGHT_EDGE) and "right" not in blocked:
+            return ANCHOR_RIGHT_EDGE
+
+        cx = win.x() + win.width() * 0.5
+        cy = win.y() + win.height() * 0.5
+        free_edges = [
+            a
+            for a in EDGE_ANCHORS
+            if a not in occupied
+            and (("left" if a == ANCHOR_LEFT_EDGE else "right") not in blocked)
+        ]
+        if free_edges:
+            return min(
+                free_edges,
+                key=lambda a: (
+                    abs(cx - (avail.left() if a == ANCHOR_LEFT_EDGE else avail.right() + 1)),
+                    EDGE_ANCHORS.index(a),
+                ),
+            )
+        return choose_nearest_free_anchor(
+            cx,
+            cy,
+            avail_tuple,
+            occupied,
+            blocked_edges=blocked,
+            prefer_corner=False,
+        )
+
+    def hide_pet_at_edge(self, pet_id: str, preferred_side: str | None = None) -> str | None:
+        """Tuck a visible cat onto an unoccupied, unblocked screen edge."""
+        win = self.windows.get(pet_id)
+        if win is None or not self.is_effectively_visible(pet_id):
+            return None
+        anchor = self._choose_edge_anchor(pet_id, win, preferred_side=preferred_side)
+        win.hide_at_anchor(
+            anchor,
+            persist=not self.config.low_disturbance_mode,
+            low_disturbance=self.config.low_disturbance_mode,
+        )
+        win.user_interacted.emit("hide_edge")
+        return anchor
+
+    def hide_pet_at_corner(self, pet_id: str) -> str | None:
+        """Settle a visible cat into the nearest unoccupied bottom corner."""
+        win = self.windows.get(pet_id)
+        if win is None or not self.is_effectively_visible(pet_id):
+            return None
+        avail = win._current_screen_geometry()
+        avail_tuple = (avail.left(), avail.top(), avail.width(), avail.height())
+        occupied = self._occupied_anchors_on_same_screen(pet_id)
+        blocked = win._blocked_edges()
+        cx = win.x() + win.width() * 0.5
+        cy = win.y() + win.height() * 0.5
+        anchor = choose_nearest_free_anchor(
+            cx,
+            cy,
+            avail_tuple,
+            occupied,
+            blocked_edges=blocked,
+            prefer_corner=True,
+        )
+        win.hide_at_anchor(
+            anchor,
+            persist=not self.config.low_disturbance_mode,
+            low_disturbance=self.config.low_disturbance_mode,
+        )
+        win.user_interacted.emit("hide_corner")
+        return anchor
+
+    def _settle_single_pet_for_dnd(self, pet_id: str, win: PetWindow) -> None:
+        avail = win._current_screen_geometry()
+        avail_tuple = (avail.left(), avail.top(), avail.width(), avail.height())
+        occupied = self._occupied_anchors_on_same_screen(pet_id)
+        blocked = win._blocked_edges()
+        cx = win.x() + win.width() * 0.5
+        cy = win.y() + win.height() * 0.5
+        anchor = choose_nearest_free_anchor(
+            cx,
+            cy,
+            avail_tuple,
+            occupied,
+            blocked_edges=blocked,
+            prefer_corner=True,
+        )
+        win.set_low_disturbance_mode(True, settle_anchor=anchor)
+
+    def _apply_low_disturbance_to_windows(self, enabled: bool) -> None:
+        self.social.on_low_disturbance_changed(enabled)
+        assigned_by_screen: dict[Any, set[str]] = {}
+        for pid, win in self.windows.items():
+            if enabled:
+                if win.is_in_mouse_game:
+                    win.stop_mouse_chase("low_disturbance")
+                if not self.is_effectively_visible(pid) or not win.isVisible():
+                    win.set_low_disturbance_mode(True, settle_anchor=None)
+                    continue
+                skey = win.screen_key()
+                occupied = assigned_by_screen.setdefault(skey, set())
+                avail = win._current_screen_geometry()
+                avail_tuple = (avail.left(), avail.top(), avail.width(), avail.height())
+                blocked = win._blocked_edges()
+                cx = win.x() + win.width() * 0.5
+                cy = win.y() + win.height() * 0.5
+                anchor = choose_nearest_free_anchor(
+                    cx,
+                    cy,
+                    avail_tuple,
+                    occupied,
+                    blocked_edges=blocked,
+                    prefer_corner=True,
+                )
+                occupied.add(anchor)
+                win.set_low_disturbance_mode(True, settle_anchor=anchor)
+            else:
+                win.set_low_disturbance_mode(False)
+
+    def set_low_disturbance_mode(self, enabled: bool) -> None:
+        """Toggle device-wide low-disturbance mode, persist config, and settle visible cats."""
+        flag = bool(enabled)
+        self.config.low_disturbance_mode = flag
+        self.save_config()
+        self._apply_low_disturbance_to_windows(flag)
+        self.low_disturbance_changed.emit(flag)
+
+    def start_mouse_chase(self, pet_id: str) -> tuple[bool, str | None]:
+        """Start mouse-chase mini-game for a cat, enforcing DND guard and social priority."""
+        if self.config.low_disturbance_mode:
+            return (False, "低打扰模式已开启，请先关闭低打扰模式再玩追鼠标小游戏。")
+        win = self.windows.get(pet_id)
+        if win is None:
+            return (False, "未找到对应的猫咪窗口。")
+        self.social.on_mouse_game_started(pet_id)
+        ok, err = win.start_mouse_chase()
+        if not ok:
+            self.social.on_mouse_game_ended(pet_id)
+        return (ok, err)
+
+    def stop_mouse_chase(self, pet_id: str, reason: str = "user_stopped") -> None:
         win = self.windows.get(pet_id)
         if win is not None:
-            self.config.set_pet_visible(pet_id, True)
-            win.recall_to_corner(announce=announce, present=True)
+            win.stop_mouse_chase(reason)
+        self.social.on_mouse_game_ended(pet_id)
+
+    def recall_pet(self, pet_id: str, *, announce: bool = True) -> None:
+        win = self.windows.get(pet_id)
+        if win is None:
+            return
+        if win.hide_anchor is not None and self.is_effectively_visible(pet_id):
+            win.recall_from_hide(emit_interaction=True)
+            win.raise_()
+            return
+        self.config.set_pet_visible(pet_id, True)
+        if win.scale_pct <= 0:
+            self.save_config()
             self.pet_visibility_changed.emit(pet_id, True)
+            return
+        win.recall_to_corner(announce=announce, present=True)
+        self.pet_visibility_changed.emit(pet_id, True)
 
     def recall_all_pets(self, *, announce: bool = True) -> None:
-        targets = self.visible_pet_ids()
+        targets = [pid for pid in self.windows if self.is_effectively_visible(pid)]
+        if not targets:
+            targets = [pid for pid in self.visible_pet_ids() if self.get_pet_scale_pct(pid) > 0]
         if not targets and self.windows:
-            targets = [next(iter(self.windows.keys()))]
+            first_positive = next(
+                (pid for pid in self.windows if self.get_pet_scale_pct(pid) > 0),
+                None,
+            )
+            if first_positive is not None:
+                targets = [first_positive]
         for idx, pid in enumerate(targets):
             win = self.windows[pid]
             win.corner_offset_x = self._corner_offset_for_index(idx)
             self.config.set_pet_visible(pid, True)
             win.recall_to_corner(announce=announce, present=True)
             self.pet_visibility_changed.emit(pid, True)
+
+    def stop_all_interactions(self) -> None:
+        """Immediately stop social coordinator and release all mouse-chase cursor holds."""
+        self.social.stop()
+        for win in self.windows.values():
+            win.mouse_chase.handle_window_closed()
 
     def save_config(self) -> None:
         try:
@@ -525,11 +798,12 @@ class PetManager(QObject):
 
     def save_all(self) -> None:
         for pid, win in self.windows.items():
-            self.config.set_pet_last_pos(pid, [win.x(), win.y()])
+            self.config.set_pet_last_pos(pid, win.standing_window_position())
             win.save_state()
         self.save_config()
 
     def cleanup(self) -> None:
+        self.stop_all_interactions()
         for win in self.windows.values():
             win.bubble.close()
             win.close()

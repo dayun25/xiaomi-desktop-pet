@@ -217,6 +217,7 @@ def test_build_assets_reads_pet_meta_name_and_labels(tmp_path: Path) -> None:
                 "pet_id": "xiaohui",
                 "pet_name": "小灰",
                 "state_labels": {"easter_pillow": "枕棒球帽"},
+                "pose_scales": {"walk": 1.16},
             },
             ensure_ascii=False,
         ),
@@ -237,5 +238,6 @@ def test_build_assets_reads_pet_meta_name_and_labels(tmp_path: Path) -> None:
     )
     assert verify.ok is True
     data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert data["states"]["walk_left"]["display_scale"] == data["states"]["walk_right"]["display_scale"] == 1.16
     assert data["pet_name"] == "小灰"
     assert data["states"]["easter_pillow"]["label"] == "枕棒球帽"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -29,13 +30,15 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSlider,
+    QSpinBox,
     QTabWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
-from app.config import APP_CENTER_TITLE, SUPPORTED_SCALES, _is_frozen
+from app.config import APP_CENTER_TITLE, SCALE_PCT_MAX, SCALE_PCT_MIN, _is_frozen
 from app.pet_manager import (
     IMAGE_EXTS,
     PIPELINE_POSE_KEYS,
@@ -349,13 +352,20 @@ class NewPetDialog(QDialog):
         }
 
 
+def _is_headless_qt() -> bool:
+    env = os.environ.get("QT_QPA_PLATFORM", "").strip().lower()
+    return env in ("offscreen", "minimal", "minimalegl")
+
+
 class PetCardWidget(QFrame):
     """Single cat card inside the Pet Management page."""
 
     toggle_visibility_requested = pyqtSignal(str, bool)
-    scale_change_requested = pyqtSignal(str, float)
+    scale_pct_change_requested = pyqtSignal(str, int)
     feed_requested = pyqtSignal(str)
     recall_requested = pyqtSignal(str)
+    edge_hide_requested = pyqtSignal(str)
+    mouse_chase_requested = pyqtSignal(str)
     open_pipeline_requested = pyqtSignal(str)
 
     def __init__(
@@ -413,36 +423,57 @@ class PetCardWidget(QFrame):
         self._total_frames = total_frames
         info_col.addWidget(self.stats_label)
 
+        # Size adjustment row (Block 05: 0%..200%, step 1%)
+        size_row = QHBoxLayout()
+        size_row.setSpacing(8)
+
+        size_lbl = QLabel("体型调整:")
+        size_lbl.setObjectName("MutedText")
+        size_row.addWidget(size_lbl)
+
+        self.size_slider = QSlider(Qt.Orientation.Horizontal)
+        self.size_slider.setRange(SCALE_PCT_MIN, SCALE_PCT_MAX)
+        self.size_slider.setSingleStep(1)
+        self.size_slider.setPageStep(10)
+        self.size_slider.setFixedWidth(150)
+        self.size_slider.setValue(window.scale_pct)
+        self.size_slider.valueChanged.connect(self._on_size_slider_changed)
+        size_row.addWidget(self.size_slider)
+
+        self.size_spin = QSpinBox()
+        self.size_spin.setRange(SCALE_PCT_MIN, SCALE_PCT_MAX)
+        self.size_spin.setSingleStep(1)
+        self.size_spin.setSuffix("%")
+        self.size_spin.setFixedWidth(74)
+        self.size_spin.setValue(window.scale_pct)
+        self.size_spin.valueChanged.connect(self._on_size_spin_changed)
+        size_row.addWidget(self.size_spin)
+        size_row.addStretch(1)
+        info_col.addLayout(size_row)
+
         # Quick controls row
         action_row = QHBoxLayout()
         action_row.setSpacing(8)
 
-        scale_lbl = QLabel("缩放:")
-        scale_lbl.setObjectName("MutedText")
-        action_row.addWidget(scale_lbl)
+        self.feed_btn = QPushButton("🐟 喂小鱼干")
+        self.feed_btn.clicked.connect(lambda: self.feed_requested.emit(self.pet_id))
+        action_row.addWidget(self.feed_btn)
 
-        self.scale_combo = QComboBox()
-        self.scale_combo.setFixedWidth(78)
-        current_idx = 0
-        for idx, factor in enumerate(SUPPORTED_SCALES):
-            self.scale_combo.addItem(f"{factor:g}x", factor)
-            if abs(window.scale - factor) < 0.03:
-                current_idx = idx
-        self.scale_combo.setCurrentIndex(current_idx)
-        self.scale_combo.currentIndexChanged.connect(self._on_scale_changed)
-        action_row.addWidget(self.scale_combo)
+        self.recall_btn = QPushButton("📍 召回桌面")
+        self.recall_btn.clicked.connect(lambda: self.recall_requested.emit(self.pet_id))
+        action_row.addWidget(self.recall_btn)
 
-        feed_btn = QPushButton("🐟 喂小鱼干")
-        feed_btn.clicked.connect(lambda: self.feed_requested.emit(self.pet_id))
-        action_row.addWidget(feed_btn)
+        self.edge_hide_btn = QPushButton("🫣 贴边躲藏")
+        self.edge_hide_btn.clicked.connect(lambda: self.edge_hide_requested.emit(self.pet_id))
+        action_row.addWidget(self.edge_hide_btn)
 
-        recall_btn = QPushButton("📍 召回桌面")
-        recall_btn.clicked.connect(lambda: self.recall_requested.emit(self.pet_id))
-        action_row.addWidget(recall_btn)
+        self.mouse_chase_btn = QPushButton("🐾 追鼠标")
+        self.mouse_chase_btn.clicked.connect(lambda: self.mouse_chase_requested.emit(self.pet_id))
+        action_row.addWidget(self.mouse_chase_btn)
 
-        pipeline_btn = QPushButton("🛠️ 流水线")
-        pipeline_btn.clicked.connect(lambda: self.open_pipeline_requested.emit(self.pet_id))
-        action_row.addWidget(pipeline_btn)
+        self.pipeline_btn = QPushButton("🛠️ 流水线")
+        self.pipeline_btn.clicked.connect(lambda: self.open_pipeline_requested.emit(self.pet_id))
+        action_row.addWidget(self.pipeline_btn)
         action_row.addStretch(1)
         info_col.addLayout(action_row)
 
@@ -460,23 +491,52 @@ class PetCardWidget(QFrame):
     def _on_toggle_clicked(self) -> None:
         self.toggle_visibility_requested.emit(self.pet_id, not self._visible)
 
-    def _on_scale_changed(self, idx: int) -> None:
-        factor = self.scale_combo.itemData(idx)
-        if isinstance(factor, (int, float)):
-            self.scale_change_requested.emit(self.pet_id, float(factor))
+    def _on_size_slider_changed(self, value: int) -> None:
+        self.size_spin.blockSignals(True)
+        self.size_spin.setValue(int(value))
+        self.size_spin.blockSignals(False)
+        self.scale_pct_change_requested.emit(self.pet_id, int(value))
+
+    def _on_size_spin_changed(self, value: int) -> None:
+        self.size_slider.blockSignals(True)
+        self.size_slider.setValue(int(value))
+        self.size_slider.blockSignals(False)
+        self.scale_pct_change_requested.emit(self.pet_id, int(value))
+
+    def set_scale_pct_display(self, pct: int) -> None:
+        clamped = max(SCALE_PCT_MIN, min(SCALE_PCT_MAX, int(pct)))
+        self.size_slider.blockSignals(True)
+        self.size_slider.setValue(clamped)
+        self.size_slider.blockSignals(False)
+        self.size_spin.blockSignals(True)
+        self.size_spin.setValue(clamped)
+        self.size_spin.blockSignals(False)
 
     def refresh(self, *, visible: bool) -> None:
         self._visible = visible
-        if visible:
-            self.status_badge.setText("● 桌面显示中")
-            self.status_badge.setObjectName("BadgeVisible")
-            self.toggle_btn.setText("隐藏猫咪")
-            self.toggle_btn.setObjectName("")
-        else:
+        pct = self.pet_window.scale_pct
+        self.set_scale_pct_display(pct)
+
+        if not visible:
             self.status_badge.setText("○ 已隐藏")
             self.status_badge.setObjectName("BadgeHidden")
             self.toggle_btn.setText("显示到桌面")
             self.toggle_btn.setObjectName("PrimaryBtn")
+        elif pct == 0:
+            self.status_badge.setText("○ 体型 0%（桌面不可见）")
+            self.status_badge.setObjectName("BadgeHidden")
+            self.toggle_btn.setText("隐藏猫咪")
+            self.toggle_btn.setObjectName("")
+        elif self.pet_window.hide_anchor is not None:
+            self.status_badge.setText("● 贴边/角落休息中")
+            self.status_badge.setObjectName("BadgeVisible")
+            self.toggle_btn.setText("隐藏猫咪")
+            self.toggle_btn.setObjectName("")
+        else:
+            self.status_badge.setText("● 桌面显示中")
+            self.status_badge.setObjectName("BadgeVisible")
+            self.toggle_btn.setText("隐藏猫咪")
+            self.toggle_btn.setObjectName("")
         # Re-polish QSS after changing dynamic objectName
         for widget in (self.status_badge, self.toggle_btn):
             style = widget.style()
@@ -487,13 +547,13 @@ class PetCardWidget(QFrame):
         st = self.pet_window.pet_state
         pose_label = self.pet_window.current_spec.label
         self.stats_label.setText(
-            f"当前动作：{pose_label} · 饱食 {st.hunger} · 心情 {st.mood} · 亲密 {st.affection} "
+            f"当前动作：{pose_label} · 体型 {pct}% · 饱食 {st.hunger} · 心情 {st.mood} · 亲密 {st.affection} "
             f"· 共 {self._total_states} 状态 / {self._total_frames} 帧"
         )
 
 
 class PetManagementPage(QWidget):
-    """Tab 1: Manage all existing cats — show/hide, scale, feed, recall, refresh."""
+    """Tab 1: Manage all existing cats — show/hide, scale, feed, recall, DND, refresh."""
 
     open_pipeline_for_pet = pyqtSignal(str)
     open_new_pet_in_pipeline = pyqtSignal()
@@ -502,6 +562,7 @@ class PetManagementPage(QWidget):
         super().__init__(parent)
         self.pet_manager = pet_manager
         self._cards: dict[str, PetCardWidget] = {}
+        self.last_notice: str | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 10, 6, 6)
@@ -523,6 +584,11 @@ class PetManagementPage(QWidget):
         self.summary_label.setObjectName("MutedText")
         title_col.addWidget(self.summary_label)
         header_layout.addLayout(title_col, 1)
+
+        self.low_disturbance_cb = QCheckBox("🌙 低打扰模式")
+        self.low_disturbance_cb.setChecked(bool(self.pet_manager.config.low_disturbance_mode))
+        self.low_disturbance_cb.toggled.connect(self.pet_manager.set_low_disturbance_mode)
+        header_layout.addWidget(self.low_disturbance_cb)
 
         show_all_btn = QPushButton("全部显示")
         show_all_btn.clicked.connect(self.pet_manager.show_all_pets)
@@ -562,6 +628,8 @@ class PetManagementPage(QWidget):
 
         self.pet_manager.pets_changed.connect(self.rebuild_cards)
         self.pet_manager.pet_visibility_changed.connect(self._on_visibility_changed)
+        self.pet_manager.pet_scale_changed.connect(self._on_scale_changed)
+        self.pet_manager.low_disturbance_changed.connect(self._on_low_disturbance_changed)
         self.pet_manager.pet_stats_changed.connect(self._on_pet_updated)
         self.pet_manager.pet_state_changed.connect(lambda pid, _st: self._on_pet_updated(pid))
 
@@ -577,6 +645,20 @@ class PetManagementPage(QWidget):
             card.refresh(visible=visible)
         self._update_summary()
 
+    def _on_scale_changed(self, pet_id: str, _scale_pct: int) -> None:
+        card = self._cards.get(pet_id)
+        if card is not None:
+            card.refresh(visible=self.pet_manager.is_pet_visible(pet_id))
+        self._update_summary()
+
+    def _on_low_disturbance_changed(self, enabled: bool) -> None:
+        self.low_disturbance_cb.blockSignals(True)
+        self.low_disturbance_cb.setChecked(bool(enabled))
+        self.low_disturbance_cb.blockSignals(False)
+        for pid, card in self._cards.items():
+            card.refresh(visible=self.pet_manager.is_pet_visible(pid))
+        self._update_summary()
+
     def _on_pet_updated(self, pet_id: str) -> None:
         card = self._cards.get(pet_id)
         if card is not None:
@@ -584,9 +666,12 @@ class PetManagementPage(QWidget):
 
     def _update_summary(self) -> None:
         total = len(self.pet_manager.windows)
-        visible_count = len(self.pet_manager.visible_pet_ids())
+        visible_count = sum(
+            1 for pid in self.pet_manager.windows if self.pet_manager.is_effectively_visible(pid)
+        )
+        dnd_suffix = " · 🌙 低打扰模式已开启" if self.pet_manager.config.low_disturbance_mode else ""
         self.summary_label.setText(
-            f"共 {total} 只猫咪 · 当前桌面显示 {visible_count} 只 · 点击右侧按钮即可随时显示或隐藏"
+            f"共 {total} 只猫咪 · 当前桌面显示 {visible_count} 只{dnd_suffix}"
         )
 
     def rebuild_cards(self) -> None:
@@ -607,11 +692,13 @@ class PetManagementPage(QWidget):
                 parent=self.cards_container,
             )
             card.toggle_visibility_requested.connect(self.pet_manager.set_pet_visible)
-            card.scale_change_requested.connect(self.pet_manager.set_pet_scale)
+            card.scale_pct_change_requested.connect(self.pet_manager.set_pet_scale_pct)
             card.feed_requested.connect(self._feed_pet)
             card.recall_requested.connect(
                 lambda p: self.pet_manager.recall_pet(p, announce=True)
             )
+            card.edge_hide_requested.connect(lambda p: self.pet_manager.hide_pet_at_edge(p))
+            card.mouse_chase_requested.connect(self._start_mouse_chase)
             card.open_pipeline_requested.connect(self.open_pipeline_for_pet.emit)
             self.cards_layout.addWidget(card)
             self._cards[pid] = card
@@ -624,7 +711,7 @@ class PetManagementPage(QWidget):
             self.cards_layout.addWidget(empty)
 
         self.cards_layout.addStretch(1)
-        self._update_summary()
+        self._on_low_disturbance_changed(bool(self.pet_manager.config.low_disturbance_mode))
 
     def _feed_pet(self, pet_id: str) -> None:
         win = self.pet_manager.get_window(pet_id)
@@ -632,6 +719,19 @@ class PetManagementPage(QWidget):
             if not self.pet_manager.is_pet_visible(pet_id):
                 self.pet_manager.set_pet_visible(pet_id, True)
             win.feed("fish")
+
+    def _start_mouse_chase(self, pet_id: str) -> None:
+        ok, err = self.pet_manager.start_mouse_chase(pet_id)
+        if not ok and err:
+            self.last_notice = err
+            self.summary_label.setText(err)
+            if not _is_headless_qt():
+                box = QMessageBox(self)
+                box.setIcon(QMessageBox.Icon.Information)
+                box.setWindowTitle("追鼠标小游戏")
+                box.setText(err)
+                box.setModal(False)
+                box.show()
 
 
 class PipelineStudioPage(QWidget):

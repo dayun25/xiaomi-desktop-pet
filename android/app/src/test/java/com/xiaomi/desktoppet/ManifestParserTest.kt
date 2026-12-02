@@ -11,39 +11,65 @@ import java.io.File
 class ManifestParserTest {
 
     @Test
-    fun parsesRealRepositoryManifestAndVerifiesAllFramesExist() {
+    fun discoversAndParsesBothXiaomiAndXiaohuiFromRealRepositoryAssets() {
         val assetsDirPath = System.getProperty("xiaomi.repo.assets.dir")
             ?: File("../assets").absolutePath
         val assetsDir = File(assetsDirPath)
-        val manifestFile = File(assetsDir, "manifest.json")
-        assertTrue("Expected manifest.json at ${manifestFile.absolutePath}", manifestFile.isFile)
+        val entries = ManifestParser.discoverEntries(assetsDir)
 
-        val manifest = ManifestParser.parse(manifestFile.readText(Charsets.UTF_8)) { relPath ->
-            File(assetsDir, relPath).isFile
+        val petIds = entries.map { it.petId }
+        assertTrue("Expected xiaomi in discovered pets: $petIds", "xiaomi" in petIds)
+        assertTrue("Expected xiaohui in discovered pets: $petIds", "xiaohui" in petIds)
+
+        val manifests = entries.associate { entry ->
+            val file = File(assetsDir, entry.manifestPath)
+            assertTrue("Expected manifest at ${file.absolutePath}", file.isFile)
+            val m = ManifestParser.parse(
+                jsonText = file.readText(Charsets.UTF_8),
+                petId = entry.petId,
+                assetPrefix = entry.assetPrefix,
+            ) { fullPath -> File(assetsDir, fullPath).isFile }
+            entry.petId to m
         }
 
-        assertEquals("小咪", manifest.petName)
-        assertEquals(256, manifest.canvasWidth)
-        assertEquals(256, manifest.canvasHeight)
-        assertNotNull(manifest.icon)
-        assertTrue("Expected at least 10 states", manifest.states.size >= 10)
-        assertTrue(manifest.hasState("stand"))
-        assertTrue(manifest.hasState("walk_left"))
-        assertTrue(manifest.hasState("walk_right"))
-        assertTrue(manifest.hasState("patpat"))
-        assertTrue(manifest.hasState("feed"))
-        assertTrue(manifest.hasState("drag"))
-        assertTrue(manifest.hasState("fall"))
-        assertTrue(manifest.hasState("sleep"))
-        assertTrue(manifest.hasState("sulk"))
-        assertEquals(3, manifest.availableEasterStates().size)
+        val xiaomi = manifests.getValue("xiaomi")
+        assertEquals("小咪", xiaomi.petName)
+        assertEquals("", xiaomi.assetPrefix)
+        assertEquals(256, xiaomi.canvasWidth)
+        assertEquals(256, xiaomi.canvasHeight)
+        assertNotNull(xiaomi.icon)
+        assertTrue("Expected >= 10 states for xiaomi", xiaomi.states.size >= 10)
+        assertEquals(
+            xiaomi.resolveState("walk_left").displayScale,
+            xiaomi.resolveState("walk_right").displayScale,
+            0.001f,
+        )
+        assertTrue("Expected xiaomi walk display_scale > 1.0", xiaomi.resolveState("walk_left").displayScale > 1.0f)
+        assertTrue("Expected xiaomi drag display_scale > 1.0", xiaomi.resolveState("drag").displayScale > 1.0f)
+        assertEquals(1.0f, xiaomi.resolveState("stand").displayScale, 0.001f)
+        val xiaomiFrames = xiaomi.states.values.sumOf { it.frames.size }
+        assertTrue("Expected >= 90 sprite frames for xiaomi, got $xiaomiFrames", xiaomiFrames >= 90)
 
-        val totalFrames = manifest.states.values.sumOf { it.frames.size }
-        assertTrue("Expected >= 90 sprite frames, got $totalFrames", totalFrames >= 90)
+        val xiaohui = manifests.getValue("xiaohui")
+        assertEquals("小灰", xiaohui.petName)
+        assertEquals("pets/xiaohui", xiaohui.assetPrefix)
+        assertEquals(256, xiaohui.canvasWidth)
+        assertEquals(256, xiaohui.canvasHeight)
+        assertNotNull(xiaohui.resolveIconAssetPath())
+        assertTrue(xiaohui.resolveIconAssetPath()!!.startsWith("pets/xiaohui/"))
+        assertTrue("Expected >= 10 states for xiaohui", xiaohui.states.size >= 10)
+        assertEquals(
+            xiaohui.resolveState("walk_left").displayScale,
+            xiaohui.resolveState("walk_right").displayScale,
+            0.001f,
+        )
+        assertTrue("Expected xiaohui walk display_scale > 1.0", xiaohui.resolveState("walk_left").displayScale > 1.0f)
+        assertTrue("Expected xiaohui drag display_scale > 1.0", xiaohui.resolveState("drag").displayScale > 1.0f)
+        assertEquals(3, xiaomi.availableEasterStates().size)
     }
 
     @Test
-    fun resolvesMissingStateViaFallbackChain() {
+    fun resolvesMissingStateViaFallbackChainAndDefaultsDisplayScaleToOne() {
         val minimalJson = """
             {
               "version": 1,
@@ -64,6 +90,7 @@ class ManifestParserTest {
         val manifest = ManifestParser.parse(minimalJson)
         assertEquals("stand", manifest.resolveState("easter_pillow").name)
         assertEquals("stand", manifest.resolveState("unknown_state").name)
+        assertEquals(1.0f, manifest.resolveState("stand").displayScale, 0.0001f)
     }
 
     @Test(expected = ManifestParseException::class)

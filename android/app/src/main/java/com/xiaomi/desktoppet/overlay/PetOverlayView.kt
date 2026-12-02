@@ -29,7 +29,7 @@ class PetOverlayView(
         fun onDoubleTap()
         fun onLongPress()
         fun onDragStart(rawX: Float, rawY: Float)
-        fun onDragMove(rawX: Float, rawY: Float)
+        fun onDragMove(rawX: Float, rawY: Float, totalDeltaX: Float, totalDeltaY: Float)
         fun onDragEnd()
     }
 
@@ -44,6 +44,11 @@ class PetOverlayView(
     private var currentBitmap: Bitmap? = null
     private var anchorOffsetX: Float = 0f
     private var anchorOffsetY: Float = 0f
+    private var drawWidthPx: Int = 0
+    private var drawHeightPx: Int = 0
+    private var clipOffsetX: Float = 0f
+    private var clipOffsetY: Float = 0f
+    private var isEdgeClipped: Boolean = false
     private var hearts: List<HeartParticle> = emptyList()
 
     private val handler = Handler(Looper.getMainLooper())
@@ -74,10 +79,20 @@ class PetOverlayView(
         anchorOffsetXPx: Float,
         anchorOffsetYPx: Float,
         heartParticles: List<HeartParticle>,
+        targetDrawWidthPx: Int = 0,
+        targetDrawHeightPx: Int = 0,
+        edgeClipOffsetX: Float = 0f,
+        edgeClipOffsetY: Float = 0f,
+        edgeClipped: Boolean = false,
     ) {
         currentBitmap = bitmap
         anchorOffsetX = anchorOffsetXPx
         anchorOffsetY = anchorOffsetYPx
+        drawWidthPx = targetDrawWidthPx
+        drawHeightPx = targetDrawHeightPx
+        clipOffsetX = edgeClipOffsetX
+        clipOffsetY = edgeClipOffsetY
+        isEdgeClipped = edgeClipped
         hearts = heartParticles
         invalidate()
     }
@@ -101,11 +116,23 @@ class PetOverlayView(
         if (bmp != null && !bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
             val viewW = width.toFloat()
             val viewH = height.toFloat()
-            val scale = minOf(viewW / bmp.width.toFloat(), viewH / bmp.height.toFloat())
+            val targetW = if (drawWidthPx > 0) drawWidthPx.toFloat() else viewW
+            val targetH = if (drawHeightPx > 0) drawHeightPx.toFloat() else viewH
+            val scale = minOf(targetW / bmp.width.toFloat(), targetH / bmp.height.toFloat())
             val drawW = bmp.width * scale
             val drawH = bmp.height * scale
-            val left = (viewW - drawW) * 0.5f + anchorOffsetX
-            val top = (viewH - drawH) + anchorOffsetY
+
+            val left = if (isEdgeClipped) {
+                clipOffsetX + (targetW - drawW) * 0.5f + anchorOffsetX
+            } else {
+                (viewW - drawW) * 0.5f + anchorOffsetX
+            }
+            val top = if (isEdgeClipped) {
+                clipOffsetY + (targetH - drawH) + anchorOffsetY
+            } else {
+                (viewH - drawH) + anchorOffsetY
+            }
+
             srcRect.set(0, 0, bmp.width, bmp.height)
             dstRect.set(left, top, left + drawW, top + drawH)
             canvas.drawBitmap(bmp, srcRect, dstRect, bitmapPaint)
@@ -156,10 +183,9 @@ class PetOverlayView(
 
             MotionEvent.ACTION_MOVE -> {
                 if (!isPressedDown || longPressFired) return true
-                val dist = hypot(
-                    (event.rawX - downRawX).toDouble(),
-                    (event.rawY - downRawY).toDouble(),
-                ).toFloat()
+                val dx = event.rawX - downRawX
+                val dy = event.rawY - downRawY
+                val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
                 if (!isDragging && dist > touchSlop) {
                     isDragging = true
                     handler.removeCallbacks(longPressRunnable)
@@ -169,7 +195,7 @@ class PetOverlayView(
                     listener.onDragStart(event.rawX, event.rawY)
                 }
                 if (isDragging) {
-                    listener.onDragMove(event.rawX, event.rawY)
+                    listener.onDragMove(event.rawX, event.rawY, dx, dy)
                 }
                 return true
             }

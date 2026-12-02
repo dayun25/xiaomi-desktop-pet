@@ -1,7 +1,9 @@
 package com.xiaomi.desktoppet.model
 
+import android.content.res.AssetManager
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 
 data class StateSpec(
     val name: String,
@@ -13,6 +15,13 @@ data class StateSpec(
     val anchorOffsetX: Int = 0,
     val anchorOffsetY: Int = 0,
     val moveVx: Float = 0.0f,
+    val displayScale: Float = 1.0f,
+)
+
+data class PetCatalogEntry(
+    val petId: String,
+    val manifestPath: String,
+    val assetPrefix: String,
 )
 
 data class PetManifest(
@@ -23,10 +32,23 @@ data class PetManifest(
     val defaultScale: Float,
     val icon: String?,
     val states: Map<String, StateSpec>,
+    val petId: String = DEFAULT_PET_ID,
+    val assetPrefix: String = "",
 ) {
+    val defaultScalePercent: Int
+        get() = PetInstanceConfig.legacyScaleToPercent(defaultScale)
+
     fun hasState(stateName: String): Boolean = states.containsKey(stateName)
 
     fun availableEasterStates(): List<String> = EASTER_STATE_NAMES.filter { states.containsKey(it) }
+
+    fun resolveAssetPath(relPath: String): String {
+        val clean = relPath.trim().replace('\\', '/').trimStart('/')
+        val prefix = assetPrefix.trim().replace('\\', '/').trim('/')
+        return if (prefix.isEmpty()) clean else "$prefix/$clean"
+    }
+
+    fun resolveIconAssetPath(): String? = icon?.let { resolveAssetPath(it) }
 
     fun resolveState(stateName: String): StateSpec {
         states[stateName]?.let { return it }
@@ -40,6 +62,7 @@ data class PetManifest(
     }
 
     companion object {
+        const val DEFAULT_PET_ID = "xiaomi"
         const val DEFAULT_PET_NAME = "小咪"
 
         val EASTER_STATE_NAMES: List<String> = listOf(
@@ -68,8 +91,80 @@ data class PetManifest(
 class ManifestParseException(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
 
 object ManifestParser {
+
+    fun discoverEntries(listFiles: (String) -> List<String>): List<PetCatalogEntry> {
+        val entries = mutableListOf<PetCatalogEntry>()
+        val rootFiles = listFiles("")
+        if ("manifest.json" in rootFiles) {
+            entries.add(
+                PetCatalogEntry(
+                    petId = PetManifest.DEFAULT_PET_ID,
+                    manifestPath = "manifest.json",
+                    assetPrefix = "",
+                ),
+            )
+        }
+        val petDirs = listFiles("pets").sorted()
+        for (dir in petDirs) {
+            val id = dir.trim().trim('/')
+            if (id.isEmpty() || id == PetManifest.DEFAULT_PET_ID) continue
+            val prefix = "pets/$id"
+            val subFiles = listFiles(prefix)
+            if ("manifest.json" in subFiles) {
+                entries.add(
+                    PetCatalogEntry(
+                        petId = id,
+                        manifestPath = "$prefix/manifest.json",
+                        assetPrefix = prefix,
+                    ),
+                )
+            }
+        }
+        return entries
+    }
+
+    fun discoverEntries(assets: AssetManager): List<PetCatalogEntry> = discoverEntries { dir ->
+        try {
+            assets.list(dir)?.toList().orEmpty()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun discoverEntries(assetsDir: File): List<PetCatalogEntry> = discoverEntries { dir ->
+        val target = if (dir.isEmpty()) assetsDir else File(assetsDir, dir)
+        target.list()?.toList().orEmpty()
+    }
+
+    fun loadAllFromAssets(assets: AssetManager): List<PetManifest> {
+        val entries = discoverEntries(assets)
+        val result = mutableListOf<PetManifest>()
+        for (entry in entries) {
+            try {
+                val json = assets.open(entry.manifestPath).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val manifest = parse(
+                    jsonText = json,
+                    petId = entry.petId,
+                    assetPrefix = entry.assetPrefix,
+                ) { fullAssetPath ->
+                    try {
+                        assets.open(fullAssetPath).use { true }
+                    } catch (_: Exception) {
+                        false
+                    }
+                }
+                result.add(manifest)
+            } catch (_: Exception) {
+                // Skip invalid optional pet packs so valid pets still launch cleanly.
+            }
+        }
+        return result
+    }
+
     fun parse(
         jsonText: String,
+        petId: String = PetManifest.DEFAULT_PET_ID,
+        assetPrefix: String = "",
         assetExists: (String) -> Boolean = { true },
     ): PetManifest {
         val root = try {
@@ -77,6 +172,10 @@ object ManifestParser {
         } catch (exc: Exception) {
             throw ManifestParseException("小咪素材清单 JSON 格式异常: ${exc.message}", exc)
         }
+
+        val cleanPetId = petId.trim().ifEmpty { PetManifest.DEFAULT_PET_ID }
+        val cleanPrefix = assetPrefix.trim().replace('\\', '/').trim('/')
+        fun fullPath(rel: String): String = if (cleanPrefix.isEmpty()) rel else "$cleanPrefix/$rel"
 
         val version = root.optInt("version", 1).coerceAtLeast(1)
         val petName = root.optString("pet_name", PetManifest.DEFAULT_PET_NAME)
@@ -87,7 +186,7 @@ object ManifestParser {
         val defaultScale = parsePositiveFloat(root, "default_scale", 0.72f)
 
         val iconRaw = normalizeAssetPath(root.optString("icon", ""))
-        val icon = iconRaw?.takeIf { assetExists(it) }
+        val icon = iconRaw?.takeIf { assetExists(fullPath(it)) }
 
         val statesObj = root.optJSONObject("states")
             ?: throw ManifestParseException("小咪素材清单缺少有效的 states 定义")
@@ -102,7 +201,7 @@ object ManifestParser {
             val frames = ArrayList<String>(framesArr.length())
             for (i in 0 until framesArr.length()) {
                 val rel = normalizeAssetPath(framesArr.optString(i, ""))
-                if (rel != null && assetExists(rel)) {
+                if (rel != null && assetExists(fullPath(rel))) {
                     frames.add(rel)
                 }
             }
@@ -114,6 +213,7 @@ object ManifestParser {
             val repeat = entry.optInt("repeat", 1).coerceAtLeast(1)
             val (anchorX, anchorY) = parseIntPair(entry.optJSONArray("anchor_offset"), 0, 0)
             val moveVx = parseFiniteFloat(entry, "move_vx", 0.0f)
+            val displayScale = parsePositiveFloat(entry, "display_scale", 1.0f)
 
             parsedStates[stateName] = StateSpec(
                 name = stateName,
@@ -125,6 +225,7 @@ object ManifestParser {
                 anchorOffsetX = anchorX,
                 anchorOffsetY = anchorY,
                 moveVx = moveVx,
+                displayScale = displayScale,
             )
         }
 
@@ -140,6 +241,8 @@ object ManifestParser {
             defaultScale = defaultScale,
             icon = icon,
             states = parsedStates,
+            petId = cleanPetId,
+            assetPrefix = cleanPrefix,
         )
     }
 

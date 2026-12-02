@@ -54,7 +54,8 @@
         0,
         0
       ],
-      "move_vx": -45.0
+      "move_vx": -45.0,
+      "display_scale": 1.12
     },
     "walk_right": {
       "label": "向右散步",
@@ -80,7 +81,8 @@
         0,
         0
       ],
-      "move_vx": 45.0
+      "move_vx": 45.0,
+      "display_scale": 1.12
     },
     "patpat": {
       "label": "摸头享受",
@@ -145,7 +147,8 @@
         0,
         0
       ],
-      "move_vx": 0.0
+      "move_vx": 0.0,
+      "display_scale": 1.33
     },
     "fall": {
       "label": "下落",
@@ -159,7 +162,8 @@
         0,
         0
       ],
-      "move_vx": 0.0
+      "move_vx": 0.0,
+      "display_scale": 1.06
     },
     "feed": {
       "label": "干饭",
@@ -197,7 +201,8 @@
         0,
         0
       ],
-      "move_vx": 0.0
+      "move_vx": 0.0,
+      "display_scale": 0.75
     },
     "easter_sploot": {
       "label": "大字趴",
@@ -233,7 +238,8 @@
         0,
         6
       ],
-      "move_vx": 0.0
+      "move_vx": 0.0,
+      "display_scale": 1.14
     },
     "easter_pillow": {
       "label": "枕小枕头",
@@ -251,7 +257,8 @@
         0,
         6
       ],
-      "move_vx": 0.0
+      "move_vx": 0.0,
+      "display_scale": 1.1
     }
   }
 }

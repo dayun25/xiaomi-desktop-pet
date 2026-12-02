@@ -8,20 +8,29 @@ data class BehaviorDecision(
     val nextState: String,
     val durationSec: Float,
     val bubbleText: String? = null,
+    val targetX: Float? = null,
+    val extendCurrent: Boolean = false,
 )
 
 class BehaviorScheduler(
     availableStates: Collection<String>? = null,
     private val rng: Random = Random.Default,
+    petName: String = PetManifest.DEFAULT_PET_NAME,
 ) {
     private val available: Set<String>? = availableStates?.toSet()
+    val petName: String = petName.trim().ifEmpty { PetManifest.DEFAULT_PET_NAME }
 
     private fun isAvailable(stateName: String): Boolean =
         available == null || available.contains(stateName)
 
     fun pickLine(category: String): String {
         val lines = BUBBLE_LINES[category] ?: BUBBLE_LINES.getValue("pat")
-        return lines[rng.nextInt(lines.size)]
+        val chosen = lines[rng.nextInt(lines.size)]
+        return if (petName != PetManifest.DEFAULT_PET_NAME) {
+            chosen.replace(PetManifest.DEFAULT_PET_NAME, petName)
+        } else {
+            chosen
+        }
     }
 
     fun chooseEasterEgg(): Pair<String, String> {
@@ -34,60 +43,170 @@ class BehaviorScheduler(
         return chosen to pickLine(chosen)
     }
 
-    fun randomDuration(minSec: Float, maxSec: Float): Float =
-        minSec + rng.nextFloat() * (maxSec - minSec)
+    fun randomDuration(minSec: Float, maxSec: Float): Float {
+        if (maxSec <= minSec) return minSec
+        return minSec + rng.nextFloat() * (maxSec - minSec)
+    }
 
-    fun nextDecision(currentState: String, petState: PetState): BehaviorDecision {
-        val isHungry = petState.hunger < 35
-        val isHappy = petState.mood >= 80
+    fun durationForState(stateName: String): Float = when {
+        stateName == "stand" -> randomDuration(STAND_MIN_SEC, STAND_MAX_SEC)
+        stateName == "walk_left" || stateName == "walk_right" -> randomDuration(WALK_MIN_SEC, WALK_MAX_SEC)
+        stateName in PetManifest.EASTER_STATE_NAMES -> randomDuration(REST_MIN_SEC, REST_MAX_SEC)
+        stateName == "sleep" -> randomDuration(SLEEP_MIN_SEC, SLEEP_MAX_SEC)
+        else -> randomDuration(STAND_MIN_SEC, STAND_MAX_SEC)
+    }
 
-        if (currentState != "stand") {
-            val duration = randomDuration(4.0f, 8.0f)
-            val bubble = if (isHungry && rng.nextFloat() < 0.35f) pickLine("hungry") else null
-            return BehaviorDecision(
-                nextState = "stand",
-                durationSec = duration,
-                bubbleText = bubble,
-            )
+    fun candidateWeights(
+        currentState: String,
+        petState: PetState,
+        currentX: Float? = null,
+        petWidthPx: Float? = null,
+        minX: Float? = null,
+        maxX: Float? = null,
+    ): LinkedHashMap<String, Float> {
+        val isHungry = petState.hunger < HUNGRY_THRESHOLD
+        val isHappy = petState.mood >= HAPPY_THRESHOLD
+        val weights = LinkedHashMap<String, Float>()
+
+        when {
+            currentState == "stand" -> {
+                if (isHungry) {
+                    weights["stand"] = 0.42f
+                    weights["sleep"] = 0.28f
+                    weights["easter_sploot"] = 0.14f
+                    weights["easter_pillow"] = 0.05f
+                    weights["easter_belly"] = 0.01f
+                    weights["walk_left"] = 0.05f
+                    weights["walk_right"] = 0.05f
+                } else if (isHappy) {
+                    weights["stand"] = 0.20f
+                    weights["walk_left"] = 0.23f
+                    weights["walk_right"] = 0.23f
+                    weights["easter_sploot"] = 0.11f
+                    weights["easter_belly"] = 0.10f
+                    weights["easter_pillow"] = 0.05f
+                    weights["sleep"] = 0.08f
+                } else {
+                    weights["stand"] = 0.30f
+                    weights["walk_left"] = 0.18f
+                    weights["walk_right"] = 0.18f
+                    weights["easter_sploot"] = 0.13f
+                    weights["easter_belly"] = 0.04f
+                    weights["easter_pillow"] = 0.05f
+                    weights["sleep"] = 0.12f
+                }
+
+                // Filter out walks when there is no room in that direction.
+                if (currentX != null && petWidthPx != null && minX != null && maxX != null) {
+                    val minStride = maxOf(24f, petWidthPx * 0.25f)
+                    val leftSpace = (currentX - minX).coerceAtLeast(0f)
+                    val rightSpace = ((maxX - petWidthPx) - currentX).coerceAtLeast(0f)
+                    if (leftSpace < minStride) {
+                        weights.remove("walk_left")
+                    }
+                    if (rightSpace < minStride) {
+                        weights.remove("walk_right")
+                    }
+                }
+            }
+
+            currentState == "walk_left" || currentState == "walk_right" -> {
+                // Stop and sit or rest cleanly instead of bouncing straight back.
+                if (isHungry) {
+                    weights["stand"] = 0.68f
+                    weights["easter_sploot"] = 0.26f
+                    weights["easter_pillow"] = 0.05f
+                    weights["easter_belly"] = 0.01f
+                } else if (isHappy) {
+                    weights["stand"] = 0.54f
+                    weights["easter_sploot"] = 0.25f
+                    weights["easter_belly"] = 0.13f
+                    weights["easter_pillow"] = 0.08f
+                } else {
+                    weights["stand"] = 0.62f
+                    weights["easter_sploot"] = 0.28f
+                    weights["easter_pillow"] = 0.06f
+                    weights["easter_belly"] = 0.04f
+                }
+            }
+
+            currentState in PetManifest.EASTER_STATE_NAMES -> {
+                // Keep a single rest pose in one rest session, transition directly to sleep, or sit up.
+                if (isHungry) {
+                    weights[currentState] = 0.30f
+                    weights["sleep"] = 0.48f
+                    weights["stand"] = 0.22f
+                } else if (isHappy) {
+                    weights[currentState] = 0.38f
+                    weights["sleep"] = 0.26f
+                    weights["stand"] = 0.36f
+                } else {
+                    weights[currentState] = 0.34f
+                    weights["sleep"] = 0.38f
+                    weights["stand"] = 0.28f
+                }
+            }
+
+            currentState == "sleep" -> {
+                // Keep sleeping or wake naturally to stand.
+                if (isHungry) {
+                    weights["sleep"] = 0.58f
+                    weights["stand"] = 0.42f
+                } else if (isHappy) {
+                    weights["sleep"] = 0.35f
+                    weights["stand"] = 0.65f
+                } else {
+                    weights["sleep"] = 0.45f
+                    weights["stand"] = 0.55f
+                }
+            }
+
+            else -> {
+                weights["stand"] = 1.0f
+            }
         }
 
-        val weights = linkedMapOf(
-            "stand" to 0.22f,
-            "walk_left" to 0.20f,
-            "walk_right" to 0.20f,
-            "sleep" to 0.16f,
-            "easter_sploot" to 0.08f,
-            "easter_belly" to 0.07f,
-            "easter_pillow" to 0.07f,
+        // Keep only available states; if rest pose is missing, preserve existing rest fallback.
+        val filtered = LinkedHashMap<String, Float>()
+        for ((state, weight) in weights) {
+            if (weight > 0f && isAvailable(state)) {
+                filtered[state] = weight
+            }
+        }
+        if (filtered.isEmpty()) {
+            val fallback = when {
+                isAvailable("stand") -> "stand"
+                isAvailable("sleep") -> "sleep"
+                else -> available?.firstOrNull() ?: "stand"
+            }
+            filtered[fallback] = 1.0f
+        }
+        return filtered
+    }
+
+    fun nextDecision(
+        currentState: String,
+        petState: PetState,
+        currentX: Float? = null,
+        petWidthPx: Float? = null,
+        minX: Float? = null,
+        maxX: Float? = null,
+        walkSpeedPxPerSec: Float? = null,
+    ): BehaviorDecision {
+        val isHungry = petState.hunger < HUNGRY_THRESHOLD
+        val candidates = candidateWeights(
+            currentState = currentState,
+            petState = petState,
+            currentX = currentX,
+            petWidthPx = petWidthPx,
+            minX = minX,
+            maxX = maxX,
         )
 
-        if (isHungry) {
-            weights["sleep"] = 0.52f
-            weights["stand"] = 0.20f
-            weights["walk_left"] = 0.07f
-            weights["walk_right"] = 0.07f
-            weights["easter_sploot"] = 0.05f
-            weights["easter_belly"] = 0.03f
-            weights["easter_pillow"] = 0.06f
-        } else if (isHappy) {
-            weights["easter_sploot"] = 0.17f
-            weights["easter_belly"] = 0.17f
-            weights["easter_pillow"] = 0.10f
-            weights["stand"] = 0.16f
-            weights["walk_left"] = 0.15f
-            weights["walk_right"] = 0.15f
-            weights["sleep"] = 0.10f
-        }
-
-        val filtered = weights.entries.filter { isAvailable(it.key) }
-        if (filtered.isEmpty()) {
-            return BehaviorDecision(nextState = "stand", durationSec = 5.0f)
-        }
-
-        val totalWeight = filtered.sumOf { it.value.toDouble() }.toFloat().coerceAtLeast(0.0001f)
+        val totalWeight = candidates.values.sum().coerceAtLeast(0.0001f)
         var cursor = rng.nextFloat() * totalWeight
-        var chosen = filtered.last().key
-        for ((state, weight) in filtered) {
+        var chosen = candidates.keys.last()
+        for ((state, weight) in candidates) {
             cursor -= weight
             if (cursor <= 0f) {
                 chosen = state
@@ -95,17 +214,34 @@ class BehaviorScheduler(
             }
         }
 
-        val duration = when {
-            chosen == "walk_left" || chosen == "walk_right" -> randomDuration(3.5f, 7.5f)
-            chosen == "sleep" -> randomDuration(10.0f, 18.0f)
-            chosen in PetManifest.EASTER_STATE_NAMES -> randomDuration(8.0f, 14.0f)
-            else -> randomDuration(4.0f, 8.5f)
+        val duration = durationForState(chosen)
+        val extendCurrent = chosen == currentState &&
+            (chosen == "stand" || chosen == "sleep" || chosen in PetManifest.EASTER_STATE_NAMES)
+
+        val targetX = if (
+            (chosen == "walk_left" || chosen == "walk_right") &&
+            currentX != null &&
+            petWidthPx != null &&
+            minX != null &&
+            maxX != null
+        ) {
+            computeReachableWalkTarget(
+                directionState = chosen,
+                currentX = currentX,
+                petWidthPx = petWidthPx,
+                minX = minX,
+                maxX = maxX,
+                durationSec = duration,
+                walkSpeedPxPerSec = walkSpeedPxPerSec ?: maxOf(45f, petWidthPx * 0.45f),
+            )
+        } else {
+            null
         }
 
         val bubble = when {
-            isHungry && (chosen == "sleep" || chosen == "stand") && rng.nextFloat() < 0.45f ->
+            isHungry && !extendCurrent && (chosen == "sleep" || chosen == "stand") && rng.nextFloat() < 0.35f ->
                 pickLine("hungry")
-            chosen in PetManifest.EASTER_STATE_NAMES && rng.nextFloat() < 0.45f ->
+            !extendCurrent && chosen in PetManifest.EASTER_STATE_NAMES && rng.nextFloat() < 0.35f ->
                 pickLine(chosen)
             else -> null
         }
@@ -114,7 +250,50 @@ class BehaviorScheduler(
             nextState = chosen,
             durationSec = duration,
             bubbleText = bubble,
+            targetX = targetX,
+            extendCurrent = extendCurrent,
         )
+    }
+
+    fun nextDecision(currentState: String, petState: PetState): BehaviorDecision =
+        nextDecision(
+            currentState = currentState,
+            petState = petState,
+            currentX = null,
+            petWidthPx = null,
+            minX = null,
+            maxX = null,
+            walkSpeedPxPerSec = null,
+        )
+
+    private fun computeReachableWalkTarget(
+        directionState: String,
+        currentX: Float,
+        petWidthPx: Float,
+        minX: Float,
+        maxX: Float,
+        durationSec: Float,
+        walkSpeedPxPerSec: Float,
+    ): Float {
+        val rightLimit = maxOf(minX, maxX - petWidthPx)
+        val clampedStart = currentX.coerceIn(minX, rightLimit)
+        val speed = walkSpeedPxPerSec.coerceAtLeast(10f)
+        val maxReachable = (speed * durationSec).coerceAtLeast(24f)
+        val minStride = maxOf(24f, petWidthPx * 0.25f)
+
+        return if (directionState == "walk_left") {
+            val space = (clampedStart - minX).coerceAtLeast(0f)
+            val maxDist = minOf(space, maxReachable)
+            val minDist = minOf(maxDist, minStride)
+            val dist = randomDuration(minDist, maxDist)
+            (clampedStart - dist).coerceIn(minX, rightLimit)
+        } else {
+            val space = (rightLimit - clampedStart).coerceAtLeast(0f)
+            val maxDist = minOf(space, maxReachable)
+            val minDist = minOf(maxDist, minStride)
+            val dist = randomDuration(minDist, maxDist)
+            (clampedStart + dist).coerceIn(minX, rightLimit)
+        }
     }
 
     fun shouldSulkAfterFall(dropDistanceDp: Float): Boolean {
@@ -125,6 +304,18 @@ class BehaviorScheduler(
     fun shouldShowDragBubble(): Boolean = rng.nextFloat() < 0.45f
 
     companion object {
+        const val HUNGRY_THRESHOLD = 35
+        const val HAPPY_THRESHOLD = 80
+
+        const val STAND_MIN_SEC = 90.0f
+        const val STAND_MAX_SEC = 210.0f
+        const val WALK_MIN_SEC = 8.0f
+        const val WALK_MAX_SEC = 20.0f
+        const val REST_MIN_SEC = 120.0f
+        const val REST_MAX_SEC = 300.0f
+        const val SLEEP_MIN_SEC = 180.0f
+        const val SLEEP_MAX_SEC = 420.0f
+
         const val HIGH_FALL_THRESHOLD_DP = 260.0f
         const val HIGH_FALL_SULK_PROBABILITY = 0.30f
 
@@ -134,15 +325,16 @@ class BehaviorScheduler(
             width: Int,
             minX: Int,
             maxX: Int,
+            stopAtBoundary: Boolean = true,
         ): Pair<String, Float> {
             val leftLimit = minX.toFloat()
             val rightLimit = maxOf(minX, maxX - width).toFloat()
 
             if (state == "walk_left" && x <= leftLimit) {
-                return "walk_right" to leftLimit
+                return (if (stopAtBoundary) "stand" else "walk_right") to leftLimit
             }
             if (state == "walk_right" && x >= rightLimit) {
-                return "walk_left" to rightLimit
+                return (if (stopAtBoundary) "stand" else "walk_left") to rightLimit
             }
             return state to x.coerceIn(leftLimit, rightLimit)
         }
@@ -216,7 +408,7 @@ class BehaviorScheduler(
                 "歇一歇眼睛，顺便喝杯水呀~",
             ),
             "recall" to listOf(
-                "小咪回来啦，就在右下角陪你~",
+                "小咪回来啦，就在屏幕边陪你~",
             ),
         )
     }

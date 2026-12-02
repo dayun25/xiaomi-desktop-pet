@@ -179,6 +179,7 @@ def main(argv: list[str] | None = None) -> int:
     guard.recall_requested.connect(lambda: pet_manager.recall_all_pets(announce=True))
 
     def _on_about_to_quit() -> None:
+        pet_manager.stop_all_interactions()
         pet_manager.save_all()
         center_window.hide()
         controller.cleanup()

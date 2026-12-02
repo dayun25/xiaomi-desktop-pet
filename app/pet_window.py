@@ -9,26 +9,56 @@ import random
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
-from PyQt6.QtCore import QPoint, QRect, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QPoint, QRect, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QColor,
+    QCursor,
+    QEnterEvent,
     QFont,
     QFontMetrics,
     QGuiApplication,
+    QHideEvent,
+    QKeyEvent,
     QMouseEvent,
     QPainter,
     QPainterPath,
     QPaintEvent,
     QPen,
     QPixmap,
+    QRegion,
     QShowEvent,
 )
 from PyQt6.QtWidgets import QWidget
 
-from app.behaviors import BehaviorScheduler
-from app.config import DEFAULT_CONFIG_PATH, DEFAULT_STATE_PATH, UserConfig
+from app.behaviors import BehaviorDecision, BehaviorScheduler, affection_response_level
+from app.config import (
+    DEFAULT_CONFIG_PATH,
+    DEFAULT_STATE_PATH,
+    SCALE_PCT_MAX,
+    SCALE_PCT_MIN,
+    UserConfig,
+    pct_to_scale,
+    scale_to_pct,
+)
+from app.edge_hide import (
+    ANCHOR_BOTTOM_LEFT,
+    ANCHOR_BOTTOM_RIGHT,
+    ANCHOR_LEFT_EDGE,
+    ANCHOR_RIGHT_EDGE,
+    CORNER_ANCHORS,
+    EDGE_ANCHORS,
+    EdgeHidePlacement,
+    blocked_edges_for_screen,
+    choose_nearest_free_anchor,
+    compute_edge_hide_placement,
+    should_snap_to_edge_on_drop,
+)
 from app.models import PetManifest, PetState, StateSpec
+from app.mouse_chase import MouseChaseController
+from app.silhouette import compute_screen_body_rect, get_manifest_silhouette
+from app.win_cursor_hold import WinCursorHold
 
 DRAG_THRESHOLD_PX = 6.0
 GRAVITY_PX_PER_SEC2 = 1800.0
@@ -292,6 +322,12 @@ class PetWindow(QWidget):
     pet_stats_changed = pyqtSignal()
     context_menu_requested = pyqtSignal(QPoint)
     visibility_changed = pyqtSignal(bool)
+    scale_changed = pyqtSignal(int)
+    drag_started = pyqtSignal()
+    fed = pyqtSignal(str)
+    user_interacted = pyqtSignal(str)
+    hide_state_changed = pyqtSignal(str)
+    mouse_game_finished = pyqtSignal(str)
 
     def __init__(
         self,
@@ -322,14 +358,48 @@ class PetWindow(QWidget):
         self.config_path = Path(config_path)
         self.state_path = Path(state_path)
 
-        self._scale = self.config.get_pet_scale(self.pet_id, manifest.default_scale)
+        self._scale_pct: int = self.config.get_pet_scale_pct(self.pet_id, manifest.default_scale)
+        self._scale: float = pct_to_scale(self._scale_pct)
         self._raw_pixmaps: dict[Path, QPixmap] = {}
-        self._scaled_cache: dict[tuple[str, int, float, float], QPixmap] = {}
+        self._scaled_cache: dict[tuple[str, int, int, float], QPixmap] = {}
 
         self._current_state_name: str = "stand"
         self._current_spec: StateSpec = self.manifest.resolve_state("stand")
         self._frame_index: int = 0
         self._repeat_remaining: int = 1
+
+        # Block 00 autonomous scheduling state
+        self._autonomous_expiry_at: float = float("inf")
+        self._autonomous_paused: bool = False
+        self._autonomous_walk_target_x: float | None = None
+
+        # Block 01/02 social override state (single physics update path)
+        self._social_override_active: bool = False
+        self._social_override_state: str | None = None
+        self._social_override_speed: float = 0.0
+        self._social_override_target_x: float | None = None
+        self._social_pending_grounded_stop: bool = False
+        self._social_pending_resume_autonomous: bool = False
+
+        # Block 06 edge/corner hide state
+        self._hide_anchor: str | None = None
+        self._is_peeking: bool = False
+        self._last_hide_placement: EdgeHidePlacement | None = None
+
+        # Block 07 low-disturbance mode state
+        self._low_disturbance: bool = bool(self.config.low_disturbance_mode)
+        self._dnd_anchor: str | None = None
+        self._pending_dnd_settle: bool = False
+
+        # Block 03/04 mouse-chase mini-game & cursor hold
+        walk_metrics = get_manifest_silhouette(self.manifest, "walk_right")
+        self._cursor_hold = WinCursorHold(enabled=True)
+        self.mouse_chase = MouseChaseController(
+            self,
+            cursor_hold=self._cursor_hold,
+            on_finished=self._on_mouse_chase_finished,
+            paw_anchor_frac=walk_metrics.paw_anchor_frac,
+        )
 
         # Gesture & physics state
         self._left_pressed = False
@@ -371,6 +441,22 @@ class PetWindow(QWidget):
         self._return_timer.setSingleShot(True)
         self._return_timer.timeout.connect(self._return_to_stand)
 
+        self._social_stop_timer = QTimer(self)
+        self._social_stop_timer.setSingleShot(True)
+        self._social_stop_timer.timeout.connect(self._finish_grounded_social_stop)
+
+        self._peek_timer = QTimer(self)
+        self._peek_timer.setSingleShot(True)
+        self._peek_timer.timeout.connect(self._on_auto_peek_timeout)
+
+        self._peek_tuck_timer = QTimer(self)
+        self._peek_tuck_timer.setSingleShot(True)
+        self._peek_tuck_timer.timeout.connect(self.tuck_back_to_edge)
+
+        self._dnd_return_timer = QTimer(self)
+        self._dnd_return_timer.setSingleShot(True)
+        self._dnd_return_timer.timeout.connect(self._settle_for_low_disturbance)
+
         self._decay_timer = QTimer(self)
         self._decay_timer.setInterval(DECAY_INTERVAL_MS)
         self._decay_timer.timeout.connect(self._on_decay_tick)
@@ -394,8 +480,44 @@ class PetWindow(QWidget):
         return self._scale
 
     @property
+    def scale_pct(self) -> int:
+        return self._scale_pct
+
+    @property
     def hearts_count(self) -> int:
         return len(self._hearts)
+
+    @property
+    def is_dragging(self) -> bool:
+        return self._dragging
+
+    @property
+    def hide_anchor(self) -> str | None:
+        return self._hide_anchor
+
+    @property
+    def is_edge_hidden(self) -> bool:
+        return self._hide_anchor in EDGE_ANCHORS
+
+    @property
+    def is_corner_hidden(self) -> bool:
+        return self._hide_anchor in CORNER_ANCHORS
+
+    @property
+    def is_peeking(self) -> bool:
+        return self._is_peeking
+
+    @property
+    def is_in_mouse_game(self) -> bool:
+        return self.mouse_chase.is_active
+
+    @property
+    def low_disturbance_mode(self) -> bool:
+        return self._low_disturbance
+
+    @property
+    def autonomous_expiry_at(self) -> float:
+        return self._autonomous_expiry_at
 
     def _apply_window_flags(self) -> None:
         flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint
@@ -414,21 +536,75 @@ class PetWindow(QWidget):
         _configure_macos_window(self, join_all_spaces=self.config.always_on_top)
         if sys.platform == "darwin":
             QTimer.singleShot(0, self._sync_macos_window)
+        if not self._is_autonomous_blocked() and not self._behavior_timer.isActive():
+            self._schedule_autonomous_timer(
+                self.scheduler.sample_duration(self._current_state_name)
+            )
+
+    def hideEvent(self, event: QHideEvent) -> None:  # noqa: N802
+        self._behavior_timer.stop()
+        self._autonomous_expiry_at = float("inf")
+        self._peek_timer.stop()
+        self._peek_tuck_timer.stop()
+        self.mouse_chase.handle_hidden()
+        super().hideEvent(event)
 
     def _target_window_size(self, scale: float) -> tuple[int, int]:
         base_w, base_h = self.manifest.canvas_size
+        if scale <= 0.0:
+            return (1, 1)
         return (
-            max(32, round(base_w * scale)),
-            max(32, round(base_h * scale)),
+            max(1, round(base_w * scale)),
+            max(1, round(base_h * scale)),
         )
+
+    def render_size(self, spec: StateSpec | None = None) -> tuple[int, int]:
+        """Return exact logical draw size for the given state (decoupled from OS min window size)."""
+        if self._scale_pct <= 0 or self._scale <= 0.0:
+            return (0, 0)
+        resolved = spec if spec is not None else self._current_spec
+        return self._target_window_size(self._scale * resolved.display_scale)
+
+    def _draw_rect_for_spec(self, spec: StateSpec) -> tuple[int, int, int, int]:
+        logical_w, logical_h = self.render_size(spec)
+        dx, dy = spec.anchor_offset
+        draw_x = (self.width() - logical_w) // 2 + round(dx * self._scale)
+        top = self.height() - logical_h
+        if spec.name in ("drag", "fall"):
+            top //= 2
+        draw_y = top + round(dy * self._scale)
+        return (draw_x, draw_y, logical_w, logical_h)
+
+    def _pose_window_size(self, spec: StateSpec) -> tuple[int, int]:
+        effective = self._scale if self._scale > 0.0 else self.manifest.default_scale
+        return self._target_window_size(effective * max(1.0, spec.display_scale))
 
     def _resize_for_scale(self, keep_anchor: bool) -> None:
         old_w, old_h = self.width(), self.height()
         old_bottom_center_x = self.x() + old_w / 2.0
         old_bottom_y = self.y() + old_h
+        preserve_drag_grip = (
+            keep_anchor
+            and self._dragging
+            and self._current_state_name in ("drag", "fall")
+            and old_w > 0
+            and old_h > 0
+        )
+        grip_global_x = self.x() + self._drag_offset.x()
+        grip_global_y = self.y() + self._drag_offset.y()
+        grip_rx = self._drag_offset.x() / float(max(1, old_w))
+        grip_ry = self._drag_offset.y() / float(max(1, old_h))
 
-        new_w, new_h = self._target_window_size(self._scale)
+        new_w, new_h = self._pose_window_size(self._current_spec)
         self.setFixedSize(new_w, new_h)
+
+        if preserve_drag_grip:
+            self._drag_offset = QPoint(round(new_w * grip_rx), round(new_h * grip_ry))
+            self._set_position(
+                grip_global_x - self._drag_offset.x(),
+                grip_global_y - self._drag_offset.y(),
+            )
+            return
 
         if keep_anchor and old_w > 0 and old_h > 0:
             avail = self._current_screen_geometry()
@@ -437,16 +613,69 @@ class PetWindow(QWidget):
             clamped_x, clamped_y = self._clamp_pos_to_rect(new_x, new_y, avail)
             self._set_position(clamped_x, clamped_y)
 
-    def _current_screen_geometry(self) -> QRect:
+    def _current_screen_obj(self):
         center = QPoint(self.x() + self.width() // 2, self.y() + self.height() // 2)
         screen = QGuiApplication.screenAt(center)
         if screen is None:
             screen = self.screen()
         if screen is None:
             screen = QGuiApplication.primaryScreen()
+        return screen
+
+    def _current_screen_geometry(self) -> QRect:
+        screen = self._current_screen_obj()
         if screen is None:
             return QRect(0, 0, 1280, 720)
         return screen.availableGeometry()
+
+    def _all_screen_full_geometries(self) -> list[tuple[int, int, int, int]]:
+        screens = QGuiApplication.screens()
+        if not screens:
+            avail = self._current_screen_geometry()
+            return [(avail.left(), avail.top(), avail.width(), avail.height())]
+        return [
+            (g.left(), g.top(), g.width(), g.height())
+            for g in (s.geometry() for s in screens)
+        ]
+
+    def _blocked_edges(self) -> set[str]:
+        screen = self._current_screen_obj()
+        if screen is None:
+            return set()
+        g = screen.geometry()
+        return blocked_edges_for_screen(
+            (g.left(), g.top(), g.width(), g.height()),
+            self._all_screen_full_geometries(),
+        )
+
+    def screen_key(self) -> tuple[str, int, int, int, int]:
+        """Return a stable identifier for the screen currently hosting this pet."""
+        screen = self._current_screen_obj()
+        if screen is not None:
+            g = screen.geometry()
+            return (screen.name(), g.left(), g.top(), g.width(), g.height())
+        avail = self._current_screen_geometry()
+        return ("default", avail.left(), avail.top(), avail.width(), avail.height())
+
+    def visible_body_bounds(self) -> tuple[float, float, float, float]:
+        """Return visible cat body silhouette bounds (left, top, right, bottom) in screen space."""
+        metrics = get_manifest_silhouette(self.manifest, self._current_state_name)
+        draw_x, draw_y, draw_w, draw_h = self._draw_rect_for_spec(self._current_spec)
+        return compute_screen_body_rect(
+            self._pos_x,
+            self._pos_y,
+            float(draw_x),
+            float(draw_y),
+            float(draw_w),
+            float(draw_h),
+            metrics,
+        )
+
+    def estimated_head_width_px(self) -> float:
+        """Return scale-aware estimated cat head width in logical pixels."""
+        metrics = get_manifest_silhouette(self.manifest, self._current_state_name)
+        draw_w, _ = self.render_size(self._current_spec)
+        return max(1.0, metrics.head_width_frac * float(max(1, draw_w)))
 
     def _primary_screen_geometry(self) -> QRect:
         screen = QGuiApplication.primaryScreen()
@@ -491,17 +720,21 @@ class PetWindow(QWidget):
 
     def recall_to_corner(self, announce: bool = True, *, present: bool = True) -> None:
         """Move pet to the bottom-right area above the primary taskbar."""
+        self._dragging = False
+        self._left_pressed = False
+        self._clear_hide_state(persist=True, emit=True)
+        self.clear_social_override(wait_grounded_frame=False, resume_autonomous=False)
+        self.stop_mouse_chase("cancelled")
+        self.set_state("stand")
         avail = self._primary_screen_geometry()
         target_x = avail.right() - self.width() - self.corner_offset_x
         target_y = self._ground_y_for(avail)
         cx, cy = self._clamp_pos_to_rect(target_x, target_y, avail)
-        self._dragging = False
-        self._left_pressed = False
         self._set_position(cx, cy)
-        self.set_state("stand")
         if present:
             self.set_pet_visible(True, persist=False)
-            self.raise_()
+            if self._scale_pct > 0:
+                self.raise_()
         self._persist_position()
         if announce:
             self.show_bubble(self.scheduler.pick_line("recall"))
@@ -509,18 +742,31 @@ class PetWindow(QWidget):
     def set_pet_visible(self, visible: bool, *, persist: bool = True) -> None:
         """Show or hide this pet window and optionally persist visibility."""
         target = bool(visible)
-        if target:
-            self.show()
-            self.raise_()
-        else:
-            self._dragging = False
-            self._left_pressed = False
-            if self.bubble.isVisible():
-                self.bubble.hide()
-            self.hide()
         if persist:
             self.config.set_pet_visible(self.pet_id, target)
             self.save_config()
+        if target:
+            if self._scale_pct > 0:
+                self.show()
+                self.raise_()
+                if not self._is_autonomous_blocked() and not self._behavior_timer.isActive():
+                    self._schedule_autonomous_timer(
+                        self.scheduler.sample_duration(self._current_state_name)
+                    )
+            else:
+                self.hide()
+        else:
+            self._dragging = False
+            self._left_pressed = False
+            self.mouse_chase.handle_hidden()
+            self.clear_social_override(wait_grounded_frame=False, resume_autonomous=False)
+            self._behavior_timer.stop()
+            self._autonomous_expiry_at = float("inf")
+            self._peek_timer.stop()
+            self._peek_tuck_timer.stop()
+            if self.bubble.isVisible():
+                self.bubble.hide()
+            self.hide()
         self.visibility_changed.emit(target)
 
     def reload_manifest(self, manifest: PetManifest) -> None:
@@ -533,20 +779,67 @@ class PetWindow(QWidget):
         self.setWindowTitle(manifest.pet_name)
         self._raw_pixmaps.clear()
         self._scaled_cache.clear()
+        walk_metrics = get_manifest_silhouette(self.manifest, "walk_right")
+        self.mouse_chase._paw_anchor_frac = walk_metrics.paw_anchor_frac
+        self.mouse_chase._paw_cache.clear()
         self._resize_for_scale(keep_anchor=True)
-        self.set_state(self._current_state_name if manifest.has_state(self._current_state_name) else "stand")
+        self.set_state(
+            self._current_state_name if manifest.has_state(self._current_state_name) else "stand"
+        )
+        if self._hide_anchor is not None:
+            self._reapply_hide_placement()
+
+    def set_scale_pct(self, pct: int, *, persist: bool = True) -> int:
+        """Update integer scale percentage (0..200, step 1%) and optionally persist."""
+        clamped_pct = max(SCALE_PCT_MIN, min(SCALE_PCT_MAX, int(round(float(pct)))))
+        new_scale = pct_to_scale(clamped_pct)
+        if clamped_pct == self._scale_pct:
+            if persist:
+                self.config.set_pet_scale_pct(self.pet_id, clamped_pct)
+                self.save_config()
+            return clamped_pct
+
+        prev_pct = self._scale_pct
+        self._scale_pct = clamped_pct
+        self._scale = new_scale
+        if persist:
+            self.config.set_pet_scale_pct(self.pet_id, clamped_pct)
+            self.save_config()
+        self._scaled_cache.clear()
+
+        if clamped_pct == 0:
+            self.mouse_chase.handle_scale_changed(0.0)
+            self.clear_social_override(wait_grounded_frame=False, resume_autonomous=False)
+            self._dragging = False
+            self._left_pressed = False
+            self._clear_hide_state(persist=False, emit=True)
+            self._behavior_timer.stop()
+            self._autonomous_expiry_at = float("inf")
+            if self.bubble.isVisible():
+                self.bubble.hide()
+            self.hide()
+        else:
+            self._resize_for_scale(keep_anchor=True)
+            if self._hide_anchor is not None:
+                self._reapply_hide_placement()
+            if prev_pct == 0:
+                if self.config.is_pet_visible(self.pet_id, default=True):
+                    self.show()
+                    self.raise_()
+                    if not self._is_autonomous_blocked() and not self._behavior_timer.isActive():
+                        self._schedule_autonomous_timer(
+                            self.scheduler.sample_duration(self._current_state_name)
+                        )
+            if persist and self._hide_anchor is None:
+                self._persist_position()
+            self.update()
+
+        self.scale_changed.emit(clamped_pct)
+        return clamped_pct
 
     def set_scale(self, scale: float) -> None:
-        """Update pet rendering scale and persist config."""
-        clamped = max(0.25, min(3.0, float(scale)))
-        if abs(clamped - self._scale) < 1e-4:
-            return
-        self._scale = clamped
-        self.config.set_pet_scale(self.pet_id, clamped)
-        self._scaled_cache.clear()
-        self._resize_for_scale(keep_anchor=True)
-        self._persist_position()
-        self.update()
+        """Update pet rendering scale (0.0..2.0) via unified integer percentage path."""
+        self.set_scale_pct(scale_to_pct(scale), persist=True)
 
     def set_always_on_top(self, enabled: bool) -> None:
         """Toggle always-on-top window flag and persist config."""
@@ -557,6 +850,412 @@ class PetWindow(QWidget):
         if was_visible:
             self.show()
         self.save_config()
+
+    def _is_autonomous_blocked(self) -> bool:
+        return (
+            self._autonomous_paused
+            or self._scale_pct <= 0
+            or self._dragging
+            or self._current_state_name in ("drag", "fall", "patpat", "feed", "sulk")
+            or self.mouse_chase.is_active
+            or self._social_override_active
+            or self._social_pending_grounded_stop
+            or self._low_disturbance
+            or self._hide_anchor is not None
+        )
+
+    def _schedule_autonomous_timer(self, duration_sec: float) -> None:
+        if self._is_autonomous_blocked() or not self.isVisible():
+            self._behavior_timer.stop()
+            self._autonomous_expiry_at = float("inf")
+            return
+        dur = max(0.05, float(duration_sec))
+        self._autonomous_expiry_at = self.scheduler.compute_next_expiry(dur)
+        self._behavior_timer.start(max(50, round(dur * 1000)))
+
+    def pause_autonomous_behavior(self) -> None:
+        """Pause autonomous behavior decisions (used by social/game/hide/DND)."""
+        self._autonomous_paused = True
+        self._autonomous_walk_target_x = None
+        self._behavior_timer.stop()
+        self._autonomous_expiry_at = float("inf")
+
+    def resume_autonomous_behavior(self) -> None:
+        """Resume autonomous behavior scheduling if no other mode blocks it."""
+        self._autonomous_paused = False
+        if self._is_autonomous_blocked() or not self.isVisible():
+            return
+        self._schedule_autonomous_timer(
+            self.scheduler.sample_duration(self._current_state_name)
+        )
+
+    # Aliases expected by MouseChaseController
+    pause_autonomous = pause_autonomous_behavior
+    resume_autonomous = resume_autonomous_behavior
+
+    # ------------------------------------------------------------------
+    # Block 01/02: Social Override Hooks (single physics update)
+    # ------------------------------------------------------------------
+
+    def set_social_walk_override(
+        self,
+        state_name: str,
+        speed_px_per_sec: float,
+        target_x: float | None = None,
+    ) -> None:
+        """Delegate walking velocity/direction to SocialCoordinator via step_physics."""
+        self._social_stop_timer.stop()
+        self._social_pending_grounded_stop = False
+        self._social_pending_resume_autonomous = False
+        self._social_override_active = True
+        self._social_override_state = state_name
+        self._social_override_speed = max(0.0, float(speed_px_per_sec))
+        self._social_override_target_x = float(target_x) if target_x is not None else None
+        self._autonomous_walk_target_x = None
+        self._behavior_timer.stop()
+        self._autonomous_expiry_at = float("inf")
+        if self._current_state_name != state_name:
+            self.set_state(state_name)
+        self._sync_motion_timer()
+
+    def clear_social_override(
+        self,
+        *,
+        wait_grounded_frame: bool = False,
+        resume_autonomous: bool = True,
+    ) -> None:
+        """Stop social walk override immediately or after at most 1 grounded walk frame (~91ms)."""
+        if (
+            wait_grounded_frame
+            and self._social_override_active
+            and self._current_state_name in ("walk_left", "walk_right")
+        ):
+            self._social_override_active = False
+            self._social_override_state = None
+            self._social_override_speed = 0.0
+            self._social_override_target_x = None
+            self._social_pending_grounded_stop = True
+            self._social_pending_resume_autonomous = bool(resume_autonomous)
+            max_wait_ms = min(95, max(16, round(1000.0 / max(1.0, self._current_spec.fps))))
+            self._social_stop_timer.start(max_wait_ms)
+            self._sync_motion_timer()
+            return
+
+        was_override = self._social_override_active or self._social_pending_grounded_stop
+        self._social_stop_timer.stop()
+        self._social_override_active = False
+        self._social_override_state = None
+        self._social_override_speed = 0.0
+        self._social_override_target_x = None
+        self._social_pending_grounded_stop = False
+        self._social_pending_resume_autonomous = False
+
+        if was_override and self._current_state_name in ("walk_left", "walk_right"):
+            self.set_state("stand")
+        if resume_autonomous:
+            self.resume_autonomous_behavior()
+        self._sync_motion_timer()
+
+    def _finish_grounded_social_stop(self) -> None:
+        if not self._social_pending_grounded_stop:
+            return
+        resume = self._social_pending_resume_autonomous
+        self._social_pending_grounded_stop = False
+        self._social_pending_resume_autonomous = False
+        self._social_stop_timer.stop()
+        if self._current_state_name in ("walk_left", "walk_right"):
+            self.set_state("stand")
+        if resume:
+            self.resume_autonomous_behavior()
+        self._sync_motion_timer()
+
+    # ------------------------------------------------------------------
+    # Block 06: Edge & Corner Hiding
+    # ------------------------------------------------------------------
+
+    def _default_nearest_anchor(self, *, prefer_corner: bool = True) -> str:
+        avail = self._current_screen_geometry()
+        avail_tuple = (avail.left(), avail.top(), avail.width(), avail.height())
+        return choose_nearest_free_anchor(
+            self.x() + self.width() * 0.5,
+            self.y() + self.height() * 0.5,
+            avail_tuple,
+            occupied_anchors=(),
+            blocked_edges=self._blocked_edges(),
+            prefer_corner=prefer_corner,
+        )
+
+    def _clear_hide_state(self, *, persist: bool, emit: bool) -> None:
+        had_anchor = self._hide_anchor is not None
+        self._hide_anchor = None
+        self._is_peeking = False
+        self._last_hide_placement = None
+        self._peek_timer.stop()
+        self._peek_tuck_timer.stop()
+        self.clearMask()
+        if persist:
+            self.config.set_pet_hide_anchor(self.pet_id, None)
+        if emit and had_anchor:
+            self.hide_state_changed.emit("")
+
+    def _reapply_hide_placement(self) -> EdgeHidePlacement | None:
+        if self._hide_anchor is None or self._scale_pct <= 0:
+            return None
+        avail = self._current_screen_geometry()
+        avail_tuple = (avail.left(), avail.top(), avail.width(), avail.height())
+        metrics = get_manifest_silhouette(self.manifest, self._current_state_name)
+        placement = compute_edge_hide_placement(
+            self._hide_anchor,
+            avail_rect=avail_tuple,
+            win_w=self.width(),
+            win_h=self.height(),
+            body_metrics=metrics,
+            hide_fraction=0.5,
+            peek=self._is_peeking,
+            current_window_y=self.y() if self._hide_anchor in EDGE_ANCHORS else None,
+        )
+        self._set_position(placement.window_x, placement.window_y)
+        self.setMask(QRegion(*placement.visible_rect_local))
+        self._last_hide_placement = placement
+        return placement
+
+    def hide_at_anchor(
+        self,
+        anchor: str,
+        *,
+        persist: bool = True,
+        low_disturbance: bool = False,
+    ) -> EdgeHidePlacement:
+        """Tuck cat onto the given screen edge or corner with a tight visible-body mask."""
+        if self.mouse_chase.is_active:
+            self.stop_mouse_chase("hidden")
+        self.clear_social_override(wait_grounded_frame=False, resume_autonomous=False)
+        self._dragging = False
+        self._left_pressed = False
+        self._autonomous_walk_target_x = None
+        self._dnd_return_timer.stop()
+
+        self._hide_anchor = anchor
+        self._is_peeking = False
+        self._peek_tuck_timer.stop()
+
+        if anchor in CORNER_ANCHORS:
+            target_state = (
+                "sleep"
+                if self.manifest.has_state("sleep")
+                else ("easter_sploot" if self.manifest.has_state("easter_sploot") else "stand")
+            )
+        else:
+            target_state = "stand"
+
+        self.set_state(target_state)
+        placement = self._reapply_hide_placement()
+        assert placement is not None
+
+        if persist:
+            self.config.set_pet_hide_anchor(self.pet_id, anchor)
+            self.save_config()
+
+        if anchor in EDGE_ANCHORS and not low_disturbance and not self._low_disturbance:
+            self._peek_timer.start(round(self.scheduler.rng.uniform(12.0, 24.0) * 1000))
+        else:
+            self._peek_timer.stop()
+
+        self.hide_state_changed.emit(anchor)
+        return placement
+
+    def peek_from_edge(self, *, auto_tuck_ms: int = 2400) -> EdgeHidePlacement | None:
+        """Peek out further from a hidden screen edge (disabled in low-disturbance mode)."""
+        if self._hide_anchor not in EDGE_ANCHORS or self._low_disturbance or self._scale_pct <= 0:
+            return None
+        self._is_peeking = True
+        placement = self._reapply_hide_placement()
+        if auto_tuck_ms > 0:
+            self._peek_tuck_timer.start(auto_tuck_ms)
+        return placement
+
+    def tuck_back_to_edge(self) -> EdgeHidePlacement | None:
+        """Tuck back to half-hidden edge position after peeking."""
+        if self._hide_anchor not in EDGE_ANCHORS or self._scale_pct <= 0:
+            return None
+        self._is_peeking = False
+        self._peek_tuck_timer.stop()
+        placement = self._reapply_hide_placement()
+        if not self._low_disturbance:
+            self._peek_timer.start(round(self.scheduler.rng.uniform(12.0, 24.0) * 1000))
+        return placement
+
+    def _on_auto_peek_timeout(self) -> None:
+        if self._hide_anchor in EDGE_ANCHORS and not self._low_disturbance and self.isVisible():
+            self.peek_from_edge(auto_tuck_ms=2400)
+
+    def recall_from_hide(self, *, emit_interaction: bool = True) -> None:
+        """Recall cat from edge/corner hiding back onto the desktop."""
+        if self._hide_anchor is None:
+            return
+        anchor = self._hide_anchor
+        self._clear_hide_state(persist=True, emit=False)
+
+        avail = self._current_screen_geometry()
+        ground_y = self._ground_y_for(avail)
+        if anchor in (ANCHOR_LEFT_EDGE, ANCHOR_BOTTOM_LEFT):
+            target_x = avail.left() + 24
+        else:
+            target_x = avail.right() - self.width() - 24
+        cx, cy = self._clamp_pos_to_rect(target_x, ground_y, avail)
+        self._set_position(cx, cy)
+        self._persist_position()
+        self.set_state("stand")
+        self.hide_state_changed.emit("")
+        if emit_interaction:
+            self.user_interacted.emit("recall")
+
+        if self._low_disturbance:
+            self._dnd_return_timer.start(2200)
+        else:
+            self.resume_autonomous_behavior()
+
+    def reposition_for_screen_change(self) -> None:
+        """Recompute edge/corner placement or clamp position after screen geometry changes."""
+        if self._scale_pct <= 0:
+            return
+        if self._hide_anchor is not None:
+            self._reapply_hide_placement()
+        else:
+            avail = self._current_screen_geometry()
+            cx, cy = self._clamp_pos_to_rect(self.x(), self.y(), avail)
+            self._set_position(cx, cy)
+
+    # ------------------------------------------------------------------
+    # Block 07: Low-Disturbance Mode
+    # ------------------------------------------------------------------
+
+    def _settle_for_low_disturbance(self, *, landed: bool = False) -> None:
+        if not self._low_disturbance or self._scale_pct <= 0 or not self.isVisible():
+            return
+        if self._dragging or (not landed and self._current_state_name == "fall"):
+            self._pending_dnd_settle = True
+            return
+        self._pending_dnd_settle = False
+        anchor = self._dnd_anchor or self._hide_anchor or self._default_nearest_anchor(prefer_corner=True)
+        self._dnd_anchor = anchor
+        self.hide_at_anchor(anchor, persist=False, low_disturbance=True)
+
+    def set_low_disturbance_mode(
+        self,
+        enabled: bool,
+        *,
+        settle_anchor: str | None = None,
+    ) -> None:
+        """Toggle low-disturbance mode on this pet window."""
+        flag = bool(enabled)
+        self._low_disturbance = flag
+        if flag:
+            self.mouse_chase.handle_low_disturbance_changed(True)
+            self.clear_social_override(wait_grounded_frame=False, resume_autonomous=False)
+            self._peek_timer.stop()
+            self._peek_tuck_timer.stop()
+            self._dnd_return_timer.stop()
+            self._is_peeking = False
+            self._hearts.clear()
+            self._behavior_timer.stop()
+            self._autonomous_expiry_at = float("inf")
+            self._autonomous_walk_target_x = None
+            if settle_anchor is not None:
+                self._dnd_anchor = settle_anchor
+
+            if self._scale_pct <= 0 or not self.isVisible():
+                self._pending_dnd_settle = False
+                self._sync_motion_timer()
+                self.update()
+                return
+
+            if self._dragging or self._current_state_name == "fall":
+                self._pending_dnd_settle = True
+            else:
+                self._settle_for_low_disturbance()
+            self._sync_motion_timer()
+            self.update()
+        else:
+            self._pending_dnd_settle = False
+            self._dnd_return_timer.stop()
+            self._dnd_anchor = None
+            if self._hide_anchor is not None:
+                self._clear_hide_state(persist=False, emit=True)
+                avail = self._current_screen_geometry()
+                cx, cy = self._clamp_pos_to_rect(self.x(), self.y(), avail)
+                self._set_position(cx, cy)
+                self.set_state("stand")
+            if self.isVisible() and self._scale_pct > 0:
+                self.resume_autonomous_behavior()
+            self._sync_motion_timer()
+
+    # ------------------------------------------------------------------
+    # Block 03 & 04: Mouse Chase Mini-Game
+    # ------------------------------------------------------------------
+
+    def start_mouse_chase(self) -> tuple[bool, str | None]:
+        """Start the mouse-chase mini-game on this cat."""
+        if self._low_disturbance:
+            return (False, "低打扰模式已开启，请先关闭低打扰模式再玩追鼠标小游戏。")
+        if self._scale_pct <= 0:
+            return (False, "当前体型为 0%，请先调大体型再玩追鼠标小游戏。")
+        if not self.isVisible():
+            return (False, "当前猫咪已隐藏，请先显示到桌面再玩追鼠标小游戏。")
+        if self._hide_anchor is not None:
+            self.recall_from_hide(emit_interaction=False)
+        self.clear_social_override(wait_grounded_frame=False, resume_autonomous=False)
+        ok = self.mouse_chase.start()
+        if ok:
+            self.user_interacted.emit("mouse_game")
+            self._sync_motion_timer()
+            return (True, None)
+        return (False, "当前无法开始追鼠标小游戏。")
+
+    def stop_mouse_chase(self, reason: str = "user_stopped") -> None:
+        """Stop an active mouse-chase game and release any cursor hold."""
+        if self.mouse_chase.is_active:
+            self.mouse_chase.stop(reason)
+        self._sync_motion_timer()
+
+    def _on_mouse_chase_finished(self, reason: str) -> None:
+        self._sync_motion_timer()
+        self.mouse_game_finished.emit(reason)
+
+    def step_mouse_chase(
+        self,
+        dt: float,
+        cursor_global_pos: tuple[float, float] | None = None,
+        *,
+        window_is_foreground: bool | None = None,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        """Advance one mouse-chase simulation step."""
+        if cursor_global_pos is None:
+            cpos = QCursor.pos()
+            cursor_global_pos = (float(cpos.x()), float(cpos.y()))
+        avail = self._current_screen_geometry()
+        avail_rect = (avail.left(), avail.top(), avail.width(), avail.height())
+        screen = self._current_screen_obj()
+        if screen is not None:
+            sg = screen.geometry()
+            screen_geom = (sg.left(), sg.top(), sg.width(), sg.height())
+            dpr = float(screen.devicePixelRatio())
+        else:
+            screen_geom = avail_rect
+            dpr = float(self.devicePixelRatioF())
+        is_fg = self.isActiveWindow() if window_is_foreground is None else bool(window_is_foreground)
+        result = self.mouse_chase.step(
+            dt,
+            cursor_global_pos,
+            avail_rect=avail_rect,
+            screen_dpr=dpr,
+            window_is_foreground=is_fg,
+            now=now,
+            screen_geom=screen_geom,
+        )
+        self._sync_motion_timer()
+        return result
 
     def set_state(
         self,
@@ -571,21 +1270,28 @@ class PetWindow(QWidget):
         spec = self.manifest.resolve_state(state_name)
         self._current_state_name = state_name
         self._current_spec = spec
+        if state_name not in ("walk_left", "walk_right"):
+            self._autonomous_walk_target_x = None
+        if self._scale_pct > 0 and self._pose_window_size(spec) != (self.width(), self.height()):
+            self._resize_for_scale(keep_anchor=True)
+            if self._hide_anchor is not None:
+                self._reapply_hide_placement()
         self._frame_index = 0
         self._repeat_remaining = max(1, spec.repeat)
 
         interval_ms = max(16, round(1000.0 / max(0.5, spec.fps)))
         self._anim_timer.start(interval_ms)
 
-        if state_name in ("drag", "fall", "patpat", "feed", "sulk"):
+        if self._is_autonomous_blocked() or not self.isVisible():
             self._behavior_timer.stop()
+            self._autonomous_expiry_at = float("inf")
         else:
             delay_sec = (
                 autonomous_duration_sec
                 if autonomous_duration_sec is not None
-                else self.scheduler.rng.uniform(5.0, 10.0)
+                else self.scheduler.sample_duration(state_name)
             )
-            self._behavior_timer.start(max(1000, round(delay_sec * 1000)))
+            self._schedule_autonomous_timer(delay_sec)
 
         if auto_return_sec is not None and auto_return_sec > 0:
             self._return_timer.start(max(100, round(auto_return_sec * 1000)))
@@ -599,12 +1305,17 @@ class PetWindow(QWidget):
     def _return_to_stand(self) -> None:
         if self._dragging or self._current_state_name == "fall":
             return
+        if self._low_disturbance:
+            self._settle_for_low_disturbance()
+            return
         self.set_state("stand")
 
     def _sync_motion_timer(self) -> None:
         needs_motion = (
             self._current_state_name in ("walk_left", "walk_right", "fall")
             or bool(self._hearts)
+            or self._social_override_active
+            or self.mouse_chase.is_active
         )
         if needs_motion and not self._motion_timer.isActive():
             self._motion_timer.start()
@@ -612,9 +1323,11 @@ class PetWindow(QWidget):
             self._motion_timer.stop()
 
     def _load_pixmap(self, state_spec: StateSpec, frame_index: int) -> QPixmap:
+        if self._scale_pct <= 0:
+            return QPixmap()
         idx = frame_index % len(state_spec.frames)
         dpr = round(max(1.0, float(self.devicePixelRatioF())), 2)
-        key = (state_spec.name, idx, round(self._scale, 3), dpr)
+        key = (state_spec.name, idx, self._scale_pct, dpr)
         cached = self._scaled_cache.get(key)
         if cached is not None:
             return cached
@@ -628,7 +1341,7 @@ class PetWindow(QWidget):
         if raw.isNull():
             return raw
 
-        target_w, target_h = self._target_window_size(self._scale)
+        target_w, target_h = self._target_window_size(self._scale * state_spec.display_scale)
         phys_w = max(1, round(target_w * dpr))
         phys_h = max(1, round(target_h * dpr))
         scaled = raw.scaled(
@@ -643,6 +1356,10 @@ class PetWindow(QWidget):
 
     def advance_frame(self) -> None:
         """Advance sprite animation by one frame; auto-return on finite animations."""
+        if self._social_pending_grounded_stop:
+            self._finish_grounded_social_stop()
+            return
+
         frame_count = len(self._current_spec.frames)
         if frame_count <= 0:
             return
@@ -656,7 +1373,10 @@ class PetWindow(QWidget):
                 if self._repeat_remaining <= 0:
                     # Wait for explicit auto_return_sec if active (e.g. 2s sulk)
                     if not self._return_timer.isActive():
-                        self.set_state("stand")
+                        if self._low_disturbance:
+                            self._settle_for_low_disturbance()
+                        else:
+                            self.set_state("stand")
                         return
                     self._frame_index = frame_count - 1
                 else:
@@ -673,7 +1393,9 @@ class PetWindow(QWidget):
             self.bubble.hide()
 
     def spawn_hearts(self, count: int = 3) -> None:
-        """Spawn rising pink heart particles above XiaoMi's head."""
+        """Spawn rising pink heart particles above XiaoMi's head (suppressed in DND)."""
+        if self._low_disturbance or self._scale_pct <= 0:
+            return
         center_x = self.width() * 0.5
         start_y = self.height() * 0.34
         for _ in range(max(1, count)):
@@ -695,7 +1417,9 @@ class PetWindow(QWidget):
         self.pet_state.pat()
         self.save_state()
         self.pet_stats_changed.emit()
-        self.spawn_hearts(count=3)
+        self.user_interacted.emit("pat")
+        heart_count = 2 + affection_response_level(self.pet_state)
+        self.spawn_hearts(count=heart_count)
         self.set_state("patpat", bubble_text=self.scheduler.pick_line("pat"))
 
     def feed(self, snack_type: str = "fish") -> None:
@@ -711,6 +1435,8 @@ class PetWindow(QWidget):
         self.pet_stats_changed.emit()
         self.spawn_hearts(count=2)
         self.set_state("feed", bubble_text=self.scheduler.pick_line(line_key))
+        self.fed.emit(snack_type)
+        self.user_interacted.emit("feed")
 
     def trigger_easter_egg(self, state_name: str | None = None) -> str:
         """Trigger a specific or random real-photo easter egg posture."""
@@ -719,48 +1445,33 @@ class PetWindow(QWidget):
             line = self.scheduler.pick_line(state_name)
         else:
             chosen, line = self.scheduler.choose_easter_egg()
+        self.user_interacted.emit("easter")
         self.set_state(
             chosen,
             bubble_text=line,
-            autonomous_duration_sec=self.scheduler.rng.uniform(9.0, 14.0),
+            autonomous_duration_sec=self.scheduler.sample_duration(chosen),
         )
         return chosen
 
     def start_fall(self) -> None:
         """Enter gravity fall from the current window position."""
+        self.set_state("fall")
         self._fall_start_y = float(self.y())
         self._pos_x = float(self.x())
         self._pos_y = float(self.y())
         self._fall_vy = 0.0
         self._bounce_count = 0
-        self.set_state("fall")
 
     def step_physics(self, dt: float) -> None:
-        """Advance walking, gravity fall, and floating heart particles by dt seconds."""
+        """Advance mouse chase, social/autonomous walking, gravity fall, and heart particles."""
         if dt <= 0:
             return
 
         avail = self._current_screen_geometry()
         ground_y = float(self._ground_y_for(avail))
 
-        if self._current_state_name in ("walk_left", "walk_right"):
-            vx = self._current_spec.move_vx
-            if vx == 0.0:
-                vx = -45.0 if self._current_state_name == "walk_left" else 45.0
-            candidate_x = self._pos_x + vx * dt
-            next_state, clamped_x = self.scheduler.resolve_walk_boundary(
-                state=self._current_state_name,
-                x=candidate_x,
-                width=self.width(),
-                min_x=avail.left(),
-                max_x=avail.right() + 1,
-            )
-            self._set_position(clamped_x, ground_y)
-            if next_state != self._current_state_name:
-                remaining_ms = self._behavior_timer.remainingTime()
-                remaining_sec = remaining_ms / 1000.0 if remaining_ms > 500 else 4.0
-                self.set_state(next_state, autonomous_duration_sec=remaining_sec)
-
+        if self.mouse_chase.is_active:
+            self.step_mouse_chase(dt)
         elif self._current_state_name == "fall":
             self._fall_vy += GRAVITY_PX_PER_SEC2 * dt
             next_y = self._pos_y + self._fall_vy * dt
@@ -779,22 +1490,87 @@ class PetWindow(QWidget):
                     self._set_position(clamped_x, clamped_y)
                     self._persist_position()
 
-                    drop_distance = max(0.0, float(clamped_y) - self._fall_start_y)
-                    if self.scheduler.should_sulk_after_fall(drop_distance):
-                        self.set_state(
-                            "sulk",
-                            auto_return_sec=2.0,
-                            bubble_text=self.scheduler.pick_line("sulk"),
-                        )
+                    if self._low_disturbance and self._pending_dnd_settle:
+                        self._settle_for_low_disturbance(landed=True)
                     else:
-                        bubble = (
-                            self.scheduler.pick_line("fall")
-                            if drop_distance > 80.0
-                            else None
-                        )
-                        self.set_state("stand", bubble_text=bubble)
+                        drop_distance = max(0.0, float(clamped_y) - self._fall_start_y)
+                        if self.scheduler.should_sulk_after_fall(drop_distance):
+                            self.set_state(
+                                "sulk",
+                                auto_return_sec=2.0,
+                                bubble_text=self.scheduler.pick_line("sulk"),
+                            )
+                        else:
+                            bubble = (
+                                self.scheduler.pick_line("fall")
+                                if drop_distance > 80.0
+                                else None
+                            )
+                            self.set_state("stand", bubble_text=bubble)
             else:
                 self._set_position(self._pos_x, next_y)
+        elif self._social_override_active and self._current_state_name in ("walk_left", "walk_right"):
+            direction = -1.0 if self._current_state_name == "walk_left" else 1.0
+            candidate_x = self._pos_x + direction * self._social_override_speed * dt
+            if self._social_override_target_x is not None:
+                if direction < 0 and candidate_x < self._social_override_target_x:
+                    candidate_x = self._social_override_target_x
+                elif direction > 0 and candidate_x > self._social_override_target_x:
+                    candidate_x = self._social_override_target_x
+            min_x = float(avail.left())
+            max_x = float(max(avail.left(), avail.right() + 1 - self.width()))
+            clamped_x = max(min_x, min(max_x, candidate_x))
+            self._set_position(clamped_x, ground_y)
+        elif not self._social_pending_grounded_stop and self._current_state_name in ("walk_left", "walk_right"):
+            vx = self._current_spec.move_vx
+            if vx == 0.0:
+                vx = -45.0 if self._current_state_name == "walk_left" else 45.0
+            candidate_x = self._pos_x + vx * dt
+            reached_target = False
+            if self._autonomous_walk_target_x is not None:
+                if vx < 0 and candidate_x <= self._autonomous_walk_target_x:
+                    candidate_x = self._autonomous_walk_target_x
+                    reached_target = True
+                elif vx > 0 and candidate_x >= self._autonomous_walk_target_x:
+                    candidate_x = self._autonomous_walk_target_x
+                    reached_target = True
+
+            if reached_target:
+                min_x = float(avail.left())
+                max_x = float(max(avail.left(), avail.right() + 1 - self.width()))
+                clamped_x = max(min_x, min(max_x, candidate_x))
+                self._set_position(clamped_x, ground_y)
+                self._autonomous_walk_target_x = None
+                decision = self.scheduler.next_decision(
+                    self._current_state_name,
+                    self.pet_state,
+                    min_x=float(avail.left()),
+                    max_x=float(avail.right() + 1),
+                    current_x=clamped_x,
+                    width=float(self.width()),
+                )
+                self.set_state(
+                    decision.next_state,
+                    bubble_text=decision.bubble_text,
+                    autonomous_duration_sec=decision.duration_sec,
+                )
+            else:
+                next_state, clamped_x = self.scheduler.resolve_walk_edge_arrival(
+                    state=self._current_state_name,
+                    x=candidate_x,
+                    width=float(self.width()),
+                    min_x=float(avail.left()),
+                    max_x=float(avail.right() + 1),
+                    rng=self.scheduler.rng,
+                    available_states=self.manifest.states.keys(),
+                )
+                self._set_position(clamped_x, ground_y)
+                if next_state != self._current_state_name:
+                    self._autonomous_walk_target_x = None
+                    self.set_state(
+                        next_state,
+                        autonomous_duration_sec=self.scheduler.sample_duration(next_state),
+                    )
 
         if self._hearts:
             alive: list[_HeartParticle] = []
@@ -812,23 +1588,76 @@ class PetWindow(QWidget):
     def _on_motion_tick(self) -> None:
         self.step_physics(MOTION_INTERVAL_MS / 1000.0)
 
-    def _on_autonomous_tick(self) -> None:
-        if self._dragging or self._current_state_name in ("drag", "fall", "patpat", "feed", "sulk"):
+    def check_autonomous_due(self, now: float | None = None) -> BehaviorDecision | None:
+        """Execute at most ONE autonomous decision if now >= autonomous_expiry_at."""
+        if self._is_autonomous_blocked() or not self.isVisible():
+            return None
+        avail = self._current_screen_geometry()
+        walk_speed = abs(float(self._current_spec.move_vx)) if self._current_spec.move_vx else 45.0
+        decision, next_expiry = self.scheduler.consume_if_due(
+            self._current_state_name,
+            self.pet_state,
+            self._autonomous_expiry_at,
+            now=now,
+            min_x=float(avail.left()),
+            max_x=float(avail.right() + 1),
+            current_x=float(self._pos_x),
+            width=float(self.width()),
+            walk_speed_px_s=walk_speed,
+        )
+        if decision is None:
+            return None
+
+        self._apply_autonomous_decision(decision, next_expiry)
+        return decision
+
+    def _apply_autonomous_decision(self, decision: BehaviorDecision, next_expiry: float) -> None:
+        if decision.extend_current and decision.next_state == self._current_state_name:
+            # Keep original animation continuous: do NOT reset _frame_index or restart _anim_timer.
+            self._autonomous_expiry_at = next_expiry
+            self._behavior_timer.start(max(50, round(decision.duration_sec * 1000)))
             return
-        decision = self.scheduler.next_decision(self._current_state_name, self.pet_state)
+
         self.set_state(
             decision.next_state,
             bubble_text=decision.bubble_text,
             autonomous_duration_sec=decision.duration_sec,
         )
+        self._autonomous_expiry_at = next_expiry
+        if decision.next_state in ("walk_left", "walk_right"):
+            self._autonomous_walk_target_x = decision.target_x
+
+    def _on_autonomous_tick(self, now: float | None = None) -> BehaviorDecision | None:
+        if self._is_autonomous_blocked() or not self.isVisible():
+            return None
+        if now is None:
+            current_t = self.scheduler.clock()
+            if math.isfinite(self._autonomous_expiry_at) and current_t < self._autonomous_expiry_at - 0.05:
+                rem_ms = max(50, round((self._autonomous_expiry_at - current_t) * 1000))
+                self._behavior_timer.start(rem_ms)
+                return None
+            effective_now = (
+                max(current_t, self._autonomous_expiry_at)
+                if math.isfinite(self._autonomous_expiry_at)
+                else current_t
+            )
+            if not math.isfinite(self._autonomous_expiry_at):
+                self._autonomous_expiry_at = effective_now
+            return self.check_autonomous_due(now=effective_now)
+        return self.check_autonomous_due(now=now)
 
     def _on_decay_tick(self) -> None:
         self.pet_state.tick_decay()
         self.save_state()
         self.pet_stats_changed.emit()
 
+    def standing_window_position(self) -> list[int]:
+        # Startup restores the standing pose. Save the same bottom-centre in its coordinates.
+        w, h = self._pose_window_size(self.manifest.resolve_state("stand"))
+        return [self.x() + round((self.width() - w) / 2), self.y() + self.height() - h]
+
     def _persist_position(self) -> None:
-        self.config.set_pet_last_pos(self.pet_id, [self.x(), self.y()])
+        self.config.set_pet_last_pos(self.pet_id, self.standing_window_position())
         self.save_config()
 
     def save_config(self) -> None:
@@ -844,11 +1673,13 @@ class PetWindow(QWidget):
             pass
 
     def save_all(self) -> None:
-        self.config.set_pet_last_pos(self.pet_id, [self.x(), self.y()])
-        self.save_config()
+        self._persist_position()
         self.save_state()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if self.mouse_chase.should_swallow_mouse_event():
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.LeftButton:
             if sys.platform == "darwin" and bool(
                 event.modifiers() & Qt.KeyboardModifier.MetaModifier
@@ -876,18 +1707,25 @@ class PetWindow(QWidget):
             distance = math.hypot(delta.x(), delta.y())
             if not self._dragging and distance > DRAG_THRESHOLD_PX:
                 self._dragging = True
-                # Snap drag anchor to XiaoMi's scruff / upper chest (center-x, 28% y)
-                # so the lifted cat always hangs cleanly under the cursor.
-                self._drag_offset = QPoint(
-                    round(self.width() * 0.5),
-                    round(self.height() * 0.28),
-                )
+                if self._hide_anchor is not None:
+                    self._clear_hide_state(persist=True, emit=True)
+                self.mouse_chase.handle_drag_started()
+                self.clear_social_override(wait_grounded_frame=False, resume_autonomous=False)
+                if self._low_disturbance:
+                    self._pending_dnd_settle = True
+                self.drag_started.emit()
+                self.user_interacted.emit("drag")
                 bubble = (
                     self.scheduler.pick_line("drag")
                     if self.scheduler.rng.random() < 0.45
                     else None
                 )
                 self.set_state("drag", bubble_text=bubble)
+                # Use the hanging pose's window to put the scruff under the cursor.
+                self._drag_offset = QPoint(
+                    round(self.width() * 0.5),
+                    round(self.height() * 0.28),
+                )
 
             if self._dragging:
                 new_top_left = global_pos - self._drag_offset
@@ -897,13 +1735,38 @@ class PetWindow(QWidget):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if self.mouse_chase.should_swallow_mouse_event():
+            self._left_pressed = False
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.LeftButton and self._left_pressed:
             self._left_pressed = False
             if self._dragging:
                 self._dragging = False
-                self.start_fall()
+                avail = self._current_screen_geometry()
+                avail_tuple = (avail.left(), avail.top(), avail.width(), avail.height())
+                metrics = get_manifest_silhouette(self.manifest, self._current_state_name)
+                snap_anchor = should_snap_to_edge_on_drop(
+                    float(self.x()),
+                    float(self.width()),
+                    metrics,
+                    avail_tuple,
+                    blocked_edges=self._blocked_edges(),
+                )
+                if snap_anchor is not None:
+                    self._pending_dnd_settle = False
+                    self.hide_at_anchor(
+                        snap_anchor,
+                        persist=not self._low_disturbance,
+                        low_disturbance=self._low_disturbance,
+                    )
+                    self.user_interacted.emit("hide_edge")
+                else:
+                    self.start_fall()
             elif self._suppress_next_release:
                 self._suppress_next_release = False
+            elif self._hide_anchor is not None:
+                self.recall_from_hide(emit_interaction=True)
             else:
                 self.pat()
             event.accept()
@@ -911,14 +1774,42 @@ class PetWindow(QWidget):
         super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if self.mouse_chase.should_swallow_mouse_event():
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.LeftButton:
             self._left_pressed = False
             self._dragging = False
             self._suppress_next_release = True
-            self.trigger_easter_egg()
+            if self._hide_anchor is not None:
+                self.recall_from_hide(emit_interaction=True)
+            else:
+                self.trigger_easter_egg()
             event.accept()
             return
         super().mouseDoubleClickEvent(event)
+
+    def enterEvent(self, event: QEnterEvent | QEvent) -> None:  # noqa: N802
+        if self._hide_anchor in EDGE_ANCHORS and not self._low_disturbance:
+            self.peek_from_edge(auto_tuck_ms=3500)
+        if isinstance(event, QEnterEvent):
+            super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        if self._hide_anchor in EDGE_ANCHORS and self._is_peeking and not self._low_disturbance:
+            self._peek_tuck_timer.start(450)
+        super().leaveEvent(event)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+        if self.mouse_chase.handle_key_press(event.key()):
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802
+        if event.type() == QEvent.Type.WindowDeactivate:
+            self.mouse_chase.handle_focus_loss()
+        super().changeEvent(event)
 
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
         painter = QPainter(self)
@@ -928,15 +1819,14 @@ class PetWindow(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
-        pixmap = self._load_pixmap(self._current_spec, self._frame_index)
-        if not pixmap.isNull():
-            dx, dy = self._current_spec.anchor_offset
-            dpr = max(1.0, float(pixmap.devicePixelRatio()))
-            logical_w = round(pixmap.width() / dpr)
-            logical_h = round(pixmap.height() / dpr)
-            draw_x = (self.width() - logical_w) // 2 + round(dx * self._scale)
-            draw_y = (self.height() - logical_h) + round(dy * self._scale)
-            painter.drawPixmap(draw_x, draw_y, pixmap)
+        if self._scale_pct > 0:
+            pixmap = self._load_pixmap(self._current_spec, self._frame_index)
+            if not pixmap.isNull():
+                draw_x, draw_y, _w, _h = self._draw_rect_for_spec(self._current_spec)
+                painter.drawPixmap(draw_x, draw_y, pixmap)
+
+            if self.mouse_chase.is_active:
+                self.mouse_chase.paint_overlay(painter)
 
         for particle in self._hearts:
             progress = particle.age / max(0.05, particle.lifetime)
@@ -955,10 +1845,15 @@ class PetWindow(QWidget):
         painter.drawPath(path)
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        self.mouse_chase.handle_window_closed()
         self._anim_timer.stop()
         self._motion_timer.stop()
         self._behavior_timer.stop()
         self._return_timer.stop()
+        self._social_stop_timer.stop()
+        self._peek_timer.stop()
+        self._peek_tuck_timer.stop()
+        self._dnd_return_timer.stop()
         self._decay_timer.stop()
         self.bubble.close()
         self.save_all()

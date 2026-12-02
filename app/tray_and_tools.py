@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -9,7 +10,6 @@ from typing import Any
 from PyQt6.QtCore import QObject, QPoint, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QAction,
-    QActionGroup,
     QColor,
     QIcon,
     QPainter,
@@ -17,10 +17,24 @@ from PyQt6.QtGui import (
     QPen,
     QPixmap,
 )
-from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+from PyQt6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QHBoxLayout,
+    QLabel,
+    QMenu,
+    QMessageBox,
+    QPushButton,
+    QSlider,
+    QSpinBox,
+    QSystemTrayIcon,
+    QVBoxLayout,
+    QWidget,
+    QWidgetAction,
+)
 
 from app.behaviors import BehaviorScheduler
-from app.config import APP_NAME, SUPPORTED_SCALES
+from app.config import APP_NAME, SCALE_PCT_MAX, SCALE_PCT_MIN
 from app.pet_window import PetWindow
 
 
@@ -222,6 +236,128 @@ class CompanionTools(QObject):
         self._water_timer.stop()
 
 
+def _is_headless_qt() -> bool:
+    env = os.environ.get("QT_QPA_PLATFORM", "").strip().lower()
+    return env in ("offscreen", "minimal", "minimalegl")
+
+
+class SizeAdjustPanel(QWidget):
+    """Compact inline/dialog control for 0%..200% (step 1%) pet size adjustment."""
+
+    scale_pct_changed = pyqtSignal(int)
+
+    def __init__(
+        self,
+        pet_name: str,
+        initial_pct: int,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._pet_name = pet_name
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(6)
+
+        self.title_label = QLabel()
+        self.title_label.setStyleSheet("font-weight: 600;")
+        layout.addWidget(self.title_label)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+
+        self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider.setRange(SCALE_PCT_MIN, SCALE_PCT_MAX)
+        self.slider.setSingleStep(1)
+        self.slider.setPageStep(10)
+        self.slider.setFixedWidth(150)
+        self.slider.valueChanged.connect(self._on_slider_changed)
+        row.addWidget(self.slider)
+
+        self.spin = QSpinBox()
+        self.spin.setRange(SCALE_PCT_MIN, SCALE_PCT_MAX)
+        self.spin.setSingleStep(1)
+        self.spin.setSuffix("%")
+        self.spin.setFixedWidth(74)
+        self.spin.valueChanged.connect(self._on_spin_changed)
+        row.addWidget(self.spin)
+
+        layout.addLayout(row)
+        self.set_pet_info(pet_name, initial_pct)
+
+    def _update_title(self, pct: int) -> None:
+        self.title_label.setText(f"{self._pet_name} · 体型调整（{pct}%）")
+
+    def set_pet_info(self, pet_name: str, pct: int) -> None:
+        self._pet_name = pet_name
+        self.set_pct(pct)
+
+    def set_pct(self, pct: int) -> None:
+        clamped = max(SCALE_PCT_MIN, min(SCALE_PCT_MAX, int(pct)))
+        self.slider.blockSignals(True)
+        self.slider.setValue(clamped)
+        self.slider.blockSignals(False)
+        self.spin.blockSignals(True)
+        self.spin.setValue(clamped)
+        self.spin.blockSignals(False)
+        self._update_title(clamped)
+
+    def _on_slider_changed(self, value: int) -> None:
+        val = int(value)
+        self.spin.blockSignals(True)
+        self.spin.setValue(val)
+        self.spin.blockSignals(False)
+        self._update_title(val)
+        self.scale_pct_changed.emit(val)
+
+    def _on_spin_changed(self, value: int) -> None:
+        val = int(value)
+        self.slider.blockSignals(True)
+        self.slider.setValue(val)
+        self.slider.blockSignals(False)
+        self._update_title(val)
+        self.scale_pct_changed.emit(val)
+
+
+class SizeAdjustDialog(QDialog):
+    """Non-modal compact dialog for adjusting a specific cat's size (0%..200%)."""
+
+    scale_pct_changed = pyqtSignal(str, int)
+
+    def __init__(
+        self,
+        pet_id: str,
+        pet_name: str,
+        initial_pct: int,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.pet_id = pet_id
+        self.setWindowTitle(f"体型调整 · {pet_name}")
+        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(8)
+
+        self.panel = SizeAdjustPanel(pet_name, initial_pct, self)
+        self.panel.scale_pct_changed.connect(
+            lambda pct: self.scale_pct_changed.emit(self.pet_id, pct)
+        )
+        layout.addWidget(self.panel)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        close_btn = QPushButton("关闭")
+        close_btn.clicked.connect(self.hide)
+        btn_row.addWidget(close_btn)
+        layout.addLayout(btn_row)
+
+    def sync_pet(self, pet_id: str, pet_name: str, pct: int) -> None:
+        self.pet_id = pet_id
+        self.setWindowTitle(f"体型调整 · {pet_name}")
+        self.panel.set_pet_info(pet_name, pct)
+
+
 class TrayAndMenuController(QObject):
     """Manages system tray icon, multi-cat show/hide menus, and per-cat context menus."""
 
@@ -243,6 +379,8 @@ class TrayAndMenuController(QObject):
         self._active_window: PetWindow = pet_window
         self._open_manager_callback = open_manager_callback
         self._open_pipeline_callback = open_pipeline_callback
+        self.last_notice_message: str | None = None
+        self._size_dialog: SizeAdjustDialog | None = None
 
         self.tools = (
             tools
@@ -262,8 +400,16 @@ class TrayAndMenuController(QObject):
                 win.setWindowIcon(build_pet_icon(win.manifest.icon))
 
         self.menu = QMenu()
-        self._scale_actions: dict[float, QAction] = {}
         self._pose_actions: dict[str, QAction] = {}
+        self._size_adjust_menu: QMenu
+        self._size_panel: SizeAdjustPanel
+        self._per_pet_size_menu: QMenu | None = None
+        self._per_pet_size_actions: dict[str, QAction] = {}
+        self._play_menu: QMenu
+        self._mouse_chase_action: QAction
+        self._edge_hide_action: QAction
+        self._corner_hide_action: QAction
+        self._low_disturbance_action: QAction
         self._always_on_top_action: QAction
         self._pomodoro_action: QAction
         self._water_action: QAction
@@ -285,9 +431,12 @@ class TrayAndMenuController(QObject):
             self.pet_manager.pet_stats_changed.connect(lambda _pid: self.update_tooltip())
             self.pet_manager.pets_changed.connect(self._on_pets_changed)
             self.pet_manager.pet_visibility_changed.connect(lambda _pid, _v: self._on_pets_changed())
+            self.pet_manager.pet_scale_changed.connect(self._on_pet_scale_changed)
+            self.pet_manager.low_disturbance_changed.connect(self._sync_low_disturbance_action)
         else:
             self.pet_window.context_menu_requested.connect(self.show_context_menu)
             self.pet_window.pet_stats_changed.connect(self.update_tooltip)
+            self.pet_window.scale_changed.connect(lambda _pct: self._sync_active_pet_actions())
 
         self.tools.status_changed.connect(self._sync_tool_actions)
         self.tools.reminder_triggered.connect(self._on_reminder)
@@ -295,6 +444,8 @@ class TrayAndMenuController(QObject):
         self.update_tooltip()
         self._sync_tool_actions()
         self._sync_multi_pet_menu()
+        self._sync_per_pet_size_menu()
+        self._sync_low_disturbance_action(bool(self.pet_window.config.low_disturbance_mode))
 
     def _target_window(self) -> PetWindow:
         if self.pet_manager is not None and self._active_window.pet_id in self.pet_manager.windows:
@@ -303,7 +454,9 @@ class TrayAndMenuController(QObject):
 
     def _build_menu(self) -> None:
         if self.pet_manager is not None:
-            self._active_header_action = self.menu.addAction(f"当前猫咪：{self.pet_window.manifest.pet_name}")
+            self._active_header_action = self.menu.addAction(
+                f"当前猫咪：{self.pet_window.manifest.pet_name}"
+            )
             self._active_header_action.setEnabled(False)
             self.menu.addSeparator()
 
@@ -314,7 +467,12 @@ class TrayAndMenuController(QObject):
         feed_treat = feed_menu.addAction("喂猫条")
         feed_treat.triggered.connect(lambda: self._target_window().feed("treat"))
 
-        # 2. 切换姿势
+        # 2. 陪它玩 (Block 03)
+        self._play_menu = self.menu.addMenu("陪它玩")
+        self._mouse_chase_action = self._play_menu.addAction("追鼠标")
+        self._mouse_chase_action.triggered.connect(self._toggle_mouse_chase)
+
+        # 3. 切换姿势
         pose_menu = self.menu.addMenu("切换姿势")
         poses: tuple[tuple[str, str], ...] = (
             ("发呆", "stand"),
@@ -332,7 +490,7 @@ class TrayAndMenuController(QObject):
             )
             self._pose_actions[state_key] = action
 
-        # 3. 猫咪管理与生成流水线
+        # 4. 猫咪管理与生成流水线
         if (
             self.pet_manager is not None
             or self._open_manager_callback is not None
@@ -348,7 +506,7 @@ class TrayAndMenuController(QObject):
                 pipe_action = self.menu.addAction("🛠️ 生成流水线")
                 pipe_action.triggered.connect(lambda: self._open_pipeline_callback(None))
 
-        # 4. 陪伴小工具
+        # 5. 陪伴小工具
         tools_menu = self.menu.addMenu("陪伴小工具")
         self._pomodoro_action = tools_menu.addAction(
             f"开始番茄钟 ({self.tools.work_min}/{self.tools.break_min} 分钟)"
@@ -362,22 +520,34 @@ class TrayAndMenuController(QObject):
         self._water_action.setChecked(self.tools.water_enabled)
         self._water_action.toggled.connect(self.tools.set_water_reminder)
 
-        # 5. 显示与窗口
+        # 6. 低打扰模式 (Block 07)
+        self.menu.addSeparator()
+        self._low_disturbance_action = self.menu.addAction("低打扰模式")
+        self._low_disturbance_action.setCheckable(True)
+        self._low_disturbance_action.setChecked(bool(self.pet_window.config.low_disturbance_mode))
+        self._low_disturbance_action.toggled.connect(self._set_low_disturbance_mode)
+
+        # 7. 显示与窗口 (Block 05 & Block 06)
         display_menu = self.menu.addMenu("显示与窗口")
-        scale_menu = display_menu.addMenu("缩放比例")
-        scale_group = QActionGroup(self)
-        scale_group.setExclusive(True)
-        for factor in SUPPORTED_SCALES:
-            label = f"{factor:g}x"
-            action = scale_menu.addAction(label)
-            action.setCheckable(True)
-            if abs(self.pet_window.scale - factor) < 0.02:
-                action.setChecked(True)
-            action.triggered.connect(
-                lambda _checked=False, f=factor: self._set_scale(f)
-            )
-            scale_group.addAction(action)
-            self._scale_actions[factor] = action
+
+        self._size_adjust_menu = display_menu.addMenu("体型调整")
+        self._size_panel = SizeAdjustPanel(
+            self.pet_window.manifest.pet_name,
+            self.pet_window.scale_pct,
+        )
+        self._size_panel.scale_pct_changed.connect(self._on_inline_scale_pct_changed)
+        size_widget_action = QWidgetAction(self._size_adjust_menu)
+        size_widget_action.setDefaultWidget(self._size_panel)
+        self._size_adjust_menu.addAction(size_widget_action)
+
+        if self.pet_manager is not None:
+            self._per_pet_size_menu = display_menu.addMenu("体型调整（按猫）")
+
+        self._edge_hide_action = display_menu.addAction("贴边躲藏")
+        self._edge_hide_action.triggered.connect(self._hide_at_edge)
+
+        self._corner_hide_action = display_menu.addAction("到角落休息")
+        self._corner_hide_action.triggered.connect(self._hide_at_corner)
 
         self._always_on_top_action = display_menu.addAction("始终置顶")
         self._always_on_top_action.setCheckable(True)
@@ -388,11 +558,15 @@ class TrayAndMenuController(QObject):
             self._hide_active_action = display_menu.addAction("隐藏当前猫咪")
             self._hide_active_action.triggered.connect(self._hide_active_pet)
 
-        self._recall_action = display_menu.addAction("把小咪召回主屏右下角")
+        self._recall_action = display_menu.addAction("把小咪召回桌面")
         self._recall_action.triggered.connect(self._recall_target)
 
         self.menu.addSeparator()
-        quit_label = "退出全部桌宠" if self.pet_manager is not None and len(self.pet_manager.windows) > 1 else "退出小咪"
+        quit_label = (
+            "退出全部桌宠"
+            if self.pet_manager is not None and len(self.pet_manager.windows) > 1
+            else "退出小咪"
+        )
         quit_action = self.menu.addAction(quit_label)
         quit_action.triggered.connect(self._request_quit)
 
@@ -401,6 +575,16 @@ class TrayAndMenuController(QObject):
             for win in self.pet_manager.windows.values():
                 win.setWindowIcon(build_pet_icon(win.manifest.icon))
         self._sync_multi_pet_menu()
+        self._sync_per_pet_size_menu()
+        self.update_tooltip()
+
+    def _on_pet_scale_changed(self, pet_id: str, scale_pct: int) -> None:
+        self._sync_per_pet_size_menu()
+        target = self._target_window()
+        if target.pet_id == pet_id:
+            self._size_panel.set_pet_info(target.manifest.pet_name, scale_pct)
+        if self._size_dialog is not None and self._size_dialog.pet_id == pet_id:
+            self._size_dialog.panel.set_pct(scale_pct)
         self.update_tooltip()
 
     def _sync_multi_pet_menu(self) -> None:
@@ -420,25 +604,67 @@ class TrayAndMenuController(QObject):
         hide_all = self._pets_toggle_menu.addAction("全部隐藏")
         hide_all.triggered.connect(self.pet_manager.hide_all_pets)
 
+    def _sync_per_pet_size_menu(self) -> None:
+        if self.pet_manager is None or self._per_pet_size_menu is None:
+            return
+        self._per_pet_size_menu.clear()
+        self._per_pet_size_actions.clear()
+        for pid, win in self.pet_manager.windows.items():
+            pct = win.scale_pct
+            act = self._per_pet_size_menu.addAction(f"{win.manifest.pet_name}（{pct}%）")
+            act.triggered.connect(
+                lambda _checked=False, p=pid: self.open_size_adjust_dialog(p)
+            )
+            self._per_pet_size_actions[pid] = act
+
+    def open_size_adjust_dialog(self, pet_id: str | None = None) -> SizeAdjustDialog:
+        """Open (or focus) the compact per-cat size adjustment dialog (0%..200%)."""
+        if pet_id is not None and self.pet_manager is not None:
+            target = self.pet_manager.get_window(pet_id) or self._target_window()
+        else:
+            target = self._target_window()
+
+        if self._size_dialog is None:
+            self._size_dialog = SizeAdjustDialog(
+                target.pet_id,
+                target.manifest.pet_name,
+                target.scale_pct,
+            )
+            self._size_dialog.scale_pct_changed.connect(self._set_scale_pct_for_pet)
+        else:
+            self._size_dialog.sync_pet(
+                target.pet_id,
+                target.manifest.pet_name,
+                target.scale_pct,
+            )
+        self._size_dialog.show()
+        self._size_dialog.raise_()
+        return self._size_dialog
+
+    def _sync_low_disturbance_action(self, enabled: bool) -> None:
+        self._low_disturbance_action.blockSignals(True)
+        self._low_disturbance_action.setChecked(bool(enabled))
+        self._low_disturbance_action.blockSignals(False)
+
     def _sync_active_pet_actions(self) -> None:
         target = self._target_window()
         if self._active_header_action is not None:
             self._active_header_action.setText(f"当前猫咪：{target.manifest.pet_name}")
         if self._hide_active_action is not None:
             self._hide_active_action.setText(f"隐藏 {target.manifest.pet_name}")
-        self._recall_action.setText(f"把{target.manifest.pet_name}召回主屏右下角")
+        self._recall_action.setText(f"把{target.manifest.pet_name}召回桌面")
+        self._mouse_chase_action.setText(
+            "结束追鼠标" if target.is_in_mouse_game else "追鼠标"
+        )
+        self._size_panel.set_pet_info(target.manifest.pet_name, target.scale_pct)
 
         for state_key, action in self._pose_actions.items():
             if state_key in target.manifest.states and state_key.startswith("easter_"):
                 action.setText(target.manifest.states[state_key].label)
 
-        for value, action in self._scale_actions.items():
-            action.blockSignals(True)
-            action.setChecked(abs(value - target.scale) < 0.02)
-            action.blockSignals(False)
-
     def _trigger_pose(self, state_key: str) -> None:
         target = self._target_window()
+        target.user_interacted.emit("pose")
         if state_key in ("easter_pillow", "easter_sploot", "easter_belly"):
             target.trigger_easter_egg(state_key)
         elif state_key == "sulk":
@@ -450,11 +676,73 @@ class TrayAndMenuController(QObject):
         else:
             target.set_state(state_key)
 
-    def _set_scale(self, factor: float) -> None:
+    def _on_inline_scale_pct_changed(self, pct: int) -> None:
         target = self._target_window()
-        target.set_scale(factor)
-        for value, action in self._scale_actions.items():
-            action.setChecked(abs(value - factor) < 0.02)
+        self._set_scale_pct_for_pet(target.pet_id, pct)
+
+    def _set_scale_pct_for_pet(self, pet_id: str, pct: int) -> None:
+        if self.pet_manager is not None:
+            self.pet_manager.set_pet_scale_pct(pet_id, pct)
+        else:
+            self.pet_window.set_scale_pct(pct, persist=True)
+
+    def _set_low_disturbance_mode(self, enabled: bool) -> None:
+        if self.pet_manager is not None:
+            self.pet_manager.set_low_disturbance_mode(enabled)
+        else:
+            self.pet_window.config.low_disturbance_mode = bool(enabled)
+            self.pet_window.save_config()
+            self.pet_window.set_low_disturbance_mode(enabled)
+
+    def _toggle_mouse_chase(self) -> None:
+        target = self._target_window()
+        if target.is_in_mouse_game:
+            if self.pet_manager is not None:
+                self.pet_manager.stop_mouse_chase(target.pet_id, "user_stopped")
+            else:
+                target.stop_mouse_chase("user_stopped")
+            self._sync_active_pet_actions()
+            return
+
+        if self.pet_manager is not None:
+            ok, err = self.pet_manager.start_mouse_chase(target.pet_id)
+        else:
+            ok, err = target.start_mouse_chase()
+        if not ok and err:
+            self.last_notice_message = err
+            if self.tray_icon is not None and self.tray_icon.isVisible():
+                self.tray_icon.showMessage(
+                    f"{target.manifest.pet_name} · 追鼠标",
+                    err,
+                    self.icon,
+                    3500,
+                )
+            elif not _is_headless_qt():
+                box = QMessageBox()
+                box.setIcon(QMessageBox.Icon.Information)
+                box.setWindowTitle("追鼠标小游戏")
+                box.setText(err)
+                box.setModal(False)
+                box.show()
+        self._sync_active_pet_actions()
+
+    def _hide_at_edge(self) -> None:
+        target = self._target_window()
+        if self.pet_manager is not None:
+            self.pet_manager.hide_pet_at_edge(target.pet_id)
+        else:
+            anchor = target._default_nearest_anchor(prefer_corner=False)
+            target.hide_at_anchor(anchor, persist=True, low_disturbance=target.low_disturbance_mode)
+            target.user_interacted.emit("hide_edge")
+
+    def _hide_at_corner(self) -> None:
+        target = self._target_window()
+        if self.pet_manager is not None:
+            self.pet_manager.hide_pet_at_corner(target.pet_id)
+        else:
+            anchor = target._default_nearest_anchor(prefer_corner=True)
+            target.hide_at_anchor(anchor, persist=True, low_disturbance=target.low_disturbance_mode)
+            target.user_interacted.emit("hide_corner")
 
     def _set_always_on_top(self, enabled: bool) -> None:
         if self.pet_manager is not None:
@@ -474,7 +762,10 @@ class TrayAndMenuController(QObject):
         if self.pet_manager is not None:
             self.pet_manager.recall_pet(target.pet_id, announce=True)
         else:
-            target.recall_to_corner(announce=True)
+            if target.hide_anchor is not None:
+                target.recall_from_hide(emit_interaction=True)
+            else:
+                target.recall_to_corner(announce=True)
 
     def _sync_tool_actions(self) -> None:
         phase = self.tools.pomodoro_phase
@@ -493,7 +784,9 @@ class TrayAndMenuController(QObject):
     def tooltip_text(self) -> str:
         if self.pet_manager is not None and len(self.pet_manager.windows) > 1:
             names = " / ".join(w.manifest.pet_name for w in self.pet_manager.windows.values())
-            visible_n = len(self.pet_manager.visible_pet_ids())
+            visible_n = sum(
+                1 for pid in self.pet_manager.windows if self.pet_manager.is_effectively_visible(pid)
+            )
             total_n = len(self.pet_manager.windows)
             return f"桌面宠物：{names}（显示 {visible_n}/{total_n} 只）"
         name = self.pet_window.manifest.pet_name or APP_NAME
@@ -515,7 +808,9 @@ class TrayAndMenuController(QObject):
     def show_context_menu(self, global_pos: QPoint) -> None:
         self._sync_tool_actions()
         self._sync_multi_pet_menu()
+        self._sync_per_pet_size_menu()
         self._sync_active_pet_actions()
+        self._sync_low_disturbance_action(bool(self._target_window().config.low_disturbance_mode))
         target = self._target_window()
         if sys.platform == "darwin":
             target.raise_()
@@ -534,7 +829,11 @@ class TrayAndMenuController(QObject):
             QSystemTrayIcon.ActivationReason.DoubleClick,
         ):
             if self.pet_manager is not None:
-                visible_ids = self.pet_manager.visible_pet_ids()
+                visible_ids = [
+                    pid
+                    for pid in self.pet_manager.windows
+                    if self.pet_manager.is_effectively_visible(pid)
+                ]
                 if visible_ids:
                     for pid in visible_ids:
                         win = self.pet_manager.get_window(pid)
@@ -544,8 +843,9 @@ class TrayAndMenuController(QObject):
                 elif self._open_manager_callback is not None:
                     self._open_manager_callback()
             else:
-                self.pet_window.show()
-                self.pet_window.raise_()
+                if self.pet_window.scale_pct > 0:
+                    self.pet_window.show()
+                    self.pet_window.raise_()
 
     def _on_reminder(self, title: str, message: str) -> None:
         target = self._target_window()
@@ -567,5 +867,8 @@ class TrayAndMenuController(QObject):
 
     def cleanup(self) -> None:
         self.tools.stop_all()
+        if self._size_dialog is not None:
+            self._size_dialog.close()
+            self._size_dialog = None
         if self.tray_icon is not None:
             self.tray_icon.hide()

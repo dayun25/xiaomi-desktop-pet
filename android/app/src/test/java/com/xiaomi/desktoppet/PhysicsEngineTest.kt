@@ -49,14 +49,15 @@ class PhysicsEngineTest {
     }
 
     @Test
-    fun walkingReversesAtRightBoundaryAndHeartsExpire() {
+    fun walkingStopsAtBoundaryOrTargetAndHeartsExpire() {
         val engine = PhysicsEngine(Random(2))
         val bounds = ScreenBounds(left = 0, top = 0, right = 1080, bottom = 2000)
         engine.setPosition(850f, 1700f)
         engine.spawnHearts(petWidthPx = 220, petHeightPx = 220, density = 2f, count = 3)
         assertEquals(3, engine.hearts.size)
 
-        val events = engine.step(
+        // Default Block 00 mode: stop at edge instead of immediately bouncing back.
+        val edgeEvents = engine.step(
             dtSec = 0.5f,
             currentState = "walk_right",
             moveVxDpPerSec = 45f,
@@ -64,10 +65,27 @@ class PhysicsEngineTest {
             petHeightPx = 220,
             bounds = bounds,
             density = 2f,
+            stopAtBoundary = true,
         )
-        assertTrue(events.any { it is PhysicsEvent.ReverseWalk && it.nextState == "walk_left" })
+        assertTrue(edgeEvents.any { it is PhysicsEvent.HitBoundary && !it.isLeftEdge })
+        assertEquals(860f, engine.posX, 0.01f)
 
-        // Advance time until all hearts expire
+        // Reaching explicit targetX emits ReachedTarget.
+        engine.setPosition(300f, 1700f)
+        val targetEvents = engine.step(
+            dtSec = 1.0f,
+            currentState = "walk_right",
+            moveVxDpPerSec = 45f,
+            petWidthPx = 220,
+            petHeightPx = 220,
+            bounds = bounds,
+            density = 2f,
+            walkTargetX = 340f,
+        )
+        assertTrue(targetEvents.any { it is PhysicsEvent.ReachedTarget && it.targetX == 340f })
+        assertEquals(340f, engine.posX, 0.01f)
+
+        // Advance time until all hearts expire.
         repeat(100) {
             engine.step(
                 dtSec = 0.05f,

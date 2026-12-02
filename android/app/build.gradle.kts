@@ -6,11 +6,13 @@ plugins {
 val generatedPetAssetsDir = layout.buildDirectory.dir("generated/petAssets")
 
 val syncPetAssets by tasks.registering(Sync::class) {
-    description = "Sync shared XiaoMi manifest.json and sprites from repo root ../assets into APK assets"
+    description = "Sync shared XiaoMi & multi-cat manifests and sprites from repo root ../assets into APK assets"
     from(rootProject.file("../assets")) {
         include("manifest.json")
         include("sprites/**")
-        exclude("sprites/contact_sheet.png")
+        include("pets/*/manifest.json")
+        include("pets/*/sprites/**")
+        exclude("**/contact_sheet.png")
     }
     into(generatedPetAssetsDir)
 }
@@ -23,8 +25,8 @@ android {
         applicationId = "com.xiaomi.desktoppet"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

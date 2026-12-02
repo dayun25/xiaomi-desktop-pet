@@ -10,12 +10,14 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.xiaomi.desktoppet.R
+import com.xiaomi.desktoppet.engine.HideStage
 import com.xiaomi.desktoppet.engine.PomodoroPhase
-import com.xiaomi.desktoppet.model.PetConfig
-import kotlin.math.abs
+import com.xiaomi.desktoppet.model.PetInstanceConfig
 import kotlin.math.roundToInt
 
 class QuickMenuOverlay(
@@ -24,14 +26,19 @@ class QuickMenuOverlay(
     private val callbacks: Callbacks,
 ) {
     interface Callbacks {
-        fun onFeed(snackType: String)
-        fun onSelectPose(stateKey: String)
+        fun onFeed(petId: String, snackType: String)
+        fun onSelectPose(petId: String, stateKey: String)
         fun onTogglePomodoro()
         fun onToggleWaterReminder()
-        fun onSelectScale(scale: Float)
-        fun onRecallCorner()
+        fun onSelectScalePercent(petId: String, scalePercent: Int)
+        fun onHideToEdge(petId: String)
+        fun onHideToCorner(petId: String)
+        fun onRecallPet(petId: String)
+        fun onToggleLowDisturbance()
+        fun onStartTouchChase(petId: String)
+        fun onSetPetVisible(petId: String, visible: Boolean)
         fun onOpenSettings()
-        fun onHidePet()
+        fun onStopService()
     }
 
     private var rootView: FrameLayout? = null
@@ -41,8 +48,10 @@ class QuickMenuOverlay(
 
     fun isShowing(): Boolean = rootView != null
 
-    fun show(snapshot: PetRuntimeSnapshot) {
+    fun show(petId: String, snapshot: PetRuntimeSnapshot) {
         dismiss()
+        val pet = snapshot.pet(petId) ?: snapshot.pets.values.firstOrNull() ?: return
+        val targetId = pet.petId
 
         val backdrop = object : FrameLayout(context) {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -67,36 +76,41 @@ class QuickMenuOverlay(
             isClickable = true
         }
 
-        // Header
+        val statusSuffix = buildString {
+            if (snapshot.lowDisturbanceMode) append(" · 低打扰")
+            if (pet.hideStage != HideStage.NONE) append(" · 躲藏中")
+        }
+
         val title = TextView(context).apply {
-            text = "小咪快捷菜单"
+            text = "${pet.petName}快捷菜单$statusSuffix"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             setTypeface(null, Typeface.BOLD)
             setTextColor(ContextCompat.getColor(context, R.color.text_primary))
         }
         val stats = TextView(context).apply {
-            val s = snapshot.petState
-            text = "心情 ${s.mood}  ·  饱食 ${s.hunger}  ·  亲密 ${s.affection}  ·  当前：${snapshot.currentStateLabel}"
+            val s = pet.petState
+            text = "心情 ${s.mood}  ·  饱食 ${s.hunger}  ·  亲密 ${s.affection}  ·  当前：${pet.currentStateLabel}"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             setTextColor(ContextCompat.getColor(context, R.color.text_secondary))
-            setPadding(0, dp(3), 0, dp(12))
+            setPadding(0, dp(3), 0, dp(10))
         }
         card.addView(title)
         card.addView(stats)
 
-        // Feed row
-        card.addView(sectionLabel("投喂小零食"))
+        // Feed & Play row
+        card.addView(sectionLabel("投喂与玩耍"))
         card.addView(
             actionRow(
                 listOf(
-                    "🐟 喂小鱼干" to { dismiss(); callbacks.onFeed("fish") },
-                    "🍡 喂猫条" to { dismiss(); callbacks.onFeed("treat") },
+                    "🐟 喂小鱼干" to { dismiss(); callbacks.onFeed(targetId, "fish") },
+                    "🍡 喂猫条" to { dismiss(); callbacks.onFeed(targetId, "treat") },
+                    "🐾 追指尖" to { dismiss(); callbacks.onStartTouchChase(targetId) },
                 ),
                 primary = true,
             ),
         )
 
-        // Pose grid (2 rows)
+        // Pose grid
         card.addView(sectionLabel("切换姿势"))
         val posesRow1 = listOf(
             "发呆" to "stand",
@@ -109,21 +123,96 @@ class QuickMenuOverlay(
             "大字趴" to "easter_sploot",
             "翻肚皮" to "easter_belly",
         )
-        card.addView(chipRow(posesRow1, snapshot.currentState) { key ->
+        card.addView(chipRow(posesRow1, pet.currentState) { key ->
             dismiss()
-            callbacks.onSelectPose(key)
+            callbacks.onSelectPose(targetId, key)
         })
-        card.addView(chipRow(posesRow2, snapshot.currentState) { key ->
+        card.addView(chipRow(posesRow2, pet.currentState) { key ->
             dismiss()
-            callbacks.onSelectPose(key)
+            callbacks.onSelectPose(targetId, key)
         })
+
+        // Scale slider (Block 05: 体型调整 0%..200%, step 1%)
+        val currentPercent = pet.instanceConfig.scalePercent
+        val scaleHeaderRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, dp(2))
+        }
+        val scaleTitle = TextView(context).apply {
+            text = "体型调整（${pet.petName}）"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(ContextCompat.getColor(context, R.color.text_secondary))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val scaleReadout = TextView(context).apply {
+            text = "$currentPercent%"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+        }
+        scaleHeaderRow.addView(scaleTitle)
+        scaleHeaderRow.addView(scaleReadout)
+        card.addView(scaleHeaderRow)
+
+        val seekBar = SeekBar(context).apply {
+            max = PetInstanceConfig.MAX_SCALE_PERCENT
+            progress = currentPercent.coerceIn(
+                PetInstanceConfig.MIN_SCALE_PERCENT,
+                PetInstanceConfig.MAX_SCALE_PERCENT,
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(8) }
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    scaleReadout.text = "$progress%"
+                    if (fromUser) {
+                        callbacks.onSelectScalePercent(targetId, progress)
+                    }
+                }
+
+                override fun onStartTrackingTouch(sb: SeekBar?) = Unit
+
+                override fun onStopTrackingTouch(sb: SeekBar?) {
+                    val value = sb?.progress ?: return
+                    if (value == 0) {
+                        dismiss()
+                    }
+                }
+            })
+        }
+        card.addView(seekBar)
+
+        // Edge hide & Low-Disturbance row (Blocks 06 & 07)
+        card.addView(sectionLabel("躲藏与低打扰"))
+        val dndLabel = if (snapshot.lowDisturbanceMode) "🔕 关闭低打扰" else "🔕 低打扰模式"
+        card.addView(
+            actionRow(
+                listOf(
+                    "🧱 贴边躲藏" to { dismiss(); callbacks.onHideToEdge(targetId) },
+                    "🌙 角落休息" to { dismiss(); callbacks.onHideToCorner(targetId) },
+                    "📍 召回" to { dismiss(); callbacks.onRecallPet(targetId) },
+                ),
+                primary = false,
+            ),
+        )
+        card.addView(
+            actionRow(
+                listOf(
+                    dndLabel to { dismiss(); callbacks.onToggleLowDisturbance() },
+                ),
+                primary = false,
+            ),
+        )
 
         // Companion tools
         card.addView(sectionLabel("陪伴小工具"))
         val pomoLabel = when (snapshot.pomodoroPhase) {
             PomodoroPhase.WORK -> "🍅 取消番茄钟（专注 ${snapshot.pomodoroRemainingMin}m）"
             PomodoroPhase.BREAK -> "🍅 取消番茄钟（休息 ${snapshot.pomodoroRemainingMin}m）"
-            PomodoroPhase.IDLE -> "🍅 番茄钟 (${snapshot.config.pomodoroWorkMin}/${snapshot.config.pomodoroBreakMin}m)"
+            PomodoroPhase.IDLE -> "🍅 番茄钟 (${snapshot.appConfig.pomodoroWorkMin}/${snapshot.appConfig.pomodoroBreakMin}m)"
         }
         val waterLabel = if (snapshot.waterEnabled) "💧 喝水提醒：已开" else "💧 喝水提醒：未开"
         card.addView(
@@ -136,38 +225,22 @@ class QuickMenuOverlay(
             ),
         )
 
-        // Scale row
-        card.addView(sectionLabel("缩放大小"))
-        val scaleRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { bottomMargin = dp(10) }
-        }
-        PetConfig.SUPPORTED_SCALES.forEachIndexed { idx, factor ->
-            val selected = abs(snapshot.config.scale - factor) < 0.02f
-            val label = if (factor == 1.0f) "1x" else "${factor}x"
-            scaleRow.addView(
-                makeChip(label, selected, addStartMargin = idx > 0) {
-                    dismiss()
-                    callbacks.onSelectScale(factor)
-                },
-            )
-        }
-        card.addView(scaleRow)
-
         // Utility row
         card.addView(
             actionRow(
                 listOf(
-                    "📍 召回角落" to { dismiss(); callbacks.onRecallCorner() },
                     "⚙️ 主面板" to { dismiss(); callbacks.onOpenSettings() },
-                    "🌙 收起" to { dismiss(); callbacks.onHidePet() },
+                    "🙈 隐藏${pet.petName}" to { dismiss(); callbacks.onSetPetVisible(targetId, false) },
+                    "🌙 收起全部" to { dismiss(); callbacks.onStopService() },
                 ),
                 primary = false,
             ),
         )
+
+        val scroll = ScrollView(context).apply {
+            overScrollMode = ScrollView.OVER_SCROLL_NEVER
+            addView(card)
+        }
 
         val cardParams = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
@@ -176,9 +249,10 @@ class QuickMenuOverlay(
         ).apply {
             leftMargin = dp(16)
             rightMargin = dp(16)
-            bottomMargin = dp(28)
+            topMargin = dp(48)
+            bottomMargin = dp(24)
         }
-        backdrop.addView(card, cardParams)
+        backdrop.addView(scroll, cardParams)
 
         val wmParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -218,8 +292,8 @@ class QuickMenuOverlay(
             val btn = TextView(context).apply {
                 text = label
                 gravity = Gravity.CENTER
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                setPadding(dp(8), dp(10), dp(8), dp(10))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setPadding(dp(6), dp(9), dp(6), dp(9))
                 background = ContextCompat.getDrawable(
                     context,
                     if (primary) R.drawable.bg_pill_button_secondary else R.drawable.bg_chip_normal,
@@ -231,7 +305,7 @@ class QuickMenuOverlay(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     1f,
                 ).apply {
-                    if (idx > 0) marginStart = dp(8)
+                    if (idx > 0) marginStart = dp(6)
                 }
             }
             addView(btn)
@@ -268,7 +342,7 @@ class QuickMenuOverlay(
         text = label
         gravity = Gravity.CENTER
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-        setPadding(dp(6), dp(9), dp(6), dp(9))
+        setPadding(dp(6), dp(8), dp(6), dp(8))
         background = ContextCompat.getDrawable(
             context,
             if (selected) R.drawable.bg_chip_selected else R.drawable.bg_chip_normal,

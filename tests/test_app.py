@@ -251,9 +251,11 @@ def test_behavior_scheduler_transitions_and_boundary_reversal() -> None:
     assert {"walk_left", "walk_right", "sleep"}.issubset(seen)
     assert any(e in seen for e in EASTER_STATE_NAMES)
 
-    # Non-stand transitions return to stand
-    assert scheduler.next_decision("walk_left", normal_pet).next_state == "stand"
-    assert scheduler.next_decision("sleep", normal_pet).next_state == "stand"
+    # Block 00 finite successors: walk -> stand/easter_sploot, sleep -> sleep/stand
+    walk_next = {scheduler.next_decision("walk_left", normal_pet).next_state for _ in range(40)}
+    assert walk_next.issubset({"stand", "easter_sploot"})
+    sleep_next = {scheduler.next_decision("sleep", normal_pet).next_state for _ in range(40)}
+    assert sleep_next.issubset({"sleep", "stand"})
 
     # Boundary reversal
     next_state, clamped_x = scheduler.resolve_walk_boundary("walk_left", -5.0, 184, 0, 1280)
@@ -337,6 +339,52 @@ def test_pet_window_renders_all_12_states_and_non_loop_returns(
         assert bool(window.bubble.windowFlags() & Qt.WindowType.NoDropShadowWindowHint)
         window.set_always_on_top(True)
         assert bool(window.windowFlags() & Qt.WindowType.NoDropShadowWindowHint)
+    finally:
+        window.close()
+
+
+@pytest.mark.parametrize("asset_root", ["assets", "assets/pets/xiaohui"])
+def test_calibrated_drag_keeps_head_size_and_extends_body(qapp, tmp_path, asset_root):
+    from PIL import ImageQt
+    from statistics import median
+
+    root = Path(__file__).resolve().parents[1] / asset_root
+    manifest = ManifestLoader.load(root / "manifest.json")
+    window = PetWindow(manifest, config_path=tmp_path / "config.json", state_path=tmp_path / "state.json")
+    try:
+        window.set_scale(1.0)
+        window.show()
+        window._set_position(100, 100)
+
+        def measure(name):
+            window.set_state(name)
+            image = ImageQt.fromqimage(window.grab()).convert("RGBA")
+            alpha = image.getchannel("A").point(lambda value: 255 if value >= 128 else 0)
+            left, top, right, bottom = alpha.getbbox()
+            assert 0 < left < right < image.width and 0 < top < bottom < image.height
+            # Compare the front-facing head just below the ears on both shipped cats.
+            scale = manifest.states[name].display_scale * window.devicePixelRatioF()
+            widths = []
+            for offset in range(12, 23):
+                y = top + round(offset * scale)
+                x0, _, x1, _ = alpha.crop((0, y, image.width, y + 1)).getbbox()
+                widths.append(x1 - x0)
+            return median(widths), bottom - top
+
+        stand_head, stand_height = measure("stand")
+        stand_pos = window.standing_window_position()
+        drag_head, drag_height = measure("drag")
+        assert abs(drag_head / stand_head - 1) < 0.09
+        assert drag_height > 1.45 * stand_height
+        assert window.standing_window_position() == pytest.approx(stand_pos, abs=1)
+        assert manifest.states["walk_right"].display_scale == manifest.states["walk_left"].display_scale
+        window.start_fall()
+        for _ in range(200):
+            window.step_physics(0.02)
+            if window.current_state != "fall":
+                break
+        assert window.current_state in ("stand", "sulk")
+        assert window.y() == window._ground_y_for(window._current_screen_geometry())
     finally:
         window.close()
 

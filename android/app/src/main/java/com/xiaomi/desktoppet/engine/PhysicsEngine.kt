@@ -8,6 +8,9 @@ data class ScreenBounds(
     val right: Int,
     val bottom: Int,
 ) {
+    val width: Int get() = (right - left).coerceAtLeast(1)
+    val height: Int get() = (bottom - top).coerceAtLeast(1)
+
     fun groundYFor(petHeightPx: Int): Int = maxOf(top, bottom - petHeightPx)
 
     fun clampPosition(x: Int, y: Int, petWidthPx: Int, petHeightPx: Int): Pair<Int, Int> {
@@ -35,6 +38,8 @@ data class HeartParticle(
 
 sealed interface PhysicsEvent {
     data class ReverseWalk(val nextState: String) : PhysicsEvent
+    data class HitBoundary(val isLeftEdge: Boolean) : PhysicsEvent
+    data class ReachedTarget(val targetX: Float) : PhysicsEvent
     data class Landed(val dropDistanceDp: Float) : PhysicsEvent
 }
 
@@ -59,6 +64,10 @@ class PhysicsEngine(
         fallStartY = posY
         fallVyPx = 0f
         bounceCount = 0
+    }
+
+    fun clearHearts() {
+        _hearts.clear()
     }
 
     fun spawnHearts(petWidthPx: Int, petHeightPx: Int, density: Float, count: Int = 3) {
@@ -88,29 +97,61 @@ class PhysicsEngine(
         petHeightPx: Int,
         bounds: ScreenBounds,
         density: Float,
+        walkTargetX: Float? = null,
+        speedMultiplier: Float = 1.0f,
+        stopAtBoundary: Boolean = true,
     ): List<PhysicsEvent> {
         if (dtSec <= 0f) return emptyList()
         val events = mutableListOf<PhysicsEvent>()
         val groundY = bounds.groundYFor(petHeightPx).toFloat()
 
         if (currentState == "walk_left" || currentState == "walk_right") {
-            val effectiveVxDp = if (moveVxDpPerSec == 0f) {
+            val baseVxDp = if (moveVxDpPerSec == 0f) {
                 if (currentState == "walk_left") -45f else 45f
             } else {
                 moveVxDpPerSec
             }
+            val effectiveVxDp = baseVxDp * speedMultiplier.coerceIn(0.15f, 2.0f)
             val candidateX = posX + effectiveVxDp * density * dtSec
-            val (nextState, clampedX) = BehaviorScheduler.resolveWalkBoundary(
-                state = currentState,
-                x = candidateX,
-                width = petWidthPx,
-                minX = bounds.left,
-                maxX = bounds.right,
-            )
-            posX = clampedX
-            posY = groundY
-            if (nextState != currentState) {
-                events.add(PhysicsEvent.ReverseWalk(nextState))
+            val leftLimit = bounds.left.toFloat()
+            val rightLimit = maxOf(bounds.left, bounds.right - petWidthPx).toFloat()
+
+            var reachedTarget = false
+            var nextX = candidateX
+            if (walkTargetX != null) {
+                val clampedTarget = walkTargetX.coerceIn(leftLimit, rightLimit)
+                if (currentState == "walk_left" && candidateX <= clampedTarget) {
+                    nextX = clampedTarget
+                    reachedTarget = true
+                } else if (currentState == "walk_right" && candidateX >= clampedTarget) {
+                    nextX = clampedTarget
+                    reachedTarget = true
+                }
+            }
+
+            if (reachedTarget) {
+                posX = nextX
+                posY = groundY
+                events.add(PhysicsEvent.ReachedTarget(nextX))
+            } else if (currentState == "walk_left" && nextX <= leftLimit) {
+                posX = leftLimit
+                posY = groundY
+                if (stopAtBoundary) {
+                    events.add(PhysicsEvent.HitBoundary(isLeftEdge = true))
+                } else {
+                    events.add(PhysicsEvent.ReverseWalk("walk_right"))
+                }
+            } else if (currentState == "walk_right" && nextX >= rightLimit) {
+                posX = rightLimit
+                posY = groundY
+                if (stopAtBoundary) {
+                    events.add(PhysicsEvent.HitBoundary(isLeftEdge = false))
+                } else {
+                    events.add(PhysicsEvent.ReverseWalk("walk_left"))
+                }
+            } else {
+                posX = nextX.coerceIn(leftLimit, rightLimit)
+                posY = groundY
             }
         } else if (currentState == "fall") {
             val gravityPx = GRAVITY_DP_PER_SEC2 * density

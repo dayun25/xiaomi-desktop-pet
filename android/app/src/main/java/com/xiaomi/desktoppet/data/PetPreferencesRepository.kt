@@ -1,64 +1,337 @@
 package com.xiaomi.desktoppet.data
 
 import android.content.Context
+import android.content.SharedPreferences
+import com.xiaomi.desktoppet.model.AppPetConfig
+import com.xiaomi.desktoppet.model.HideAnchor
 import com.xiaomi.desktoppet.model.PetConfig
+import com.xiaomi.desktoppet.model.PetInstanceConfig
+import com.xiaomi.desktoppet.model.PetManifest
 import com.xiaomi.desktoppet.model.PetState
+import org.json.JSONObject
 
-class PetPreferencesRepository(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+interface PetKeyValueStore {
+    fun contains(key: String): Boolean
+    fun getString(key: String, default: String? = null): String?
+    fun getBoolean(key: String, default: Boolean = false): Boolean
+    fun getInt(key: String, default: Int = 0): Int
+    fun getFloat(key: String, default: Float = 0f): Float
+    fun edit(block: Editor.() -> Unit)
 
-    fun loadState(): PetState = PetState.fromJson(prefs.getString(KEY_STATE_JSON, null))
+    interface Editor {
+        fun putString(key: String, value: String?): Editor
+        fun putBoolean(key: String, value: Boolean): Editor
+        fun putInt(key: String, value: Int): Editor
+        fun putFloat(key: String, value: Float): Editor
+        fun remove(key: String): Editor
+    }
+}
 
-    fun saveState(state: PetState) {
-        prefs.edit().putString(KEY_STATE_JSON, state.clamped().toJson()).apply()
+class InMemoryPetKeyValueStore(
+    initial: Map<String, Any?> = emptyMap(),
+) : PetKeyValueStore {
+    private val map = LinkedHashMap<String, Any?>(initial)
+
+    override fun contains(key: String): Boolean = map.containsKey(key)
+    override fun getString(key: String, default: String?): String? = map[key] as? String ?: default
+    override fun getBoolean(key: String, default: Boolean): Boolean = map[key] as? Boolean ?: default
+    override fun getInt(key: String, default: Int): Int = (map[key] as? Number)?.toInt() ?: default
+    override fun getFloat(key: String, default: Float): Float = (map[key] as? Number)?.toFloat() ?: default
+
+    override fun edit(block: PetKeyValueStore.Editor.() -> Unit) {
+        val editor = object : PetKeyValueStore.Editor {
+            override fun putString(key: String, value: String?): PetKeyValueStore.Editor {
+                if (value == null) map.remove(key) else map[key] = value
+                return this
+            }
+
+            override fun putBoolean(key: String, value: Boolean): PetKeyValueStore.Editor {
+                map[key] = value
+                return this
+            }
+
+            override fun putInt(key: String, value: Int): PetKeyValueStore.Editor {
+                map[key] = value
+                return this
+            }
+
+            override fun putFloat(key: String, value: Float): PetKeyValueStore.Editor {
+                map[key] = value
+                return this
+            }
+
+            override fun remove(key: String): PetKeyValueStore.Editor {
+                map.remove(key)
+                return this
+            }
+        }
+        editor.block()
+    }
+}
+
+private class SharedPreferencesPetStore(
+    private val prefs: SharedPreferences,
+) : PetKeyValueStore {
+    override fun contains(key: String): Boolean = prefs.contains(key)
+    override fun getString(key: String, default: String?): String? = prefs.getString(key, default)
+    override fun getBoolean(key: String, default: Boolean): Boolean = prefs.getBoolean(key, default)
+    override fun getInt(key: String, default: Int): Int = prefs.getInt(key, default)
+    override fun getFloat(key: String, default: Float): Float = prefs.getFloat(key, default)
+
+    override fun edit(block: PetKeyValueStore.Editor.() -> Unit) {
+        val spEditor = prefs.edit()
+        val adapter = object : PetKeyValueStore.Editor {
+            override fun putString(key: String, value: String?): PetKeyValueStore.Editor {
+                spEditor.putString(key, value)
+                return this
+            }
+
+            override fun putBoolean(key: String, value: Boolean): PetKeyValueStore.Editor {
+                spEditor.putBoolean(key, value)
+                return this
+            }
+
+            override fun putInt(key: String, value: Int): PetKeyValueStore.Editor {
+                spEditor.putInt(key, value)
+                return this
+            }
+
+            override fun putFloat(key: String, value: Float): PetKeyValueStore.Editor {
+                spEditor.putFloat(key, value)
+                return this
+            }
+
+            override fun remove(key: String): PetKeyValueStore.Editor {
+                spEditor.remove(key)
+                return this
+            }
+        }
+        adapter.block()
+        spEditor.apply()
+    }
+}
+
+class PetPreferencesRepository(
+    private val store: PetKeyValueStore,
+) {
+    constructor(context: Context) : this(
+        SharedPreferencesPetStore(
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+        ),
+    )
+
+    fun loadState(petId: String = PetManifest.DEFAULT_PET_ID): PetState {
+        val cleanId = petId.trim().ifEmpty { PetManifest.DEFAULT_PET_ID }
+        val perPetKey = stateKeyFor(cleanId)
+        val perPetJson = store.getString(perPetKey, null)
+        if (!perPetJson.isNullOrBlank()) {
+            return PetState.fromJson(perPetJson)
+        }
+        // Migrate legacy single-cat state ONLY to xiaomi; other pets start fresh.
+        if (cleanId == PetManifest.DEFAULT_PET_ID) {
+            val legacyJson = store.getString(KEY_STATE_JSON, null)
+            if (!legacyJson.isNullOrBlank()) {
+                val migrated = PetState.fromJson(legacyJson)
+                saveState(cleanId, migrated)
+                return migrated
+            }
+        }
+        return PetState()
     }
 
-    fun loadConfig(): PetConfig {
-        val hasPos = prefs.getBoolean(KEY_HAS_LAST_POS, false)
-        return PetConfig(
-            scale = prefs.getFloat(KEY_SCALE, 0.72f),
-            bubbleEnabled = prefs.getBoolean(KEY_BUBBLE_ENABLED, false),
-            lastPosX = if (hasPos) prefs.getInt(KEY_LAST_POS_X, 0) else null,
-            lastPosY = if (hasPos) prefs.getInt(KEY_LAST_POS_Y, 0) else null,
-            waterIntervalMin = prefs.getInt(KEY_WATER_INTERVAL_MIN, 45),
-            pomodoroWorkMin = prefs.getInt(KEY_POMODORO_WORK_MIN, 25),
-            pomodoroBreakMin = prefs.getInt(KEY_POMODORO_BREAK_MIN, 5),
-            waterReminderEnabled = prefs.getBoolean(KEY_WATER_ENABLED, false),
+    fun saveState(petId: String, state: PetState) {
+        val cleanId = petId.trim().ifEmpty { PetManifest.DEFAULT_PET_ID }
+        val json = state.clamped().toJson()
+        store.edit {
+            putString(stateKeyFor(cleanId), json)
+            if (cleanId == PetManifest.DEFAULT_PET_ID) {
+                putString(KEY_STATE_JSON, json)
+            }
+        }
+    }
+
+    fun saveState(state: PetState) = saveState(PetManifest.DEFAULT_PET_ID, state)
+
+    fun loadAppConfig(
+        knownPetIds: Collection<String> = listOf(PetManifest.DEFAULT_PET_ID),
+        defaultScalePercents: Map<String, Int> = emptyMap(),
+    ): AppPetConfig {
+        val petsMap = LinkedHashMap<String, PetInstanceConfig>()
+        val rawPetsJson = store.getString(KEY_PETS_CONFIG_JSON, null)
+        var migratedFromLegacy = false
+
+        if (!rawPetsJson.isNullOrBlank()) {
+            parsePetsJson(rawPetsJson, petsMap)
+        } else {
+            // Migrate legacy single-cat keys into xiaomi only.
+            val hasLegacyScale = store.contains(KEY_SCALE)
+            val hasLegacyPos = store.getBoolean(KEY_HAS_LAST_POS, false)
+            if (hasLegacyScale || hasLegacyPos) {
+                val legacyPercent = if (hasLegacyScale) {
+                    PetInstanceConfig.legacyScaleToPercent(store.getFloat(KEY_SCALE, 0.72f))
+                } else {
+                    defaultScalePercents[PetManifest.DEFAULT_PET_ID] ?: PetInstanceConfig.DEFAULT_SCALE_PERCENT
+                }
+                val posX = if (hasLegacyPos) store.getInt(KEY_LAST_POS_X, 0) else null
+                val posY = if (hasLegacyPos) store.getInt(KEY_LAST_POS_Y, 0) else null
+                petsMap[PetManifest.DEFAULT_PET_ID] = PetInstanceConfig(
+                    petId = PetManifest.DEFAULT_PET_ID,
+                    visible = true,
+                    scalePercent = legacyPercent,
+                    lastPosX = posX,
+                    lastPosY = posY,
+                    hideAnchor = null,
+                ).clamped()
+                migratedFromLegacy = true
+            }
+        }
+
+        for (rawId in knownPetIds) {
+            val id = rawId.trim()
+            if (id.isEmpty()) continue
+            if (!petsMap.containsKey(id)) {
+                val defaultPct = defaultScalePercents[id] ?: PetInstanceConfig.DEFAULT_SCALE_PERCENT
+                petsMap[id] = PetInstanceConfig(
+                    petId = id,
+                    visible = true,
+                    scalePercent = defaultPct,
+                ).clamped()
+            }
+        }
+
+        if (petsMap.isEmpty()) {
+            petsMap[PetManifest.DEFAULT_PET_ID] = PetInstanceConfig(
+                petId = PetManifest.DEFAULT_PET_ID,
+                scalePercent = defaultScalePercents[PetManifest.DEFAULT_PET_ID]
+                    ?: PetInstanceConfig.DEFAULT_SCALE_PERCENT,
+            ).clamped()
+        }
+
+        val config = AppPetConfig(
+            lowDisturbanceMode = store.getBoolean(KEY_LOW_DISTURBANCE, false),
+            bubbleEnabled = store.getBoolean(KEY_BUBBLE_ENABLED, false),
+            waterIntervalMin = store.getInt(KEY_WATER_INTERVAL_MIN, 45),
+            pomodoroWorkMin = store.getInt(KEY_POMODORO_WORK_MIN, 25),
+            pomodoroBreakMin = store.getInt(KEY_POMODORO_BREAK_MIN, 5),
+            waterReminderEnabled = store.getBoolean(KEY_WATER_ENABLED, false),
+            pets = petsMap,
         ).clamped()
+
+        if (migratedFromLegacy) {
+            saveAppConfig(config)
+        }
+        return config
     }
+
+    fun saveAppConfig(config: AppPetConfig) {
+        val safe = config.clamped()
+        val petsObj = JSONObject()
+        for ((petId, pet) in safe.pets) {
+            val item = JSONObject()
+                .put("visible", pet.visible)
+                .put("scale_percent", pet.scalePercent)
+            if (pet.lastPosX != null && pet.lastPosY != null) {
+                item.put("last_pos_x", pet.lastPosX)
+                item.put("last_pos_y", pet.lastPosY)
+            }
+            if (pet.hideAnchor != null) {
+                item.put("hide_anchor", pet.hideAnchor.name)
+            }
+            petsObj.put(petId, item)
+        }
+
+        val xiaomi = safe.petConfig(PetManifest.DEFAULT_PET_ID)
+        store.edit {
+            putString(KEY_PETS_CONFIG_JSON, petsObj.toString())
+            putBoolean(KEY_LOW_DISTURBANCE, safe.lowDisturbanceMode)
+            putBoolean(KEY_BUBBLE_ENABLED, safe.bubbleEnabled)
+            putInt(KEY_WATER_INTERVAL_MIN, safe.waterIntervalMin)
+            putInt(KEY_POMODORO_WORK_MIN, safe.pomodoroWorkMin)
+            putInt(KEY_POMODORO_BREAK_MIN, safe.pomodoroBreakMin)
+            putBoolean(KEY_WATER_ENABLED, safe.waterReminderEnabled)
+            // Keep legacy mirror for xiaomi updated.
+            putFloat(KEY_SCALE, xiaomi.scaleFactor)
+            if (xiaomi.lastPosX != null && xiaomi.lastPosY != null) {
+                putBoolean(KEY_HAS_LAST_POS, true)
+                putInt(KEY_LAST_POS_X, xiaomi.lastPosX)
+                putInt(KEY_LAST_POS_Y, xiaomi.lastPosY)
+            } else {
+                putBoolean(KEY_HAS_LAST_POS, false)
+            }
+        }
+    }
+
+    fun loadConfig(): PetConfig = loadAppConfig().toLegacyPetConfig()
 
     fun saveConfig(config: PetConfig) {
         val safe = config.clamped()
-        val editor = prefs.edit()
-            .putFloat(KEY_SCALE, safe.scale)
-            .putBoolean(KEY_BUBBLE_ENABLED, safe.bubbleEnabled)
-            .putInt(KEY_WATER_INTERVAL_MIN, safe.waterIntervalMin)
-            .putInt(KEY_POMODORO_WORK_MIN, safe.pomodoroWorkMin)
-            .putInt(KEY_POMODORO_BREAK_MIN, safe.pomodoroBreakMin)
-            .putBoolean(KEY_WATER_ENABLED, safe.waterReminderEnabled)
+        val current = loadAppConfig()
+        val xiaomi = current.petConfig(PetManifest.DEFAULT_PET_ID).copy(
+            scalePercent = safe.scalePercent,
+            lastPosX = safe.lastPosX,
+            lastPosY = safe.lastPosY,
+        )
+        saveAppConfig(
+            current.copy(
+                lowDisturbanceMode = safe.lowDisturbanceMode,
+                bubbleEnabled = safe.bubbleEnabled,
+                waterIntervalMin = safe.waterIntervalMin,
+                pomodoroWorkMin = safe.pomodoroWorkMin,
+                pomodoroBreakMin = safe.pomodoroBreakMin,
+                waterReminderEnabled = safe.waterReminderEnabled,
+            ).withPet(xiaomi),
+        )
+    }
 
-        if (safe.lastPosX != null && safe.lastPosY != null) {
-            editor
-                .putBoolean(KEY_HAS_LAST_POS, true)
-                .putInt(KEY_LAST_POS_X, safe.lastPosX)
-                .putInt(KEY_LAST_POS_Y, safe.lastPosY)
-        } else {
-            editor.putBoolean(KEY_HAS_LAST_POS, false)
+    private fun parsePetsJson(raw: String, out: MutableMap<String, PetInstanceConfig>) {
+        try {
+            val root = JSONObject(raw)
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val id = keys.next().trim()
+                if (id.isEmpty()) continue
+                val item = root.optJSONObject(id) ?: continue
+                val visible = item.optBoolean("visible", true)
+                val scalePercent = if (item.has("scale_percent") && !item.isNull("scale_percent")) {
+                    item.optInt("scale_percent", PetInstanceConfig.DEFAULT_SCALE_PERCENT)
+                } else if (item.has("scale") && !item.isNull("scale")) {
+                    PetInstanceConfig.legacyScaleToPercent(item.optDouble("scale", 0.72).toFloat())
+                } else {
+                    PetInstanceConfig.DEFAULT_SCALE_PERCENT
+                }
+                val hasPos = item.has("last_pos_x") && item.has("last_pos_y") &&
+                    !item.isNull("last_pos_x") && !item.isNull("last_pos_y")
+                val posX = if (hasPos) item.optInt("last_pos_x") else null
+                val posY = if (hasPos) item.optInt("last_pos_y") else null
+                val anchor = HideAnchor.fromName(item.optString("hide_anchor", ""))
+                out[id] = PetInstanceConfig(
+                    petId = id,
+                    visible = visible,
+                    scalePercent = scalePercent,
+                    lastPosX = posX,
+                    lastPosY = posY,
+                    hideAnchor = anchor,
+                ).clamped()
+            }
+        } catch (_: Exception) {
         }
-        editor.apply()
     }
 
     companion object {
-        private const val PREFS_NAME = "xiaomi_pet_prefs"
-        private const val KEY_STATE_JSON = "pet_state_json"
-        private const val KEY_SCALE = "scale"
-        private const val KEY_BUBBLE_ENABLED = "bubble_enabled"
-        private const val KEY_HAS_LAST_POS = "has_last_pos"
-        private const val KEY_LAST_POS_X = "last_pos_x"
-        private const val KEY_LAST_POS_Y = "last_pos_y"
-        private const val KEY_WATER_INTERVAL_MIN = "water_interval_min"
-        private const val KEY_POMODORO_WORK_MIN = "pomodoro_work_min"
-        private const val KEY_POMODORO_BREAK_MIN = "pomodoro_break_min"
-        private const val KEY_WATER_ENABLED = "water_enabled"
+        const val PREFS_NAME = "xiaomi_pet_prefs"
+        const val KEY_STATE_JSON = "pet_state_json"
+        const val KEY_PETS_CONFIG_JSON = "pets_config_json"
+        const val KEY_LOW_DISTURBANCE = "low_disturbance_mode"
+        const val KEY_SCALE = "scale"
+        const val KEY_BUBBLE_ENABLED = "bubble_enabled"
+        const val KEY_HAS_LAST_POS = "has_last_pos"
+        const val KEY_LAST_POS_X = "last_pos_x"
+        const val KEY_LAST_POS_Y = "last_pos_y"
+        const val KEY_WATER_INTERVAL_MIN = "water_interval_min"
+        const val KEY_POMODORO_WORK_MIN = "pomodoro_work_min"
+        const val KEY_POMODORO_BREAK_MIN = "pomodoro_break_min"
+        const val KEY_WATER_ENABLED = "water_enabled"
+
+        fun stateKeyFor(petId: String): String = "pet_state_json_$petId"
     }
 }

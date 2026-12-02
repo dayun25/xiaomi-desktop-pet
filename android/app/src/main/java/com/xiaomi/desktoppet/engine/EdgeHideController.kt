@@ -1,0 +1,408 @@
+package com.xiaomi.desktoppet.engine
+
+import com.xiaomi.desktoppet.model.HideAnchor
+import com.xiaomi.desktoppet.model.PetInstanceConfig
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+enum class HideStage {
+    NONE,
+    HIDDEN,
+    PEEKING,
+}
+
+enum class HideTapAction {
+    NONE,
+    PEEK,
+    RECALL,
+}
+
+data class PetSizeMetrics(
+    val drawWidthPx: Int,
+    val drawHeightPx: Int,
+    val windowWidthPx: Int,
+    val windowHeightPx: Int,
+)
+
+data class EdgeHideLayout(
+    val anchor: HideAnchor,
+    val stage: HideStage,
+    val windowX: Int,
+    val windowY: Int,
+    val windowWidth: Int,
+    val windowHeight: Int,
+    val fullWidth: Int,
+    val fullHeight: Int,
+    val clipOffsetX: Float,
+    val clipOffsetY: Float,
+    val poseState: String,
+)
+
+enum class DndSettleAction {
+    SETTLE_TO_ANCHOR,
+    DEFER_UNTIL_DRAG_END,
+    SKIP_HIDDEN,
+}
+
+data class DndCatInput(
+    val petId: String,
+    val visible: Boolean,
+    val scalePercent: Int,
+    val isDragging: Boolean,
+    val x: Float,
+    val widthPx: Int,
+    val existingAnchor: HideAnchor? = null,
+    val availableStates: Set<String> = setOf("stand", "sleep"),
+)
+
+data class DndSettleDecision(
+    val petId: String,
+    val action: DndSettleAction,
+    val anchor: HideAnchor? = null,
+    val poseState: String = "stand",
+)
+
+object EdgeHideController {
+
+    const val BASE_PET_DP = 160f
+    const val EDGE_EXPOSED_RATIO = 0.48f
+    const val EDGE_PEEK_RATIO = 0.82f
+    const val CORNER_EXPOSED_RATIO = 0.68f
+    const val CORNER_PEEK_RATIO = 0.90f
+
+    fun computePetSizeMetrics(
+        canvasWidth: Int,
+        canvasHeight: Int,
+        displayScale: Float,
+        scalePercent: Int,
+        density: Float,
+        basePetDp: Float = BASE_PET_DP,
+    ): PetSizeMetrics {
+        val safePercent = scalePercent.coerceIn(
+            PetInstanceConfig.MIN_SCALE_PERCENT,
+            PetInstanceConfig.MAX_SCALE_PERCENT,
+        )
+        if (safePercent == 0) {
+            return PetSizeMetrics(0, 0, 0, 0)
+        }
+        val safeDisplayScale = if (displayScale.isFinite() && displayScale > 0f) displayScale else 1.0f
+        val safeDensity = density.coerceAtLeast(1f)
+        val aspect = canvasHeight.toFloat().coerceAtLeast(1f) / canvasWidth.toFloat().coerceAtLeast(1f)
+
+        val drawW = (basePetDp * safeDisplayScale * (safePercent / 100f) * safeDensity)
+            .roundToInt()
+            .coerceAtLeast(1)
+        val drawH = (drawW * aspect).roundToInt().coerceAtLeast(1)
+
+        // Separate OS minimum touch window size from visual draw size so 1%..15% still visibly shrink.
+        val minTouchPx = (24f * safeDensity).roundToInt().coerceAtLeast(24)
+        val winW = maxOf(drawW, minTouchPx)
+        val winH = maxOf(drawH, minTouchPx)
+        return PetSizeMetrics(
+            drawWidthPx = drawW,
+            drawHeightPx = drawH,
+            windowWidthPx = winW,
+            windowHeightPx = winH,
+        )
+    }
+
+    fun preserveBottomCenterPosition(
+        oldX: Int,
+        oldY: Int,
+        oldWidth: Int,
+        oldHeight: Int,
+        newWidth: Int,
+        newHeight: Int,
+        bounds: ScreenBounds,
+    ): Pair<Int, Int> {
+        val oldCenterX = oldX + oldWidth * 0.5f
+        val oldBottomY = oldY + oldHeight
+        return bounds.clampPosition(
+            x = (oldCenterX - newWidth * 0.5f).roundToInt(),
+            y = oldBottomY - newHeight,
+            petWidthPx = newWidth,
+            petHeightPx = newHeight,
+        )
+    }
+
+    fun preserveDragAnchorPosition(
+        pointerRawX: Float,
+        pointerRawY: Float,
+        anchorRatioX: Float,
+        anchorRatioY: Float,
+        newWidth: Int,
+        newHeight: Int,
+    ): Pair<Float, Float> {
+        val anchorX = newWidth * anchorRatioX.coerceIn(0f, 1f)
+        val anchorY = newHeight * anchorRatioY.coerceIn(0f, 1f)
+        return (pointerRawX - anchorX) to (pointerRawY - anchorY)
+    }
+
+    fun computeSafeBounds(
+        screenLeft: Int,
+        screenTop: Int,
+        screenRight: Int,
+        screenBottom: Int,
+        insetLeft: Int,
+        insetTop: Int,
+        insetRight: Int,
+        insetBottom: Int,
+    ): ScreenBounds {
+        val safeLeft = screenLeft + insetLeft.coerceAtLeast(0)
+        val safeTop = screenTop + insetTop.coerceAtLeast(0)
+        val safeRight = (screenRight - insetRight.coerceAtLeast(0)).coerceAtLeast(safeLeft + 100)
+        val safeBottom = (screenBottom - insetBottom.coerceAtLeast(0)).coerceAtLeast(safeTop + 100)
+        return ScreenBounds(
+            left = safeLeft,
+            top = safeTop,
+            right = safeRight,
+            bottom = safeBottom,
+        )
+    }
+
+    fun computeLayout(
+        anchor: HideAnchor,
+        stage: HideStage,
+        fullWidth: Int,
+        fullHeight: Int,
+        currentY: Int,
+        safeBounds: ScreenBounds,
+        minExposedPx: Int,
+        availableStates: Set<String> = setOf("stand", "sleep", "easter_sploot"),
+    ): EdgeHideLayout {
+        val safeFullW = fullWidth.coerceAtLeast(1)
+        val safeFullH = fullHeight.coerceAtLeast(1)
+        val exposedRatio = when (anchor) {
+            HideAnchor.LEFT_EDGE, HideAnchor.RIGHT_EDGE ->
+                if (stage == HideStage.PEEKING) EDGE_PEEK_RATIO else EDGE_EXPOSED_RATIO
+            HideAnchor.BOTTOM_LEFT_CORNER, HideAnchor.BOTTOM_RIGHT_CORNER ->
+                if (stage == HideStage.PEEKING) CORNER_PEEK_RATIO else CORNER_EXPOSED_RATIO
+        }
+
+        val maxAllowedW = safeBounds.width.coerceAtLeast(1)
+        val effectiveFullW = minOf(safeFullW, maxAllowedW)
+        val desiredExposedW = (effectiveFullW * exposedRatio).roundToInt()
+        val floorExposedW = minOf(effectiveFullW, minExposedPx.coerceAtLeast(1))
+        val exposedW = desiredExposedW.coerceIn(floorExposedW, effectiveFullW)
+
+        val windowX = if (anchor.isLeftSide) {
+            safeBounds.left
+        } else {
+            (safeBounds.right - exposedW).coerceAtLeast(safeBounds.left)
+        }
+
+        val groundY = safeBounds.groundYFor(safeFullH)
+        val windowY = if (anchor.isCorner) {
+            groundY
+        } else {
+            currentY.coerceIn(safeBounds.top, groundY)
+        }
+
+        val clipOffsetX = if (anchor.isLeftSide) {
+            -(safeFullW - exposedW).toFloat()
+        } else {
+            0f
+        }
+
+        val poseState = when {
+            anchor.isCorner -> when {
+                "sleep" in availableStates -> "sleep"
+                "easter_sploot" in availableStates -> "easter_sploot"
+                else -> "stand"
+            }
+            else -> "stand"
+        }
+
+        return EdgeHideLayout(
+            anchor = anchor,
+            stage = if (stage == HideStage.NONE) HideStage.HIDDEN else stage,
+            windowX = windowX,
+            windowY = windowY,
+            windowWidth = exposedW,
+            windowHeight = safeFullH,
+            fullWidth = safeFullW,
+            fullHeight = safeFullH,
+            clipOffsetX = clipOffsetX,
+            clipOffsetY = 0f,
+            poseState = poseState,
+        )
+    }
+
+    fun onTapExposed(currentStage: HideStage): HideTapAction = when (currentStage) {
+        HideStage.HIDDEN -> HideTapAction.PEEK
+        HideStage.PEEKING -> HideTapAction.RECALL
+        HideStage.NONE -> HideTapAction.NONE
+    }
+
+    fun shouldRecallOnDrag(
+        anchor: HideAnchor,
+        dragDeltaX: Float,
+        thresholdPx: Float,
+    ): Boolean {
+        val threshold = thresholdPx.coerceAtLeast(8f)
+        return if (anchor.isLeftSide) {
+            dragDeltaX >= threshold
+        } else {
+            dragDeltaX <= -threshold
+        }
+    }
+
+    fun detectSnapAnchorOnDrop(
+        x: Float,
+        y: Float,
+        fullWidth: Int,
+        fullHeight: Int,
+        safeBounds: ScreenBounds,
+        edgeThresholdPx: Float,
+        occupiedAnchors: Set<HideAnchor> = emptySet(),
+    ): HideAnchor? {
+        val leftDist = x - safeBounds.left
+        val rightDist = safeBounds.right - (x + fullWidth)
+        val nearLeft = leftDist <= edgeThresholdPx
+        val nearRight = rightDist <= edgeThresholdPx
+        if (!nearLeft && !nearRight) return null
+
+        val groundY = safeBounds.groundYFor(fullHeight)
+        val nearBottom = abs(y - groundY) <= fullHeight * 0.65f
+        val preferred = when {
+            nearLeft && nearBottom -> HideAnchor.BOTTOM_LEFT_CORNER
+            nearRight && nearBottom -> HideAnchor.BOTTOM_RIGHT_CORNER
+            nearLeft -> HideAnchor.LEFT_EDGE
+            else -> HideAnchor.RIGHT_EDGE
+        }
+
+        if (preferred !in occupiedAnchors) return preferred
+        return chooseFreeAnchor(
+            preferredAnchor = preferred,
+            x = x,
+            fullWidth = fullWidth,
+            safeBounds = safeBounds,
+            occupiedAnchors = occupiedAnchors,
+            preferCorner = nearBottom,
+        )
+    }
+
+    fun chooseFreeAnchor(
+        preferredAnchor: HideAnchor? = null,
+        x: Float,
+        fullWidth: Int,
+        safeBounds: ScreenBounds,
+        occupiedAnchors: Set<HideAnchor> = emptySet(),
+        preferCorner: Boolean = false,
+    ): HideAnchor {
+        val midX = safeBounds.left + safeBounds.width * 0.5f
+        val catCenterX = x + fullWidth * 0.5f
+        val isLeftCloser = catCenterX < midX
+
+        val order = mutableListOf<HideAnchor>()
+        if (preferredAnchor != null) {
+            order.add(preferredAnchor)
+        }
+        val defaults = if (preferCorner) {
+            if (isLeftCloser) {
+                listOf(
+                    HideAnchor.BOTTOM_LEFT_CORNER,
+                    HideAnchor.BOTTOM_RIGHT_CORNER,
+                    HideAnchor.LEFT_EDGE,
+                    HideAnchor.RIGHT_EDGE,
+                )
+            } else {
+                listOf(
+                    HideAnchor.BOTTOM_RIGHT_CORNER,
+                    HideAnchor.BOTTOM_LEFT_CORNER,
+                    HideAnchor.RIGHT_EDGE,
+                    HideAnchor.LEFT_EDGE,
+                )
+            }
+        } else {
+            if (isLeftCloser) {
+                listOf(
+                    HideAnchor.LEFT_EDGE,
+                    HideAnchor.RIGHT_EDGE,
+                    HideAnchor.BOTTOM_LEFT_CORNER,
+                    HideAnchor.BOTTOM_RIGHT_CORNER,
+                )
+            } else {
+                listOf(
+                    HideAnchor.RIGHT_EDGE,
+                    HideAnchor.LEFT_EDGE,
+                    HideAnchor.BOTTOM_RIGHT_CORNER,
+                    HideAnchor.BOTTOM_LEFT_CORNER,
+                )
+            }
+        }
+        for (a in defaults) {
+            if (a !in order) order.add(a)
+        }
+        return order.firstOrNull { it !in occupiedAnchors } ?: order.first()
+    }
+
+    fun computeRecallPosition(
+        anchor: HideAnchor?,
+        fullWidth: Int,
+        fullHeight: Int,
+        safeBounds: ScreenBounds,
+        marginPx: Int,
+        slotIndex: Int = 0,
+    ): Pair<Int, Int> {
+        val groundY = safeBounds.groundYFor(fullHeight)
+        val rawX = when (anchor) {
+            HideAnchor.LEFT_EDGE, HideAnchor.BOTTOM_LEFT_CORNER ->
+                safeBounds.left + marginPx + slotIndex * (fullWidth + marginPx)
+            HideAnchor.RIGHT_EDGE, HideAnchor.BOTTOM_RIGHT_CORNER, null ->
+                safeBounds.right - fullWidth - marginPx - slotIndex * (fullWidth + marginPx)
+        }
+        return safeBounds.clampPosition(rawX, groundY, fullWidth, fullHeight)
+    }
+
+    fun planDndSettle(
+        cats: List<DndCatInput>,
+        safeBounds: ScreenBounds,
+    ): List<DndSettleDecision> {
+        val occupied = LinkedHashSet<HideAnchor>()
+        val decisions = ArrayList<DndSettleDecision>(cats.size)
+
+        for (cat in cats) {
+            if (!cat.visible || cat.scalePercent <= 0) {
+                decisions.add(
+                    DndSettleDecision(
+                        petId = cat.petId,
+                        action = DndSettleAction.SKIP_HIDDEN,
+                    ),
+                )
+                continue
+            }
+            if (cat.isDragging) {
+                decisions.add(
+                    DndSettleDecision(
+                        petId = cat.petId,
+                        action = DndSettleAction.DEFER_UNTIL_DRAG_END,
+                    ),
+                )
+                continue
+            }
+            val chosen = chooseFreeAnchor(
+                preferredAnchor = cat.existingAnchor,
+                x = cat.x,
+                fullWidth = cat.widthPx,
+                safeBounds = safeBounds,
+                occupiedAnchors = occupied,
+                preferCorner = true,
+            )
+            occupied.add(chosen)
+            val quietPose = when {
+                chosen.isCorner && "sleep" in cat.availableStates -> "sleep"
+                else -> "stand"
+            }
+            decisions.add(
+                DndSettleDecision(
+                    petId = cat.petId,
+                    action = DndSettleAction.SETTLE_TO_ANCHOR,
+                    anchor = chosen,
+                    poseState = quietPose,
+                ),
+            )
+        }
+        return decisions
+    }
+}

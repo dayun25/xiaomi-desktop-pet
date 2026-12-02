@@ -172,19 +172,20 @@ def build_windows_bundle(ico_path: Path) -> tuple[Path, Path]:
     shutil.copytree(built_dir, out_dir)
 
     readme = (
-        "「小咪」桌面宠物 — Windows 独立版使用说明\n"
-        "==========================================\n\n"
+        "「小咪」多猫桌面宠物 v1.1.0 — Windows 独立版使用说明\n"
+        "==================================================\n\n"
         "1. 启动方式（无需安装 Python 或任何环境）：\n"
-        "   • 解压整个压缩包后，直接双击「小咪.exe」即可运行。\n"
+        "   • 解压整个压缩包后，直接双击「小咪.exe」即可同时召唤小咪与小灰。\n"
         "   • 请不要把「小咪.exe」单独拖离本文件夹（需与旁边的 _internal 文件夹放在一起）；\n"
         "     如需放桌面，请右键「小咪.exe」→「发送到」→「桌面快捷方式」。\n\n"
         "2. 如果 Windows Defender 弹出“Windows 已保护你的电脑”：\n"
         "   • 这是未签名个人软件的常规提示，点击「更多信息」→「仍要运行」即可。\n\n"
-        "3. 基本玩法：\n"
-        "   • 左键单击小咪：摸头（眯眼蹭蹭 + 飘小心心）\n"
-        "   • 左键按住拖动：拎起小咪（松手后自由落体回弹）\n"
-        "   • 左键双击小咪：随机触发彩蛋姿势（枕樱桃小枕头 / 大字趴 / 翻肚皮）\n"
-        "   • 右键小咪或右下角系统托盘图标：喂食、切换姿势、调整大小、番茄钟/喝水提醒、退出\n"
+        "3. 基本玩法与新功能：\n"
+        "   • 左键单击：摸头（眯眼蹭蹭 + 飘小心心）；按住拖动：拎起松手落体回弹；双击：彩蛋姿势\n"
+        "   • 双猫互动：小咪与小灰自主陪伴、结伴散步、喂食围观\n"
+        "   • 追鼠标小游戏：右键「陪它玩 → 追鼠标」，猫爪追上按住鼠标并松爪飘爱心（Esc 随时退出）\n"
+        "   • 体型调整：每只猫支持 0%–200%（步长 1%）独立调整，0% 隐身可随时从管理中心或托盘恢复\n"
+        "   • 贴边与角落躲藏 / 低打扰模式：拖到屏边或右键一键藏边/归角，开会可一键开启低打扰模式\n"
     )
     (out_dir / "使用说明.txt").write_text(readme, encoding="utf-8")
 
@@ -221,9 +222,9 @@ def build_macos_bundle(icns_path: Path) -> tuple[Path, Path]:
     <key>CFBundleIdentifier</key>
     <string>com.xiaomi.desktoppet</string>
     <key>CFBundleVersion</key>
-    <string>1.0.0</string>
+    <string>1.1.0</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>1.1.0</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleExecutable</key>

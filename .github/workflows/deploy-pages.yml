@@ -9,6 +9,7 @@ on:
       - "index.html"
       - "assets/manifest.json"
       - "assets/sprites/**"
+      - "assets/pets/**"
       - ".github/workflows/deploy-pages.yml"
 
 permissions:
@@ -39,6 +40,12 @@ jobs:
           cp assets/manifest.json _site/assets/manifest.json
           cp -R assets/sprites/. _site/assets/sprites/
           rm -f _site/assets/sprites/contact_sheet.png
+          if [ -d assets/pets/xiaohui/sprites ]; then
+            mkdir -p _site/assets/pets/xiaohui/sprites
+            cp assets/pets/xiaohui/manifest.json _site/assets/pets/xiaohui/manifest.json
+            cp -R assets/pets/xiaohui/sprites/. _site/assets/pets/xiaohui/sprites/
+            rm -f _site/assets/pets/xiaohui/sprites/contact_sheet.png
+          fi
           touch _site/.nojekyll
           du -sh _site
 

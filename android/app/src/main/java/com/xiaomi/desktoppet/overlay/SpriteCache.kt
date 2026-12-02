@@ -8,7 +8,7 @@ import android.util.LruCache
 class SpriteCache(
     private val assets: AssetManager,
 ) {
-    private val rawCache = LruCache<String, Bitmap>(110)
+    private val rawCache = LruCache<String, Bitmap>(160)
 
     fun loadFrame(assetPath: String): Bitmap? {
         rawCache.get(assetPath)?.let { cached ->

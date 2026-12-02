@@ -16,6 +16,43 @@ APP_CENTER_TITLE = "猫咪中心"
 SINGLE_INSTANCE_KEY = "xiaomi_desktop_pet_instance_v1"
 SUPPORTED_SCALES: tuple[float, ...] = (0.5, 0.72, 0.9, 1.1)
 
+SCALE_PCT_MIN = 0
+SCALE_PCT_MAX = 200
+DEFAULT_SCALE_PCT = 72
+
+VALID_HIDE_ANCHORS: tuple[str, ...] = (
+    "left_edge",
+    "right_edge",
+    "bottom_left_corner",
+    "bottom_right_corner",
+)
+
+
+def scale_to_pct(value: Any, default_pct: int = DEFAULT_SCALE_PCT) -> int:
+    """Convert float scale (0.0..2.0) to integer percent [0, 200], preserving 0/0.0."""
+    fallback = max(SCALE_PCT_MIN, min(SCALE_PCT_MAX, int(default_pct)))
+    if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+        return fallback
+    numeric = float(value)
+    if not math.isfinite(numeric):
+        return fallback
+    pct = int(round(numeric * 100.0))
+    return max(SCALE_PCT_MIN, min(SCALE_PCT_MAX, pct))
+
+
+def pct_to_scale(pct: Any, default_pct: int = DEFAULT_SCALE_PCT) -> float:
+    """Convert integer percent [0, 200] to quantized float scale (0.00..2.00)."""
+    fallback = max(SCALE_PCT_MIN, min(SCALE_PCT_MAX, int(default_pct)))
+    if pct is None or isinstance(pct, bool) or not isinstance(pct, (int, float)):
+        clamped = fallback
+    else:
+        numeric = float(pct)
+        if not math.isfinite(numeric):
+            clamped = fallback
+        else:
+            clamped = max(SCALE_PCT_MIN, min(SCALE_PCT_MAX, int(round(numeric))))
+    return round(clamped / 100.0, 2)
+
 
 def _is_frozen() -> bool:
     return bool(getattr(sys, "frozen", False))
@@ -136,6 +173,14 @@ def _parse_last_pos(value: Any) -> list[int] | None:
     return None
 
 
+def _parse_hide_anchor(value: Any) -> str | None:
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped in VALID_HIDE_ANCHORS:
+            return stripped
+    return None
+
+
 def _parse_pets_map(value: Any) -> dict[str, dict[str, Any]]:
     if not isinstance(value, dict):
         return {}
@@ -147,11 +192,14 @@ def _parse_pets_map(value: Any) -> dict[str, dict[str, Any]]:
         norm: dict[str, Any] = {
             "visible": entry["visible"] if isinstance(entry.get("visible"), bool) else True,
         }
-        if entry.get("scale") is not None:
-            norm["scale"] = _parse_float(entry.get("scale"), 0.72, 0.25, 3.0)
+        if "scale" in entry and entry["scale"] is not None:
+            norm["scale"] = pct_to_scale(scale_to_pct(entry["scale"]))
         parsed_pos = _parse_last_pos(entry.get("last_pos"))
         if parsed_pos is not None:
             norm["last_pos"] = parsed_pos
+        parsed_anchor = _parse_hide_anchor(entry.get("hide_anchor"))
+        if parsed_anchor is not None:
+            norm["hide_anchor"] = parsed_anchor
         cleaned[pid] = norm
     return cleaned
 
@@ -166,10 +214,11 @@ class UserConfig:
     water_interval_min: int = 45
     pomodoro_work_min: int = 25
     pomodoro_break_min: int = 5
+    low_disturbance_mode: bool = False
     pets: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        self.scale = _parse_float(self.scale, 0.72, 0.25, 3.0)
+        self.scale = pct_to_scale(scale_to_pct(self.scale))
         self.always_on_top = (
             self.always_on_top if isinstance(self.always_on_top, bool) else True
         )
@@ -177,6 +226,9 @@ class UserConfig:
         self.water_interval_min = _parse_int(self.water_interval_min, 45, 1, 480)
         self.pomodoro_work_min = _parse_int(self.pomodoro_work_min, 25, 1, 180)
         self.pomodoro_break_min = _parse_int(self.pomodoro_break_min, 5, 1, 60)
+        self.low_disturbance_mode = (
+            self.low_disturbance_mode if isinstance(self.low_disturbance_mode, bool) else False
+        )
         self.pets = _parse_pets_map(self.pets)
 
     def get_pet_entry(self, pet_id: str) -> dict[str, Any]:
@@ -196,20 +248,30 @@ class UserConfig:
         entry = self.get_pet_entry(pet_id)
         entry["visible"] = bool(visible)
 
-    def get_pet_scale(self, pet_id: str, fallback: float | None = None) -> float:
+    def get_pet_scale_pct(self, pet_id: str, fallback: float | None = None) -> int:
         entry = self.pets.get(pet_id)
-        if isinstance(entry, dict) and entry.get("scale") is not None:
-            return _parse_float(entry.get("scale"), self.scale, 0.25, 3.0)
+        if isinstance(entry, dict) and "scale" in entry and entry["scale"] is not None:
+            return scale_to_pct(entry["scale"], default_pct=DEFAULT_SCALE_PCT)
         if pet_id == "xiaomi":
-            return self.scale
-        return _parse_float(fallback, self.scale, 0.25, 3.0) if fallback is not None else self.scale
+            return scale_to_pct(self.scale, default_pct=DEFAULT_SCALE_PCT)
+        if fallback is not None:
+            return scale_to_pct(fallback, default_pct=DEFAULT_SCALE_PCT)
+        return DEFAULT_SCALE_PCT
+
+    def set_pet_scale_pct(self, pet_id: str, pct: int) -> int:
+        scale_val = pct_to_scale(pct, default_pct=DEFAULT_SCALE_PCT)
+        clamped_pct = scale_to_pct(scale_val, default_pct=DEFAULT_SCALE_PCT)
+        entry = self.get_pet_entry(pet_id)
+        entry["scale"] = scale_val
+        if pet_id == "xiaomi":
+            self.scale = scale_val
+        return clamped_pct
+
+    def get_pet_scale(self, pet_id: str, fallback: float | None = None) -> float:
+        return pct_to_scale(self.get_pet_scale_pct(pet_id, fallback=fallback))
 
     def set_pet_scale(self, pet_id: str, scale: float) -> None:
-        clamped = _parse_float(scale, 0.72, 0.25, 3.0)
-        entry = self.get_pet_entry(pet_id)
-        entry["scale"] = clamped
-        if pet_id == "xiaomi":
-            self.scale = clamped
+        self.set_pet_scale_pct(pet_id, scale_to_pct(scale))
 
     def get_pet_last_pos(self, pet_id: str) -> list[int] | None:
         entry = self.pets.get(pet_id)
@@ -231,6 +293,20 @@ class UserConfig:
         if pet_id == "xiaomi":
             self.last_pos = parsed
 
+    def get_pet_hide_anchor(self, pet_id: str) -> str | None:
+        entry = self.pets.get(pet_id)
+        if isinstance(entry, dict):
+            return _parse_hide_anchor(entry.get("hide_anchor"))
+        return None
+
+    def set_pet_hide_anchor(self, pet_id: str, anchor: str | None) -> None:
+        parsed = _parse_hide_anchor(anchor)
+        entry = self.get_pet_entry(pet_id)
+        if parsed is None:
+            entry.pop("hide_anchor", None)
+        else:
+            entry["hide_anchor"] = parsed
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
@@ -239,7 +315,7 @@ class UserConfig:
         if not isinstance(data, dict):
             return cls()
         return cls(
-            scale=_parse_float(data.get("scale"), 0.72, 0.25, 3.0),
+            scale=pct_to_scale(scale_to_pct(data.get("scale"))),
             always_on_top=(
                 data["always_on_top"]
                 if isinstance(data.get("always_on_top"), bool)
@@ -249,6 +325,11 @@ class UserConfig:
             water_interval_min=_parse_int(data.get("water_interval_min"), 45, 1, 480),
             pomodoro_work_min=_parse_int(data.get("pomodoro_work_min"), 25, 1, 180),
             pomodoro_break_min=_parse_int(data.get("pomodoro_break_min"), 5, 1, 60),
+            low_disturbance_mode=(
+                data["low_disturbance_mode"]
+                if isinstance(data.get("low_disturbance_mode"), bool)
+                else False
+            ),
             pets=_parse_pets_map(data.get("pets")),
         )
 

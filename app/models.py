@@ -52,6 +52,7 @@ class StateSpec:
     repeat: int = 1
     anchor_offset: tuple[int, int] = (0, 0)
     move_vx: float = 0.0
+    display_scale: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -216,6 +217,7 @@ class ManifestLoader:
                 repeat=repeat,
                 anchor_offset=anchor_offset,
                 move_vx=move_vx,
+                display_scale=_parse_positive_float(entry.get("display_scale"), 1.0),
             )
 
         if not parsed_states:

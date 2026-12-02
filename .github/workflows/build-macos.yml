@@ -35,14 +35,32 @@ jobs:
 
           printf '%s\n' "from app.main import main" "if __name__ == '__main__':" "    raise SystemExit(main())" > build/run_xiaomi.py
 
+          # Stage clean multi-cat runtime assets (xiaomi + xiaohui, excluding raw/videos/contact_sheet)
+          rm -rf build/staged_assets
+          mkdir -p build/staged_assets/sprites
+          cp assets/manifest.json build/staged_assets/manifest.json
+          cp -R assets/sprites/. build/staged_assets/sprites/
+          rm -f build/staged_assets/sprites/contact_sheet.png
+          if [ -d assets/pets ]; then
+            for pet_dir in assets/pets/*; do
+              if [ -f "$pet_dir/manifest.json" ] && [ -d "$pet_dir/sprites" ]; then
+                pid="$(basename "$pet_dir")"
+                mkdir -p "build/staged_assets/pets/$pid/sprites"
+                cp "$pet_dir/manifest.json" "build/staged_assets/pets/$pid/manifest.json"
+                [ -f "$pet_dir/pet_meta.json" ] && cp "$pet_dir/pet_meta.json" "build/staged_assets/pets/$pid/pet_meta.json"
+                cp -R "$pet_dir/sprites/." "build/staged_assets/pets/$pid/sprites/"
+                rm -f "build/staged_assets/pets/$pid/sprites/contact_sheet.png"
+              fi
+            done
+          fi
+
           # Use PyQt6 6.10.0 for broad macOS 12+ compatibility on both arm64 & x86_64
           uv run --python 3.12 --no-project --with "PyQt6==6.10.0" --with pyinstaller pyinstaller \
             --noconfirm --clean --windowed --onedir \
             --name "小咪" \
             --icon "build/xiaomi.icns" \
             --paths "." \
-            --add-data "assets/manifest.json:assets" \
-            --add-data "assets/sprites:assets/sprites" \
+            --add-data "build/staged_assets:assets" \
             --exclude-module PyQt6.QtWebEngineCore \
             --exclude-module PyQt6.QtWebEngineWidgets \
             --exclude-module PyQt6.QtMultimedia \
@@ -89,7 +107,9 @@ jobs:
             sleep 0.5
           done
           cat "$TMP_DATA/app.log" || true
-          grep -q "XiaoMi started with manifest=" "$TMP_DATA/app.log"
+          grep -q "Desktop pets started:" "$TMP_DATA/app.log"
+          grep -q "xiaomi" "$TMP_DATA/app.log"
+          grep -q "xiaohui" "$TMP_DATA/app.log"
           kill "$PID" 2>/dev/null || true
           wait "$PID" 2>/dev/null || true
 

@@ -1,0 +1,10 @@
+{
+  "pose_scales": {
+    "walk": 1.12,
+    "drag": 1.33,
+    "fall": 1.06,
+    "sulk": 0.75,
+    "easter_belly": 1.14,
+    "easter_pillow": 1.1
+  }
+}

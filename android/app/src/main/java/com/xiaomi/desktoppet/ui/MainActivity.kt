@@ -4,14 +4,22 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.Editable
+import android.text.InputFilter
+import android.text.InputType
+import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,25 +28,30 @@ import androidx.core.content.ContextCompat
 import com.google.android.material.switchmaterial.SwitchMaterial
 import com.xiaomi.desktoppet.R
 import com.xiaomi.desktoppet.data.PetPreferencesRepository
+import com.xiaomi.desktoppet.engine.HideStage
 import com.xiaomi.desktoppet.engine.PomodoroPhase
-import com.xiaomi.desktoppet.model.PetConfig
+import com.xiaomi.desktoppet.model.ManifestParser
+import com.xiaomi.desktoppet.model.PetInstanceConfig
+import com.xiaomi.desktoppet.model.PetManifest
+import com.xiaomi.desktoppet.overlay.PetInstanceSnapshot
 import com.xiaomi.desktoppet.overlay.PetOverlayService
 import com.xiaomi.desktoppet.overlay.PetRuntimeBus
 import com.xiaomi.desktoppet.overlay.PetRuntimeSnapshot
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var repository: PetPreferencesRepository
+    private var discoveredManifests: List<PetManifest> = emptyList()
 
     private lateinit var ivAvatar: ImageView
     private lateinit var tvRunningBadge: TextView
-    private lateinit var tvLivePose: TextView
-    private lateinit var tvStatMood: TextView
-    private lateinit var tvStatHunger: TextView
-    private lateinit var tvStatAffection: TextView
+    private lateinit var tvOverviewSummary: TextView
     private lateinit var btnTogglePet: TextView
+    private lateinit var btnRecallAll: TextView
+    private lateinit var switchLowDisturbance: SwitchMaterial
+
+    private lateinit var petCardsContainer: LinearLayout
 
     private lateinit var tvOverlayStatus: TextView
     private lateinit var btnOverlayPerm: TextView
@@ -46,21 +59,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnNotifPerm: TextView
     private lateinit var btnBatterySettings: TextView
 
-    private lateinit var btnFeedFish: TextView
-    private lateinit var btnFeedTreat: TextView
-    private lateinit var btnEasterEgg: TextView
-    private lateinit var poseContainerRow1: LinearLayout
-    private lateinit var poseContainerRow2: LinearLayout
-
     private lateinit var btnPomodoro: TextView
     private lateinit var switchWater: SwitchMaterial
-    private lateinit var scaleContainer: LinearLayout
     private lateinit var switchBubble: SwitchMaterial
-    private lateinit var btnRecallCorner: TextView
 
-    private val poseChips = LinkedHashMap<String, TextView>()
-    private val scaleChips = LinkedHashMap<Float, TextView>()
-    private var suppressSwitchCallbacks = false
+    private val petCardHolders = LinkedHashMap<String, PetCardHolder>()
+    private var suppressCallbacks = false
     private var latestSnapshot: PetRuntimeSnapshot = PetRuntimeSnapshot()
 
     private val notifPermissionLauncher = registerForActivityResult(
@@ -74,27 +78,32 @@ class MainActivity : AppCompatActivity() {
         renderSnapshot(snapshot)
     }
 
+    private class PetCardHolder(
+        val petId: String,
+        val tvStatus: TextView,
+        val tvMood: TextView,
+        val tvHunger: TextView,
+        val tvAffection: TextView,
+        val switchVisible: SwitchMaterial,
+        val seekScale: SeekBar,
+        val etScalePercent: EditText,
+    )
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         repository = PetPreferencesRepository(this)
+        discoveredManifests = ManifestParser.loadAllFromAssets(assets)
 
         bindViews()
         loadAvatarFromAssets()
-        buildPoseChips()
-        buildScaleChips()
+        buildPetCards()
         bindClickHandlers()
 
-        // Seed initial UI from persisted state when service is not running yet.
         val initial = if (PetRuntimeBus.snapshot.running) {
             PetRuntimeBus.snapshot
         } else {
-            PetRuntimeSnapshot(
-                running = false,
-                petState = repository.loadState(),
-                config = repository.loadConfig(),
-                waterEnabled = repository.loadConfig().waterReminderEnabled,
-            )
+            buildPersistedSnapshot()
         }
         latestSnapshot = initial
         renderSnapshot(initial)
@@ -109,12 +118,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         refreshPermissionUi()
         if (!PetRuntimeBus.snapshot.running) {
-            val persisted = latestSnapshot.copy(
-                running = false,
-                petState = repository.loadState(),
-                config = repository.loadConfig(),
-                waterEnabled = repository.loadConfig().waterReminderEnabled,
-            )
+            val persisted = buildPersistedSnapshot()
             latestSnapshot = persisted
             renderSnapshot(persisted)
         }
@@ -125,14 +129,44 @@ class MainActivity : AppCompatActivity() {
         super.onStop()
     }
 
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
+
+    private fun buildPersistedSnapshot(): PetRuntimeSnapshot {
+        val knownIds = discoveredManifests.map { it.petId }.ifEmpty { listOf(PetManifest.DEFAULT_PET_ID) }
+        val defaults = discoveredManifests.associate { it.petId to it.defaultScalePercent }
+        val appConfig = repository.loadAppConfig(knownIds, defaults)
+        val pets = LinkedHashMap<String, PetInstanceSnapshot>()
+        for (manifest in discoveredManifests) {
+            val instCfg = appConfig.petConfig(manifest.petId, manifest.defaultScalePercent)
+            pets[manifest.petId] = PetInstanceSnapshot(
+                petId = manifest.petId,
+                petName = manifest.petName,
+                iconAssetPath = manifest.resolveIconAssetPath(),
+                currentState = "stand",
+                currentStateLabel = "发呆",
+                petState = repository.loadState(manifest.petId),
+                instanceConfig = instCfg,
+                attached = false,
+            )
+        }
+        return PetRuntimeSnapshot(
+            running = false,
+            primaryPetId = knownIds.first(),
+            appConfig = appConfig,
+            pets = pets,
+            waterEnabled = appConfig.waterReminderEnabled,
+        )
+    }
+
     private fun bindViews() {
         ivAvatar = findViewById(R.id.ivAvatar)
         tvRunningBadge = findViewById(R.id.tvRunningBadge)
-        tvLivePose = findViewById(R.id.tvLivePose)
-        tvStatMood = findViewById(R.id.tvStatMood)
-        tvStatHunger = findViewById(R.id.tvStatHunger)
-        tvStatAffection = findViewById(R.id.tvStatAffection)
+        tvOverviewSummary = findViewById(R.id.tvOverviewSummary)
         btnTogglePet = findViewById(R.id.btnTogglePet)
+        btnRecallAll = findViewById(R.id.btnRecallAll)
+        switchLowDisturbance = findViewById(R.id.switchLowDisturbance)
+
+        petCardsContainer = findViewById(R.id.petCardsContainer)
 
         tvOverlayStatus = findViewById(R.id.tvOverlayStatus)
         btnOverlayPerm = findViewById(R.id.btnOverlayPerm)
@@ -140,22 +174,15 @@ class MainActivity : AppCompatActivity() {
         btnNotifPerm = findViewById(R.id.btnNotifPerm)
         btnBatterySettings = findViewById(R.id.btnBatterySettings)
 
-        btnFeedFish = findViewById(R.id.btnFeedFish)
-        btnFeedTreat = findViewById(R.id.btnFeedTreat)
-        btnEasterEgg = findViewById(R.id.btnEasterEgg)
-        poseContainerRow1 = findViewById(R.id.poseContainerRow1)
-        poseContainerRow2 = findViewById(R.id.poseContainerRow2)
-
         btnPomodoro = findViewById(R.id.btnPomodoro)
         switchWater = findViewById(R.id.switchWater)
-        scaleContainer = findViewById(R.id.scaleContainer)
         switchBubble = findViewById(R.id.switchBubble)
-        btnRecallCorner = findViewById(R.id.btnRecallCorner)
     }
 
     private fun loadAvatarFromAssets() {
+        val iconPath = discoveredManifests.firstOrNull()?.resolveIconAssetPath() ?: "sprites/icon.png"
         try {
-            assets.open("sprites/icon.png").use { stream ->
+            assets.open(iconPath).use { stream ->
                 BitmapFactory.decodeStream(stream)?.let { bmp ->
                     ivAvatar.setImageBitmap(bmp)
                 }
@@ -164,77 +191,315 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun buildPoseChips() {
-        val row1 = listOf(
-            "发呆" to "stand",
-            "散步" to "walk_right",
-            "睡觉" to "sleep",
-            "生闷气" to "sulk",
-        )
-        val row2 = listOf(
-            "枕小枕头" to "easter_pillow",
-            "大字趴" to "easter_sploot",
-            "翻肚皮" to "easter_belly",
-        )
+    private fun buildPetCards() {
+        petCardsContainer.removeAllViews()
+        petCardHolders.clear()
 
-        row1.forEachIndexed { idx, (label, key) ->
-            val chip = createChip(label, addStartMargin = idx > 0) {
-                requireRunningThen {
-                    PetOverlayService.sendCommand(this, PetOverlayService.ACTION_SET_POSE) {
-                        putExtra(PetOverlayService.EXTRA_POSE, key)
-                    }
+        discoveredManifests.forEachIndexed { index, manifest ->
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_card)
+                setPadding(dp(16), dp(14), dp(16), dp(14))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    if (index > 0) topMargin = dp(12)
                 }
             }
-            poseChips[key] = chip
-            poseContainerRow1.addView(chip)
-        }
 
-        row2.forEachIndexed { idx, (label, key) ->
-            val chip = createChip(label, addStartMargin = idx > 0) {
-                requireRunningThen {
-                    PetOverlayService.sendCommand(this, PetOverlayService.ACTION_SET_POSE) {
-                        putExtra(PetOverlayService.EXTRA_POSE, key)
-                    }
-                }
+            // Header row: Avatar + Name/Status + Show/Hide switch
+            val header = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
             }
-            poseChips[key] = chip
-            poseContainerRow2.addView(chip)
-        }
-    }
-
-    private fun buildScaleChips() {
-        PetConfig.SUPPORTED_SCALES.forEachIndexed { idx, factor ->
-            val label = "${factor}x"
-            val chip = createChip(label, addStartMargin = idx > 0) {
-                val updated = repository.loadConfig().copy(scale = factor).clamped()
-                repository.saveConfig(updated)
-                if (latestSnapshot.running) {
-                    PetOverlayService.sendCommand(this, PetOverlayService.ACTION_SET_SCALE) {
-                        putExtra(PetOverlayService.EXTRA_SCALE, factor)
+            val avatar = ImageView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                contentDescription = manifest.petName
+                val iconPath = manifest.resolveIconAssetPath()
+                if (iconPath != null) {
+                    try {
+                        assets.open(iconPath).use { s ->
+                            BitmapFactory.decodeStream(s)?.let { setImageBitmap(it) }
+                        }
+                    } catch (_: Exception) {
+                        setImageResource(R.mipmap.ic_launcher_round)
                     }
                 } else {
-                    latestSnapshot = latestSnapshot.copy(config = updated)
-                    renderSnapshot(latestSnapshot)
+                    setImageResource(R.mipmap.ic_launcher_round)
                 }
             }
-            scaleChips[factor] = chip
-            scaleContainer.addView(chip)
+            val titleCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = dp(12)
+                }
+            }
+            val tvName = TextView(this).apply {
+                text = manifest.petName
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f)
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+            }
+            val tvStatus = TextView(this).apply {
+                text = "当前：发呆"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
+                setPadding(0, dp(2), 0, 0)
+            }
+            titleCol.addView(tvName)
+            titleCol.addView(tvStatus)
+
+            val switchVisible = SwitchMaterial(this).apply {
+                text = "显示"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
+                setOnCheckedChangeListener { _, isChecked ->
+                    if (suppressCallbacks) return@setOnCheckedChangeListener
+                    onPetVisibleChanged(manifest.petId, isChecked)
+                }
+            }
+
+            header.addView(avatar)
+            header.addView(titleCol)
+            header.addView(switchVisible)
+            card.addView(header)
+
+            // 3-column stats bar
+            val statsRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(10) }
+            }
+            val (moodBox, tvMood) = createStatBox("心情", addMargin = false)
+            val (hungerBox, tvHunger) = createStatBox("饱食", addMargin = true)
+            val (affectionBox, tvAffection) = createStatBox("亲密", addMargin = true)
+            statsRow.addView(moodBox)
+            statsRow.addView(hungerBox)
+            statsRow.addView(affectionBox)
+            card.addView(statsRow)
+
+            // Block 05: 体型调整 (SeekBar 0..200 + bidirectional EditText 0..200)
+            val scaleHeader = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(12) }
+            }
+            val tvScaleLabel = TextView(this).apply {
+                text = "体型调整（0%–200%）"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val etScalePercent = EditText(this).apply {
+                inputType = InputType.TYPE_CLASS_NUMBER
+                imeOptions = EditorInfo.IME_ACTION_DONE
+                filters = arrayOf(InputFilter.LengthFilter(3))
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+                background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_chip_normal)
+                setPadding(dp(8), dp(4), dp(8), dp(4))
+                layoutParams = LinearLayout.LayoutParams(dp(60), LinearLayout.LayoutParams.WRAP_CONTENT)
+            }
+            val tvPercentSign = TextView(this).apply {
+                text = "%"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+                setPadding(dp(4), 0, 0, 0)
+            }
+            scaleHeader.addView(tvScaleLabel)
+            scaleHeader.addView(etScalePercent)
+            scaleHeader.addView(tvPercentSign)
+            card.addView(scaleHeader)
+
+            val seekScale = SeekBar(this).apply {
+                max = PetInstanceConfig.MAX_SCALE_PERCENT
+                progress = manifest.defaultScalePercent
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(4) }
+            }
+            card.addView(seekScale)
+
+            // Sync SeekBar <-> EditText bidirectionally
+            seekScale.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (!fromUser || suppressCallbacks) return
+                    suppressCallbacks = true
+                    etScalePercent.setText(progress.toString())
+                    etScalePercent.setSelection(etScalePercent.text.length)
+                    suppressCallbacks = false
+                    onPetScalePercentChanged(manifest.petId, progress)
+                }
+
+                override fun onStartTrackingTouch(sb: SeekBar?) = Unit
+                override fun onStopTrackingTouch(sb: SeekBar?) = Unit
+            })
+
+            etScalePercent.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(s: Editable?) {
+                    if (suppressCallbacks) return
+                    val raw = s?.toString()?.trim() ?: return
+                    if (raw.isEmpty()) return
+                    val parsed = raw.toIntOrNull() ?: return
+                    val clamped = parsed.coerceIn(
+                        PetInstanceConfig.MIN_SCALE_PERCENT,
+                        PetInstanceConfig.MAX_SCALE_PERCENT,
+                    )
+                    if (clamped != parsed) {
+                        suppressCallbacks = true
+                        etScalePercent.setText(clamped.toString())
+                        etScalePercent.setSelection(etScalePercent.text.length)
+                        suppressCallbacks = false
+                    }
+                    suppressCallbacks = true
+                    seekScale.progress = clamped
+                    suppressCallbacks = false
+                    onPetScalePercentChanged(manifest.petId, clamped)
+                }
+            })
+
+            // Action row 1: Feed & Touch Chase
+            card.addView(
+                createActionRow(
+                    listOf(
+                        "🐟 喂小鱼干" to {
+                            requireRunningThen {
+                                PetOverlayService.sendCommand(this, PetOverlayService.ACTION_FEED) {
+                                    putExtra(PetOverlayService.EXTRA_PET_ID, manifest.petId)
+                                    putExtra(PetOverlayService.EXTRA_SNACK_TYPE, "fish")
+                                }
+                            }
+                        },
+                        "🍡 喂猫条" to {
+                            requireRunningThen {
+                                PetOverlayService.sendCommand(this, PetOverlayService.ACTION_FEED) {
+                                    putExtra(PetOverlayService.EXTRA_PET_ID, manifest.petId)
+                                    putExtra(PetOverlayService.EXTRA_SNACK_TYPE, "treat")
+                                }
+                            }
+                        },
+                        "🐾 追指尖" to {
+                            launchTouchChaseFor(manifest.petId)
+                        },
+                    ),
+                    primary = true,
+                    topMarginDp = 10,
+                ),
+            )
+
+            // Action row 2: Edge hide, Corner hide, Recall
+            card.addView(
+                createActionRow(
+                    listOf(
+                        "🧱 贴边躲藏" to {
+                            requireRunningThen {
+                                PetOverlayService.sendCommand(this, PetOverlayService.ACTION_HIDE_EDGE) {
+                                    putExtra(PetOverlayService.EXTRA_PET_ID, manifest.petId)
+                                }
+                            }
+                        },
+                        "🌙 角落休息" to {
+                            requireRunningThen {
+                                PetOverlayService.sendCommand(this, PetOverlayService.ACTION_HIDE_CORNER) {
+                                    putExtra(PetOverlayService.EXTRA_PET_ID, manifest.petId)
+                                }
+                            }
+                        },
+                        "📍 召回" to {
+                            requireRunningThen {
+                                PetOverlayService.sendCommand(this, PetOverlayService.ACTION_RECALL_PET) {
+                                    putExtra(PetOverlayService.EXTRA_PET_ID, manifest.petId)
+                                }
+                            }
+                        },
+                    ),
+                    primary = false,
+                    topMarginDp = 8,
+                ),
+            )
+
+            petCardsContainer.addView(card)
+            petCardHolders[manifest.petId] = PetCardHolder(
+                petId = manifest.petId,
+                tvStatus = tvStatus,
+                tvMood = tvMood,
+                tvHunger = tvHunger,
+                tvAffection = tvAffection,
+                switchVisible = switchVisible,
+                seekScale = seekScale,
+                etScalePercent = etScalePercent,
+            )
         }
     }
 
-    private fun createChip(label: String, addStartMargin: Boolean, onClick: () -> Unit): TextView {
-        val d = resources.displayMetrics.density
-        return TextView(this).apply {
-            text = label
+    private fun createStatBox(label: String, addMargin: Boolean): Pair<LinearLayout, TextView> {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            setPadding((6 * d).roundToInt(), (10 * d).roundToInt(), (6 * d).roundToInt(), (10 * d).roundToInt())
             background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_chip_normal)
-            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
-            setOnClickListener { onClick() }
+            setPadding(0, dp(7), 0, dp(7))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                if (addStartMargin) marginStart = (6 * d).roundToInt()
+                if (addMargin) marginStart = dp(8)
             }
+        }
+        val tvVal = TextView(this).apply {
+            text = "85"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+        }
+        val tvLbl = TextView(this).apply {
+            text = label
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
+        }
+        box.addView(tvVal)
+        box.addView(tvLbl)
+        return box to tvVal
+    }
+
+    private fun createActionRow(
+        items: List<Pair<String, () -> Unit>>,
+        primary: Boolean,
+        topMarginDp: Int,
+    ): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(topMarginDp) }
+
+        items.forEachIndexed { idx, (label, onClick) ->
+            val btn = TextView(this@MainActivity).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTypeface(null, Typeface.BOLD)
+                setPadding(dp(6), dp(9), dp(6), dp(9))
+                background = ContextCompat.getDrawable(
+                    this@MainActivity,
+                    if (primary) R.drawable.bg_pill_button_secondary else R.drawable.bg_chip_normal,
+                )
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+                setOnClickListener { onClick() }
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx > 0) marginStart = dp(8)
+                }
+            }
+            addView(btn)
         }
     }
 
@@ -243,7 +508,31 @@ class MainActivity : AppCompatActivity() {
             if (latestSnapshot.running) {
                 PetOverlayService.sendCommand(this, PetOverlayService.ACTION_STOP)
             } else {
-                summonPet()
+                summonPets()
+            }
+        }
+
+        btnRecallAll.setOnClickListener {
+            requireRunningThen {
+                PetOverlayService.sendCommand(this, PetOverlayService.ACTION_RECALL_ALL)
+            }
+        }
+
+        switchLowDisturbance.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressCallbacks) return@setOnCheckedChangeListener
+            val current = repository.loadAppConfig(
+                discoveredManifests.map { it.petId },
+                discoveredManifests.associate { it.petId to it.defaultScalePercent },
+            )
+            val updated = current.copy(lowDisturbanceMode = isChecked).clamped()
+            repository.saveAppConfig(updated)
+            if (latestSnapshot.running) {
+                PetOverlayService.sendCommand(this, PetOverlayService.ACTION_SET_LOW_DISTURBANCE) {
+                    putExtra(PetOverlayService.EXTRA_ENABLED, isChecked)
+                }
+            } else {
+                latestSnapshot = latestSnapshot.copy(appConfig = updated)
+                renderSnapshot(latestSnapshot)
             }
         }
 
@@ -261,28 +550,6 @@ class MainActivity : AppCompatActivity() {
 
         btnBatterySettings.setOnClickListener { openBatterySettings() }
 
-        btnFeedFish.setOnClickListener {
-            requireRunningThen {
-                PetOverlayService.sendCommand(this, PetOverlayService.ACTION_FEED) {
-                    putExtra(PetOverlayService.EXTRA_SNACK_TYPE, "fish")
-                }
-            }
-        }
-
-        btnFeedTreat.setOnClickListener {
-            requireRunningThen {
-                PetOverlayService.sendCommand(this, PetOverlayService.ACTION_FEED) {
-                    putExtra(PetOverlayService.EXTRA_SNACK_TYPE, "treat")
-                }
-            }
-        }
-
-        btnEasterEgg.setOnClickListener {
-            requireRunningThen {
-                PetOverlayService.sendCommand(this, PetOverlayService.ACTION_TRIGGER_EASTER)
-            }
-        }
-
         btnPomodoro.setOnClickListener {
             requireRunningThen {
                 PetOverlayService.sendCommand(this, PetOverlayService.ACTION_TOGGLE_POMODORO)
@@ -290,9 +557,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         switchWater.setOnCheckedChangeListener { _, isChecked ->
-            if (suppressSwitchCallbacks) return@setOnCheckedChangeListener
-            val updated = repository.loadConfig().copy(waterReminderEnabled = isChecked).clamped()
-            repository.saveConfig(updated)
+            if (suppressCallbacks) return@setOnCheckedChangeListener
+            val updated = repository.loadAppConfig().copy(waterReminderEnabled = isChecked).clamped()
+            repository.saveAppConfig(updated)
             if (latestSnapshot.running) {
                 PetOverlayService.sendCommand(this, PetOverlayService.ACTION_SET_WATER_REMINDER) {
                     putExtra(PetOverlayService.EXTRA_ENABLED, isChecked)
@@ -301,26 +568,80 @@ class MainActivity : AppCompatActivity() {
         }
 
         switchBubble.setOnCheckedChangeListener { _, isChecked ->
-            if (suppressSwitchCallbacks) return@setOnCheckedChangeListener
-            val updated = repository.loadConfig().copy(bubbleEnabled = isChecked).clamped()
-            repository.saveConfig(updated)
+            if (suppressCallbacks) return@setOnCheckedChangeListener
+            val updated = repository.loadAppConfig().copy(bubbleEnabled = isChecked).clamped()
+            repository.saveAppConfig(updated)
             if (latestSnapshot.running) {
                 PetOverlayService.sendCommand(this, PetOverlayService.ACTION_SET_BUBBLE_ENABLED) {
                     putExtra(PetOverlayService.EXTRA_ENABLED, isChecked)
                 }
             }
         }
+    }
 
-        btnRecallCorner.setOnClickListener {
-            requireRunningThen {
-                PetOverlayService.sendCommand(this, PetOverlayService.ACTION_RECALL_CORNER)
+    private fun onPetVisibleChanged(petId: String, visible: Boolean) {
+        val current = repository.loadAppConfig(
+            discoveredManifests.map { it.petId },
+            discoveredManifests.associate { it.petId to it.defaultScalePercent },
+        )
+        val petCfg = current.petConfig(petId).copy(visible = visible)
+        val updated = current.withPet(petCfg)
+        repository.saveAppConfig(updated)
+        if (latestSnapshot.running) {
+            PetOverlayService.sendCommand(this, PetOverlayService.ACTION_SET_PET_VISIBLE) {
+                putExtra(PetOverlayService.EXTRA_PET_ID, petId)
+                putExtra(PetOverlayService.EXTRA_ENABLED, visible)
             }
+        } else {
+            latestSnapshot = buildPersistedSnapshot()
+            renderSnapshot(latestSnapshot)
         }
     }
 
-    private fun summonPet() {
+    private fun onPetScalePercentChanged(petId: String, scalePercent: Int) {
+        val clamped = scalePercent.coerceIn(
+            PetInstanceConfig.MIN_SCALE_PERCENT,
+            PetInstanceConfig.MAX_SCALE_PERCENT,
+        )
+        val current = repository.loadAppConfig(
+            discoveredManifests.map { it.petId },
+            discoveredManifests.associate { it.petId to it.defaultScalePercent },
+        )
+        val petCfg = current.petConfig(petId).copy(scalePercent = clamped)
+        val updated = current.withPet(petCfg)
+        repository.saveAppConfig(updated)
+        if (latestSnapshot.running) {
+            PetOverlayService.sendCommand(this, PetOverlayService.ACTION_SET_SCALE_PERCENT) {
+                putExtra(PetOverlayService.EXTRA_PET_ID, petId)
+                putExtra(PetOverlayService.EXTRA_SCALE_PERCENT, clamped)
+            }
+        } else {
+            latestSnapshot = buildPersistedSnapshot()
+            renderSnapshot(latestSnapshot)
+        }
+    }
+
+    private fun launchTouchChaseFor(petId: String) {
+        if (latestSnapshot.lowDisturbanceMode) {
+            Toast.makeText(
+                this,
+                "当前处于低打扰模式，请先关闭低打扰再玩追指尖小游戏",
+                Toast.LENGTH_SHORT,
+            ).show()
+            return
+        }
+        val scalePercent = latestSnapshot.pet(petId)?.instanceConfig?.scalePercent
+            ?: repository.loadAppConfig().petConfig(petId).scalePercent
+        val intent = Intent(this, ChaseGameActivity::class.java).apply {
+            putExtra(ChaseGameActivity.EXTRA_PET_ID, petId)
+            putExtra(ChaseGameActivity.EXTRA_SCALE_PERCENT, scalePercent)
+        }
+        startActivity(intent)
+    }
+
+    private fun summonPets() {
         if (!Settings.canDrawOverlays(this)) {
-            Toast.makeText(this, "请先开启“悬浮窗权限”，再召唤小咪哦~", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "请先开启“悬浮窗权限”，再召唤猫咪哦~", Toast.LENGTH_SHORT).show()
             openOverlayPermissionSettings()
             return
         }
@@ -343,14 +664,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderSnapshot(snapshot: PetRuntimeSnapshot) {
-        val state = snapshot.petState
-        tvStatMood.text = state.mood.toString()
-        tvStatHunger.text = state.hunger.toString()
-        tvStatAffection.text = state.affection.toString()
-        tvLivePose.text = "当前状态：${snapshot.currentStateLabel} · 摸头 ${state.totalPats} 次 · 投喂 ${state.totalFeeds} 次"
+        val catNames = discoveredManifests.joinToString(" & ") { it.petName }.ifEmpty { "小咪" }
+        val activeCount = snapshot.pets.values.count { it.attached }
+        tvOverviewSummary.text = if (snapshot.running) {
+            "$catNames · 屏幕上活跃 $activeCount/${discoveredManifests.size} 只"
+        } else {
+            "已发现 $catNames（共 ${discoveredManifests.size} 只）· 可独立调节显示与体型"
+        }
 
         if (snapshot.running) {
-            tvRunningBadge.text = "桌面陪伴中"
+            tvRunningBadge.text = if (snapshot.lowDisturbanceMode) "低打扰中" else "桌面陪伴中"
             tvRunningBadge.background = ContextCompat.getDrawable(this, R.drawable.bg_badge_ok)
             tvRunningBadge.setTextColor(ContextCompat.getColor(this, R.color.status_ok))
             btnTogglePet.text = getString(R.string.btn_hide_pet)
@@ -361,44 +684,43 @@ class MainActivity : AppCompatActivity() {
             btnTogglePet.text = getString(R.string.btn_summon_pet)
         }
 
-        // Update pose chips
-        for ((key, chip) in poseChips) {
-            val active = snapshot.running && (
-                key == snapshot.currentState ||
-                    (key == "walk_right" && snapshot.currentState == "walk_left")
-                )
-            applyChipStyle(chip, active)
+        suppressCallbacks = true
+
+        switchLowDisturbance.isChecked = snapshot.lowDisturbanceMode
+        switchWater.isChecked = if (snapshot.running) snapshot.waterEnabled else snapshot.appConfig.waterReminderEnabled
+        switchBubble.isChecked = snapshot.appConfig.bubbleEnabled
+
+        for ((petId, holder) in petCardHolders) {
+            val pet = snapshot.pet(petId) ?: continue
+            val st = pet.petState
+            val cfg = pet.instanceConfig
+
+            holder.tvMood.text = st.mood.toString()
+            holder.tvHunger.text = st.hunger.toString()
+            holder.tvAffection.text = st.affection.toString()
+
+            val modeDesc = when {
+                !cfg.visible -> "已手动隐藏"
+                cfg.scalePercent == 0 -> "体型 0%（桌面不可见，调高即可恢复）"
+                pet.hideStage != HideStage.NONE -> "当前：${pet.currentStateLabel} · 贴边/角落躲藏中"
+                pet.isSocialActive -> "当前：${pet.currentStateLabel} · 双猫互动中"
+                else -> "当前：${pet.currentStateLabel} · 摸头 ${st.totalPats} · 投喂 ${st.totalFeeds}"
+            }
+            holder.tvStatus.text = modeDesc
+            holder.switchVisible.isChecked = cfg.visible
+            holder.seekScale.progress = cfg.scalePercent
+            if (!holder.etScalePercent.hasFocus() || holder.etScalePercent.text.toString() != cfg.scalePercent.toString()) {
+                holder.etScalePercent.setText(cfg.scalePercent.toString())
+            }
         }
 
-        // Update scale chips
-        for ((factor, chip) in scaleChips) {
-            applyChipStyle(chip, abs(snapshot.config.scale - factor) < 0.02f)
-        }
+        suppressCallbacks = false
 
-        // Update Pomodoro button text
         btnPomodoro.text = when (snapshot.pomodoroPhase) {
             PomodoroPhase.WORK -> "🍅 取消番茄钟（专注中 · 约剩 ${snapshot.pomodoroRemainingMin} 分钟）"
             PomodoroPhase.BREAK -> "☕ 取消番茄钟（休息中 · 约剩 ${snapshot.pomodoroRemainingMin} 分钟）"
-            PomodoroPhase.IDLE -> "🍅 开始番茄钟 (${snapshot.config.pomodoroWorkMin}/${snapshot.config.pomodoroBreakMin} 分钟)"
+            PomodoroPhase.IDLE -> "🍅 开始番茄钟 (${snapshot.appConfig.pomodoroWorkMin}/${snapshot.appConfig.pomodoroBreakMin} 分钟)"
         }
-
-        suppressSwitchCallbacks = true
-        switchWater.isChecked = if (snapshot.running) snapshot.waterEnabled else snapshot.config.waterReminderEnabled
-        switchBubble.isChecked = snapshot.config.bubbleEnabled
-        suppressSwitchCallbacks = false
-    }
-
-    private fun applyChipStyle(chip: TextView, selected: Boolean) {
-        chip.background = ContextCompat.getDrawable(
-            this,
-            if (selected) R.drawable.bg_chip_selected else R.drawable.bg_chip_normal,
-        )
-        chip.setTextColor(
-            ContextCompat.getColor(
-                this,
-                if (selected) R.color.text_on_primary else R.color.text_primary,
-            ),
-        )
     }
 
     private fun refreshPermissionUi() {

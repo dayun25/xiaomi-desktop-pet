@@ -973,6 +973,13 @@ def build_assets(
             logger.warning("No source image available to generate %s", ICON_REL_PATH)
 
     # 5. Write manifest.json
+    # Calibrate against head/body size, independently of the pose's bounding-box length.
+    pose_scales = pet_meta.get("pose_scales")
+    if isinstance(pose_scales, dict):
+        for name, entry in states_manifest.items():
+            pose = "walk" if name in ("walk_left", "walk_right") else name
+            if pose in pose_scales:
+                entry["display_scale"] = pose_scales[pose]
     manifest = build_manifest(
         states_manifest,
         icon=ICON_REL_PATH,

@@ -6,18 +6,18 @@
 
 👉 **[前往 Releases 下载页（查看全部历史版本）](https://github.com/dayun25/xiaomi-desktop-pet/releases)** · **[最新版直达（Latest）](https://github.com/dayun25/xiaomi-desktop-pet/releases/latest)**
 
-| 适用设备 | 最新版直链（`v1.2.0`） | 体积 | 首次启动 / 升级方式 |
+| 适用设备 | 最新版直链（`v1.3.0`） | 体积 | 首次启动 / 升级方式 |
 | :--- | :--- | :---: | :--- |
-| **Android 手机（双猫悬浮版）** | [XiaoMi-Pet-v1.2.0-Android.apk](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.2.0/XiaoMi-Pet-v1.2.0-Android.apk) | 13.3 MB | 直接安装（与历史版本同签名，可直接覆盖更新保留数据）→ 开启「悬浮窗权限」→ 召唤小咪与小灰 |
-| **Windows 电脑** | [XiaoMi-Pet-v1.2.0-Windows-x64.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.2.0/XiaoMi-Pet-v1.2.0-Windows-x64.zip) | 44.1 MB | 全部解压缩 → 双击 `小咪.exe` |
-| **Mac（Apple M1–M4 芯片）** | [XiaoMi-Pet-v1.2.0-macOS-AppleSilicon.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.2.0/XiaoMi-Pet-v1.2.0-macOS-AppleSilicon.zip) | 37.8 MB | 解压 → 右键 `首次点我启动小咪.command` 点「打开」，之后拖入应用程序双击 `小咪.app` |
-| **Mac（Intel 芯片）** | [XiaoMi-Pet-v1.2.0-macOS-Intel.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.2.0/XiaoMi-Pet-v1.2.0-macOS-Intel.zip) | 40.6 MB | 同上 |
+| **Android 手机（双猫悬浮版）** | [XiaoMi-Pet-v1.3.0-Android.apk](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.3.0/XiaoMi-Pet-v1.3.0-Android.apk) | 14.3 MB | 直接安装（与历史版本同签名，可直接覆盖更新保留数据）→ 开启「悬浮窗权限」→ 召唤小咪与小灰 |
+| **Windows 电脑** | [XiaoMi-Pet-v1.3.0-Windows-x64.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.3.0/XiaoMi-Pet-v1.3.0-Windows-x64.zip) | 45.0 MB | 全部解压缩 → 双击 `小咪.exe` |
+| **Mac（Apple M1–M4 芯片）** | [XiaoMi-Pet-v1.3.0-macOS-AppleSilicon.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.3.0/XiaoMi-Pet-v1.3.0-macOS-AppleSilicon.zip) | 38.6 MB | 解压 → 右键 `首次点我启动小咪.command` 点「打开」，之后拖入应用程序双击 `小咪.app` |
+| **Mac（Intel 芯片）** | [XiaoMi-Pet-v1.3.0-macOS-Intel.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.3.0/XiaoMi-Pet-v1.3.0-macOS-Intel.zip) | 41.6 MB | 同上 |
 
 > 💡 无法直连 GitHub 时，请直接访问 [发布页（同源镜像直链）](https://dayun25.github.io/xiaomi-desktop-pet/) 下载全部四端安装包。
 
 ## 特性一览
 - **双猫同屏与写实真动画**：Windows / macOS / Android 三端同步内置「小咪 + 小灰」实拍低帧率 PNG 动画与姿态倍率校准，保留自然悬垂比例。
-- **单猫分钟级自主节奏 & 双猫社交互动**：发呆/散步/趴卧/蜷睡自然衔接，支持双猫「结伴散步」与「喂食围观」，拖拽/隐藏/0% 体型立即打断。
+- **单猫分钟级自主节奏 & 双猫体型自适应互动**：7 种日常社交互动（结伴散步、喂食围观/蹭饭、贴贴互相舔毛、挨着一起睡、吃醋生闷气、追跑玩耍、捉迷藏），任意 1%–200% 体型组合自动对齐触碰锚点、水平镜像朝向并轻度重叠；两猫体型相近（0.85–1.15）时更可触发「并排干饭 / 互相舔毛 / 扑腾打闹」实拍同框合体彩蛋（托盘与 Android 主页均支持一键触发）。
 - **追鼠标 / 追指尖小游戏**：桌面端右键「陪它玩 → 追鼠标」，二维爪尖判定、真爪遮挡箭头与 Windows 前台短时按住（`Esc`/失焦立即松爪）；Android 端提供应用内触控追指尖游戏区。
 - **三端统一「体型调整」、贴边躲藏与低打扰模式**：每只猫独立 0%–200%（步长 1%）体型调节、贴边半藏/角落休息/悬停探头、以及一键「低打扰模式」让猫咪静息归边。
 - **示例素材开箱即用**：仓库内已包含完整的 `assets/`（小咪）与 `assets/pets/xiaohui/`（小灰）素材，三端共用同一份资源，拉下来即可运行或重新打包。
@@ -29,8 +29,8 @@
 ├── pipeline/                # 视频生成、恒速抽帧、birefnet-general 去背与验收拼图流水线
 ├── scripts/package_apps.py  # Windows 独立版打包脚本（PyInstaller）
 ├── .github/workflows/       # macOS 双架构打包、Android APK 构建与 Pages 部署工作流
-├── assets/                  # 共用素材（manifest.json / sprites / generated_raw / raw_photos）
-├── tests/                   # 154 项桌面端单元测试与端到端集成测试（另有 Android 31 项 JVM 单测）
+├── assets/                  # 共用素材（小咪/小灰各 17 组状态 + assets/duo/ 3 组双猫同框彩蛋）
+├── tests/                   # 184 项桌面端单元测试与端到端集成测试（另有 Android 36 项 JVM 单测）
 ├── start_xiaomi.vbs / .bat  # Windows 开发态一键启动
 └── PLAN.md                  # 架构设计与实现文档
 ```

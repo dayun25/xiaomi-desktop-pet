@@ -58,34 +58,35 @@ jobs:
               echo "Mirroring release assets for $LATEST_TAG into _site/downloads/..."
               gh release download "$LATEST_TAG" -R "${{ github.repository }}" --dir _site/downloads --clobber
               printf '%s' "$LATEST_JSON" | python3 -c '
-import hashlib, json, pathlib, sys
-rel = json.load(sys.stdin)
-dl_dir = pathlib.Path("_site/downloads")
-mirrored = []
-for a in rel.get("assets", []):
-    name = a.get("name", "")
-    f = dl_dir / name
-    if f.is_file():
-        digest = a.get("digest") or ("sha256:" + hashlib.sha256(f.read_bytes()).hexdigest())
-        mirrored.append({
-            "name": name,
-            "size": f.stat().st_size,
-            "mirror_url": f"./downloads/{name}",
-            "browser_download_url": a.get("browser_download_url", ""),
-            "digest": digest,
-            "download_count": a.get("download_count", 0),
-        })
-out = {
-    "tag_name": rel.get("tag_name", ""),
-    "name": rel.get("name", ""),
-    "published_at": rel.get("published_at", ""),
-    "html_url": rel.get("html_url", ""),
-    "body": rel.get("body", ""),
-    "assets": mirrored,
-}
-(dl_dir / "manifest.json").write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
-print(f"Mirrored {len(mirrored)} assets for {out[\"tag_name\"]}")
-'
+          import hashlib, json, pathlib, sys
+          rel = json.load(sys.stdin)
+          dl_dir = pathlib.Path("_site/downloads")
+          mirrored = []
+          for a in rel.get("assets", []):
+              name = a.get("name", "")
+              f = dl_dir / name
+              if f.is_file():
+                  digest = a.get("digest") or ("sha256:" + hashlib.sha256(f.read_bytes()).hexdigest())
+                  mirrored.append({
+                      "name": name,
+                      "size": f.stat().st_size,
+                      "mirror_url": f"./downloads/{name}",
+                      "browser_download_url": a.get("browser_download_url", ""),
+                      "digest": digest,
+                      "download_count": a.get("download_count", 0),
+                  })
+          tag_name = rel.get("tag_name", "")
+          out = {
+              "tag_name": tag_name,
+              "name": rel.get("name", ""),
+              "published_at": rel.get("published_at", ""),
+              "html_url": rel.get("html_url", ""),
+              "body": rel.get("body", ""),
+              "assets": mirrored,
+          }
+          (dl_dir / "manifest.json").write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+          print(f"Mirrored {len(mirrored)} assets for {tag_name}")
+          '
             fi
           fi
 

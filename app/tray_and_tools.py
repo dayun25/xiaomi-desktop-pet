@@ -466,6 +466,8 @@ class TrayAndMenuController(QObject):
         feed_fish.triggered.connect(lambda: self._target_window().feed("fish"))
         feed_treat = feed_menu.addAction("喂猫条")
         feed_treat.triggered.connect(lambda: self._target_window().feed("treat"))
+        feed_cucumber = feed_menu.addAction("喂黄瓜粒")
+        feed_cucumber.triggered.connect(lambda: self._target_window().feed("cucumber"))
 
         # 2. 陪它玩 (Block 03)
         self._play_menu = self.menu.addMenu("陪它玩")
@@ -478,6 +480,9 @@ class TrayAndMenuController(QObject):
             ("发呆", "stand"),
             ("散步", "walk_right"),
             ("睡觉", "sleep"),
+            ("守嘴讨吃", "beg"),
+            ("舔毛洗脸", "groom"),
+            ("打闹扑腾", "play_fight"),
             ("枕小枕头", "easter_pillow"),
             ("大字趴", "easter_sploot"),
             ("翻肚皮", "easter_belly"),

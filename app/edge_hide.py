@@ -85,6 +85,111 @@ def blocked_edges_for_screen(
     return blocked
 
 
+PEEK_MAX_TILT_DEGREES = 4.5
+
+
+def ease_out_cubic(t: float) -> float:
+    """Cubic ease-out curve clamped to [0.0, 1.0]."""
+    u = max(0.0, min(1.0, float(t)))
+    inv = 1.0 - u
+    return 1.0 - inv * inv * inv
+
+
+def ease_in_out_cubic(t: float) -> float:
+    """Symmetric cubic ease-in-out curve clamped to [0.0, 1.0]."""
+    u = max(0.0, min(1.0, float(t)))
+    if u < 0.5:
+        return 4.0 * u * u * u
+    inv = -2.0 * u + 2.0
+    return 1.0 - (inv * inv * inv) / 2.0
+
+
+def peek_tilt_degrees(anchor: str, progress: float) -> float:
+    """Return subtle curious head-tilt toward screen center (±4.5°) during edge peek."""
+    p = ease_out_cubic(progress)
+    if p <= 0.0:
+        return 0.0
+    if anchor == ANCHOR_LEFT_EDGE:
+        return PEEK_MAX_TILT_DEGREES * p
+    if anchor == ANCHOR_RIGHT_EDGE:
+        return -PEEK_MAX_TILT_DEGREES * p
+    return 0.0
+
+
+def compute_visible_mask_local(
+    *,
+    win_x: float,
+    win_y: float,
+    win_w: int,
+    win_h: int,
+    avail_rect: tuple[int, int, int, int],
+    body_metrics: SilhouetteMetrics,
+) -> tuple[tuple[int, int, int, int], float]:
+    """Compute tight local clickable body rectangle inside avail_rect and exposed ratio."""
+    ax, ay, aw, ah = avail_rect
+    w_px = max(1, int(win_w))
+    h_px = max(1, int(win_h))
+    wx = round(float(win_x))
+    wy = round(float(win_y))
+
+    body_left = w_px * max(0.0, min(1.0, body_metrics.left_frac))
+    body_right = w_px * max(body_metrics.left_frac, min(1.0, body_metrics.right_frac))
+    body_top = h_px * max(0.0, min(1.0, body_metrics.top_frac))
+    body_bottom = h_px * max(body_metrics.top_frac, min(1.0, body_metrics.bottom_frac))
+    body_w = max(1.0, body_right - body_left)
+    body_h = max(1.0, body_bottom - body_top)
+
+    sb_left = wx + body_left
+    sb_top = wy + body_top
+    sb_right = wx + body_right
+    sb_bottom = wy + body_bottom
+
+    vis_left_scr = max(float(ax), sb_left)
+    vis_top_scr = max(float(ay), sb_top)
+    vis_right_scr = min(float(ax + aw), sb_right)
+    vis_bottom_scr = min(float(ay + ah), sb_bottom)
+
+    local_left = max(0, int(math.ceil(vis_left_scr - wx)))
+    local_top = max(0, int(math.ceil(vis_top_scr - wy)))
+    local_right = min(w_px, int(math.floor(vis_right_scr - wx)))
+    local_bottom = min(h_px, int(math.floor(vis_bottom_scr - wy)))
+
+    # Guard tiny 1% windows where sub-pixel ceil/floor could collapse width/height to 0.
+    if local_right <= local_left:
+        min_valid_lx = max(0, ax - wx)
+        max_valid_lx = min(w_px - 1, (ax + aw - 1) - wx)
+        if min_valid_lx <= max_valid_lx:
+            local_left = max(min_valid_lx, min(max_valid_lx, round(vis_left_scr - wx)))
+            local_right = min(w_px, local_left + 1, (ax + aw) - wx)
+        else:
+            local_left = 0
+            local_right = 1
+
+    if local_bottom <= local_top:
+        min_valid_ly = max(0, ay - wy)
+        max_valid_ly = min(h_px - 1, (ay + ah - 1) - wy)
+        if min_valid_ly <= max_valid_ly:
+            local_top = max(min_valid_ly, min(max_valid_ly, round(vis_top_scr - wy)))
+            local_bottom = min(h_px, local_top + 1, (ay + ah) - wy)
+        else:
+            local_top = 0
+            local_bottom = 1
+
+    vis_w = max(0.0, vis_right_scr - vis_left_scr)
+    vis_h = max(0.0, vis_bottom_scr - vis_top_scr)
+    exposed_ratio = max(0.0, min(1.0, (vis_w * vis_h) / (body_w * body_h)))
+
+    return (
+        (
+            int(local_left),
+            int(local_top),
+            max(1, int(local_right - local_left)),
+            max(1, int(local_bottom - local_top)),
+        ),
+        exposed_ratio,
+    )
+
+
 def compute_edge_hide_placement(
     anchor: str,
     *,
@@ -96,6 +201,7 @@ def compute_edge_hide_placement(
     peek: bool = False,
     min_exposed_px: int = 24,
     current_window_y: int | None = None,
+    use_dedicated_peek_sprite: bool = False,
 ) -> EdgeHidePlacement:
     """Compute window coordinates and tight visible-body local mask for an edge or corner anchor."""
     if anchor not in ALL_ANCHORS:
@@ -110,7 +216,6 @@ def compute_edge_hide_placement(
     body_top = h_px * max(0.0, min(1.0, body_metrics.top_frac))
     body_bottom = h_px * max(body_metrics.top_frac, min(1.0, body_metrics.bottom_frac))
     body_w = max(1.0, body_right - body_left)
-    body_h = max(1.0, body_bottom - body_top)
 
     # Vertical placement: keep visible body within avail_rect (above taskbar / Dock).
     ground_wy = math.floor((ay + ah) - body_bottom)
@@ -125,8 +230,19 @@ def compute_edge_hide_placement(
 
     if anchor in EDGE_ANCHORS:
         clamped_hide = max(0.0, min(0.95, float(hide_fraction)))
-        base_exposed_frac = 1.0 - clamped_hide
-        target_exposed_frac = max(0.78, base_exposed_frac) if peek else base_exposed_frac
+        if use_dedicated_peek_sprite:
+            # Dedicated edge-aligned sprite: tucked shows ~52% body (ears/paws/partial face),
+            # peeking slides out to ~88% visible body.
+            tucked_exposed_frac = max(0.05, min(1.0, (1.0 - clamped_hide) + 0.02))
+            target_exposed_frac = max(0.88, tucked_exposed_frac) if peek else tucked_exposed_frac
+            recommended_state = (
+                "edge_peek_right" if anchor == ANCHOR_LEFT_EDGE else "edge_peek_left"
+            )
+        else:
+            base_exposed_frac = 1.0 - clamped_hide
+            target_exposed_frac = max(0.78, base_exposed_frac) if peek else base_exposed_frac
+            recommended_state = "stand"
+
         desired_exposed = body_w * target_exposed_frac
         effective_min = min(body_w, float(max(1, min_exposed_px)))
         exposed_px = min(body_w, float(max(1, aw)), max(desired_exposed, effective_min))
@@ -142,7 +258,6 @@ def compute_edge_hide_placement(
             win_x = round(ax + exposed_px - body_right)
         else:
             win_x = round((ax + aw) - exposed_px - body_left)
-        recommended_state = "stand"
     else:
         if anchor == ANCHOR_BOTTOM_LEFT:
             win_x = int(math.ceil(ax - body_left))
@@ -150,57 +265,20 @@ def compute_edge_hide_placement(
             win_x = int(math.floor((ax + aw) - body_right))
         recommended_state = "sleep"
 
-    # Compute exact exposed visible body rectangle inside avail_rect, then map to local window rect.
-    sb_left = win_x + body_left
-    sb_top = win_y + body_top
-    sb_right = win_x + body_right
-    sb_bottom = win_y + body_bottom
-
-    vis_left_scr = max(float(ax), sb_left)
-    vis_top_scr = max(float(ay), sb_top)
-    vis_right_scr = min(float(ax + aw), sb_right)
-    vis_bottom_scr = min(float(ay + ah), sb_bottom)
-
-    local_left = max(0, int(math.ceil(vis_left_scr - win_x)))
-    local_top = max(0, int(math.ceil(vis_top_scr - win_y)))
-    local_right = min(w_px, int(math.floor(vis_right_scr - win_x)))
-    local_bottom = min(h_px, int(math.floor(vis_bottom_scr - win_y)))
-
-    # Guard tiny 1% windows where sub-pixel ceil/floor could collapse width/height to 0.
-    if local_right <= local_left:
-        min_valid_lx = max(0, ax - win_x)
-        max_valid_lx = min(w_px - 1, (ax + aw - 1) - win_x)
-        if min_valid_lx <= max_valid_lx:
-            local_left = max(min_valid_lx, min(max_valid_lx, round(vis_left_scr - win_x)))
-            local_right = min(w_px, local_left + 1, (ax + aw) - win_x)
-        else:
-            local_left = 0
-            local_right = 1
-
-    if local_bottom <= local_top:
-        min_valid_ly = max(0, ay - win_y)
-        max_valid_ly = min(h_px - 1, (ay + ah - 1) - win_y)
-        if min_valid_ly <= max_valid_ly:
-            local_top = max(min_valid_ly, min(max_valid_ly, round(vis_top_scr - win_y)))
-            local_bottom = min(h_px, local_top + 1, (ay + ah) - win_y)
-        else:
-            local_top = 0
-            local_bottom = 1
-
-    vis_w = max(0.0, vis_right_scr - vis_left_scr)
-    vis_h = max(0.0, vis_bottom_scr - vis_top_scr)
-    exposed_ratio = max(0.0, min(1.0, (vis_w * vis_h) / (body_w * body_h)))
+    visible_rect_local, exposed_ratio = compute_visible_mask_local(
+        win_x=win_x,
+        win_y=win_y,
+        win_w=w_px,
+        win_h=h_px,
+        avail_rect=avail_rect,
+        body_metrics=body_metrics,
+    )
 
     return EdgeHidePlacement(
         anchor=anchor,
         window_x=int(win_x),
         window_y=int(win_y),
-        visible_rect_local=(
-            int(local_left),
-            int(local_top),
-            max(1, int(local_right - local_left)),
-            max(1, int(local_bottom - local_top)),
-        ),
+        visible_rect_local=visible_rect_local,
         recommended_state=recommended_state,
         exposed_ratio=exposed_ratio,
     )

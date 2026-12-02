@@ -2,6 +2,7 @@ package com.xiaomi.desktoppet
 
 import com.xiaomi.desktoppet.model.ManifestParseException
 import com.xiaomi.desktoppet.model.ManifestParser
+import com.xiaomi.desktoppet.model.PetManifest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -91,6 +92,65 @@ class ManifestParserTest {
         assertEquals("stand", manifest.resolveState("easter_pillow").name)
         assertEquals("stand", manifest.resolveState("unknown_state").name)
         assertEquals(1.0f, manifest.resolveState("stand").displayScale, 0.0001f)
+    }
+
+    @Test
+    fun resolvesEdgePeekFallbackChainsForLeftAndRight() {
+        assertEquals(
+            listOf("edge_peek_right", "edge_peek_left", "stand", "sleep"),
+            PetManifest.STATE_FALLBACK_CHAINS["edge_peek_right"],
+        )
+        assertEquals(
+            listOf("edge_peek_left", "edge_peek_right", "stand", "sleep"),
+            PetManifest.STATE_FALLBACK_CHAINS["edge_peek_left"],
+        )
+
+        val onlyLeftPeekJson = """
+            {
+              "version": 1,
+              "pet_name": "小咪",
+              "canvas_size": [256, 256],
+              "default_scale": 0.72,
+              "states": {
+                "stand": { "label": "发呆", "frames": ["sprites/stand/0.png"] },
+                "edge_peek_left": { "label": "左侧探头", "frames": ["sprites/peek/left_0.png"] }
+              }
+            }
+        """.trimIndent()
+        val onlyLeft = ManifestParser.parse(onlyLeftPeekJson)
+        assertEquals("edge_peek_left", onlyLeft.resolveState("edge_peek_left").name)
+        assertEquals("edge_peek_left", onlyLeft.resolveState("edge_peek_right").name)
+
+        val onlyRightPeekJson = """
+            {
+              "version": 1,
+              "pet_name": "小咪",
+              "canvas_size": [256, 256],
+              "default_scale": 0.72,
+              "states": {
+                "stand": { "label": "发呆", "frames": ["sprites/stand/0.png"] },
+                "edge_peek_right": { "label": "右侧探头", "frames": ["sprites/peek/right_0.png"] }
+              }
+            }
+        """.trimIndent()
+        val onlyRight = ManifestParser.parse(onlyRightPeekJson)
+        assertEquals("edge_peek_right", onlyRight.resolveState("edge_peek_right").name)
+        assertEquals("edge_peek_right", onlyRight.resolveState("edge_peek_left").name)
+
+        val noPeekOnlySleepJson = """
+            {
+              "version": 1,
+              "pet_name": "小咪",
+              "canvas_size": [256, 256],
+              "default_scale": 0.72,
+              "states": {
+                "sleep": { "label": "睡觉", "frames": ["sprites/sleep/0.png"] }
+              }
+            }
+        """.trimIndent()
+        val onlySleep = ManifestParser.parse(noPeekOnlySleepJson)
+        assertEquals("sleep", onlySleep.resolveState("edge_peek_right").name)
+        assertEquals("sleep", onlySleep.resolveState("edge_peek_left").name)
     }
 
     @Test(expected = ManifestParseException::class)

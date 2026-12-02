@@ -14,8 +14,13 @@ from PyQt6.QtCore import QRect
 from PyQt6.QtWidgets import QApplication
 
 from app.social import (
+    DEFAULT_COOLDOWN_RANGE,
     FEED_SPECTATE_ARRIVE_TOLERANCE_PX,
     FEED_SPECTATE_WATCH_DURATION_SEC,
+    JEALOUSY_SULK_DURATION_SEC,
+    JEALOUSY_WINDOW_SEC,
+    NUZZLE_DURATION_SEC,
+    PEEK_PLAY_PAUSE_SEC,
     SocialCoordinator,
 )
 
@@ -59,6 +64,7 @@ class FakePetWindow:
         screen_rect: QRect | None = None,
         screen_id: str = "screen_0",
         visible: bool = True,
+        mood: int | None = None,
     ) -> None:
         self.pet_id = pet_id
         self._screen_rect = screen_rect if screen_rect is not None else QRect(0, 0, 1920, 1080)
@@ -67,11 +73,17 @@ class FakePetWindow:
         self.scale_pct = int(round(scale * 100)) if scale_pct is None else int(scale_pct)
         self.current_state = state
         self.current_spec = SimpleNamespace(move_vx=self.WALK_SPEED_PX)
+        self.pet_state = SimpleNamespace(mood=mood) if mood is not None else None
         self._visible = visible
         self.is_dragging = False
         self.is_edge_hidden = False
         self.is_corner_hidden = False
+        self.hide_anchor: str | None = None
+        self.is_peeking = False
         self.is_in_mouse_game = False
+        self.hearts_spawned = 0
+        self.peek_calls = 0
+        self.recall_calls = 0
 
         self._pos_x = float(x)
         if y is None:
@@ -199,6 +211,24 @@ class FakePetWindow:
 
     def resume_autonomous_behavior(self) -> None:
         self.autonomous_paused = False
+
+    def spawn_hearts(self, count: int = 3) -> None:
+        self.hearts_spawned += max(1, int(count))
+
+    def peek_from_edge(self, *, auto_tuck_ms: int = 2400) -> None:
+        _ = auto_tuck_ms
+        self.is_peeking = True
+        self.peek_calls += 1
+
+    def recall_from_hide(self, *, emit_interaction: bool = True) -> None:
+        _ = emit_interaction
+        self.is_edge_hidden = False
+        self.is_corner_hidden = False
+        self.is_peeking = False
+        self.hide_anchor = None
+        self.recall_calls += 1
+        self.current_state = "stand"
+        self.state_history.append("stand")
 
     def step_physics(self, dt: float) -> None:
         """Single-source physics update mimicking PetWindow.step_physics."""
@@ -1074,4 +1104,349 @@ def test_duck_typed_minimal_window_fallbacks_and_delayed_grounded_frame(
     coord.on_pet_state_changed("xiaohui", "stand", now=1.34)
     assert coord.active_scene is not None
     assert coord.active_scene.kind == "follow_walk"
+
+
+# ======================================================================
+# Expanded 7-Scene Dual-Cat Social Interactions
+# ======================================================================
+
+
+def test_default_cooldown_is_20_to_45s(qapp: QApplication) -> None:
+    _ = qapp
+    assert DEFAULT_COOLDOWN_RANGE == (20.0, 45.0)
+    leader = FakePetWindow("xiaomi", x=700.0, state="walk_right")
+    follower = FakePetWindow("xiaohui", x=300.0, state="stand")
+    mgr = FakePetManager({"xiaomi": leader, "xiaohui": follower})
+    coord = SocialCoordinator(mgr, rng=random.Random(30))
+
+    now = _advance(coord, mgr, start_now=0.0, steps=4, dt=0.25)
+    assert coord.active_scene is not None
+    leader.set_state("stand")
+    coord.on_pet_state_changed("xiaomi", "stand", now=now + 0.25)
+    assert coord.active_scene is None
+    assert coord.cooldown_until is not None
+    cd = coord.cooldown_until - (now + 0.25)
+    assert 20.0 <= cd <= 45.0
+
+
+def test_feed_spectate_optional_lick_reaction_probabilistic(qapp: QApplication) -> None:
+    _ = qapp
+    # Deterministic lick enabled (p=1.0)
+    feeder = FakePetWindow("xiaomi", x=800.0, state="feed")
+    partner = FakePetWindow("xiaohui", x=560.0, state="stand")
+    mgr = FakePetManager({"xiaomi": feeder, "xiaohui": partner})
+    coord = SocialCoordinator(mgr, rng=random.Random(31), feed_lick_probability=1.0)
+
+    assert coord.on_pet_fed("xiaomi", now=0.0) is True
+    now = 0.0
+    for _ in range(30):
+        now = _advance(coord, mgr, start_now=now, steps=1, dt=0.25)
+        if coord.active_scene is not None and coord.active_scene.phase == "watching":
+            break
+    assert coord.active_scene is not None
+    assert partner.current_state == "stand"
+
+    # After 0.5s glance while feeder still eating -> partner licks ("feed") for ~1.5s
+    now = _advance(coord, mgr, start_now=now, steps=3, dt=0.25)
+    assert partner.current_state == "feed"
+
+    # After 1.5s lick finishes -> returns to stand, then scene completes
+    now = _advance(coord, mgr, start_now=now, steps=7, dt=0.25)
+    assert partner.current_state == "stand"
+    now = _advance(coord, mgr, start_now=now, steps=10, dt=0.25)
+    assert coord.active_scene is None
+
+    # Deterministic lick disabled (p=0.0) -> partner never enters "feed"
+    feeder2 = FakePetWindow("xiaomi", x=800.0, state="feed")
+    partner2 = FakePetWindow("xiaohui", x=560.0, state="stand")
+    mgr2 = FakePetManager({"xiaomi": feeder2, "xiaohui": partner2})
+    coord2 = SocialCoordinator(mgr2, rng=random.Random(31), feed_lick_probability=0.0)
+    assert coord2.on_pet_fed("xiaomi", now=0.0) is True
+    _advance(coord2, mgr2, start_now=0.0, steps=40, dt=0.25)
+    assert "feed" not in partner2.state_history
+
+
+def test_nuzzle_proximity_purr_hearts_completion_and_interrupts(qapp: QApplication) -> None:
+    _ = qapp
+    # Far apart (> 260px) -> does not trigger nuzzle
+    a = FakePetWindow("xiaomi", x=400.0, state="stand")
+    b = FakePetWindow("xiaohui", x=800.0, state="stand")
+    mgr = FakePetManager({"xiaomi": a, "xiaohui": b})
+    coord = SocialCoordinator(mgr, rng=random.Random(40))
+    coord.tick(0.25, now=1.0)
+    assert coord.active_scene is None
+
+    # Within 260px -> triggers nuzzle!
+    b.set_pos(610.0)  # center delta = 210px <= 260px
+    ended: list[tuple[str, str]] = []
+    coord.scene_ended.connect(lambda k, r: ended.append((k, r)))
+    coord.tick(0.25, now=2.0)
+    assert coord.active_scene is not None
+    assert coord.active_scene.kind == "nuzzle"
+
+    # Advance until both enter nuzzling ("patpat") + spawn hearts
+    now = 2.0
+    for _ in range(25):
+        now = _advance(coord, mgr, start_now=now, steps=1, dt=0.25)
+        if coord.active_scene is not None and coord.active_scene.phase == "nuzzling":
+            break
+    assert coord.active_scene is not None
+    assert coord.active_scene.phase == "nuzzling"
+    assert a.current_state == "patpat"
+    assert b.current_state == "patpat"
+    assert a.hearts_spawned == 2
+    assert b.hearts_spawned == 2
+
+    # Completes after 3.0s -> both return to stand and enter cooldown
+    now = _advance(coord, mgr, start_now=now, steps=int(NUZZLE_DURATION_SEC / 0.25) + 1, dt=0.25)
+    assert coord.active_scene is None
+    assert a.current_state == "stand"
+    assert b.current_state == "stand"
+    assert a.autonomous_paused is False
+    assert b.autonomous_paused is False
+    assert ended == [("nuzzle", "completed")]
+    assert coord.cooldown_until is not None
+
+    # DND immediately cancels an active nuzzle
+    coord._cooldown_until = None
+    coord.tick(0.25, now=now + 1.0)
+    assert coord.active_scene is not None
+    assert coord.active_scene.kind == "nuzzle"
+    mgr.config.low_disturbance_mode = True
+    coord.on_low_disturbance_changed(True, now=now + 1.25)
+    assert coord.active_scene is None
+
+
+def test_group_nap_matches_sleep_or_sploot_and_cancels_on_wake_or_drag(qapp: QApplication) -> None:
+    _ = qapp
+    # Probability 0.0 never triggers
+    sleeper0 = FakePetWindow("xiaomi", x=800.0, state="sleep")
+    partner0 = FakePetWindow("xiaohui", x=400.0, state="stand")
+    mgr0 = FakePetManager({"xiaomi": sleeper0, "xiaohui": partner0})
+    coord0 = SocialCoordinator(mgr0, rng=random.Random(50), group_nap_probability=0.0)
+    coord0.on_pet_state_changed("xiaomi", "sleep", now=1.0)
+    _advance(coord0, mgr0, start_now=1.0, steps=6, dt=0.25)
+    assert coord0.active_scene is None
+
+    # Trigger via on_pet_state_changed("easter_sploot") with p=1.0 -> partner approaches & sploots!
+    sleeper = FakePetWindow("xiaomi", x=800.0, state="easter_sploot")
+    partner = FakePetWindow("xiaohui", x=480.0, state="stand")
+    mgr = FakePetManager({"xiaomi": sleeper, "xiaohui": partner})
+    coord = SocialCoordinator(
+        mgr,
+        rng=random.Random(51),
+        group_nap_probability=1.0,
+        group_nap_duration_range=(20.0, 20.0),
+    )
+    coord.on_pet_state_changed("xiaomi", "easter_sploot", now=10.0)
+    assert coord.active_scene is not None
+    assert coord.active_scene.kind == "group_nap"
+    assert coord.active_scene.phase == "approaching"
+
+    now = 10.0
+    for _ in range(40):
+        now = _advance(coord, mgr, start_now=now, steps=1, dt=0.25)
+        if coord.active_scene is not None and coord.active_scene.phase == "napping":
+            break
+    assert coord.active_scene is not None
+    assert coord.active_scene.phase == "napping"
+    assert partner.current_state == "easter_sploot"
+
+    # Waking primary cancels group_nap cleanly
+    sleeper.set_state("stand")
+    coord.on_pet_state_changed("xiaomi", "stand", now=now + 0.5)
+    assert coord.active_scene is None
+    assert partner.autonomous_paused is False
+
+    # Trigger via scan tick for "sleep", then drag partner -> immediate cancel
+    coord._cooldown_until = None
+    sleeper.set_state("sleep")
+    partner.set_state("stand")
+    partner.set_pos(480.0)
+    coord.tick(0.25, now=now + 2.0)
+    assert coord.active_scene is not None
+    assert coord.active_scene.kind == "group_nap"
+    assert coord.active_scene.nap_state == "sleep"
+    partner.is_dragging = True
+    coord.on_pet_drag_started("xiaohui", now=now + 2.5)
+    assert coord.active_scene is None
+    assert partner.active_override is None
+
+
+def test_jealousy_pat_threshold_window_sulk_and_cheer_up(qapp: QApplication) -> None:
+    _ = qapp
+    patted = FakePetWindow("xiaomi", x=800.0, state="patpat")
+    neglected = FakePetWindow("xiaohui", x=300.0, state="stand")
+    mgr = FakePetManager({"xiaomi": patted, "xiaohui": neglected})
+    coord = SocialCoordinator(mgr, rng=random.Random(60))
+
+    # 2 pats inside window -> not enough
+    assert coord.on_pet_patted("xiaomi", now=10.0) is False
+    assert coord.on_pet_patted("xiaomi", now=12.0) is False
+    assert coord.active_scene is None
+
+    # Old pats outside 8.0s window expire -> 3rd pat at t=21.0 only has 1 recent pat
+    assert coord.on_pet_patted("xiaomi", now=21.0) is False
+    assert coord.active_scene is None
+
+    # 2 more pats within 8.0s -> hits threshold 3 -> neglected cat sulks for 2.5s!
+    assert coord.on_pet_patted("xiaomi", now=23.0) is False
+    assert coord.on_pet_patted("xiaomi", now=25.0) is True
+    assert coord.active_scene is not None
+    assert coord.active_scene.kind == "jealousy"
+    assert coord.active_scene.primary_id == "xiaomi"
+    assert coord.active_scene.partner_id == "xiaohui"
+    assert neglected.current_state == "sulk"
+
+    # Patting primary again does NOT cancel jealousy
+    coord.on_user_interaction("xiaomi", "pat", now=25.5)
+    assert coord.active_scene is not None
+    assert coord.active_scene.kind == "jealousy"
+
+    # Patting the sulking cat immediately cheers it up & hands control to pat()!
+    ended: list[tuple[str, str]] = []
+    coord.scene_ended.connect(lambda k, r: ended.append((k, r)))
+    neglected.set_state("patpat")
+    coord.on_pet_patted("xiaohui", now=26.0)
+    assert coord.active_scene is None
+    assert ended == [("jealousy", "cheered_up")]
+    assert neglected.current_state == "patpat"
+
+    # Natural completion after 2.5s returns neglected cat to stand
+    coord._cooldown_until = None
+    neglected.set_state("stand")
+    assert coord.on_pet_patted("xiaomi", now=40.0) is False
+    assert coord.on_pet_patted("xiaomi", now=41.0) is False
+    assert coord.on_pet_patted("xiaomi", now=42.0) is True
+    assert neglected.current_state == "sulk"
+    _advance(coord, mgr, start_now=42.0, steps=int(JEALOUSY_SULK_DURATION_SEC / 0.25) + 1, dt=0.25)
+    assert coord.active_scene is None
+    assert neglected.current_state == "stand"
+    assert neglected.autonomous_paused is False
+
+
+def test_play_chase_high_mood_sprint_flop_and_guards(qapp: QApplication) -> None:
+    _ = qapp
+    # Low mood (< 80) does NOT trigger play_chase
+    a_low = FakePetWindow("xiaomi", x=200.0, state="stand", mood=70)
+    b_low = FakePetWindow("xiaohui", x=520.0, state="stand", mood=95)
+    mgr_low = FakePetManager({"xiaomi": a_low, "xiaohui": b_low})
+    coord_low = SocialCoordinator(mgr_low, rng=random.Random(70), play_chase_probability=1.0)
+    coord_low.tick(0.25, now=1.0)
+    assert coord_low.active_scene is None
+
+    # Narrow screen (< 420px) does NOT trigger play_chase
+    narrow = QRect(0, 0, 380, 720)
+    a_nar = FakePetWindow("xiaomi", x=10.0, state="stand", mood=90, screen_rect=narrow)
+    b_nar = FakePetWindow("xiaohui", x=195.0, state="stand", mood=90, screen_rect=narrow)
+    mgr_nar = FakePetManager({"xiaomi": a_nar, "xiaohui": b_nar})
+    coord_nar = SocialCoordinator(
+        mgr_nar,
+        rng=random.Random(70),
+        play_chase_probability=1.0,
+        nuzzle_probability=0.0,
+    )
+    coord_nar.tick(0.25, now=1.0)
+    assert coord_nar.active_scene is None
+
+    # High mood (>= 80) on wide screen -> sprints at ~1.45x speed, then BOTH flop down!
+    a = FakePetWindow("xiaomi", x=220.0, state="stand", mood=88)
+    b = FakePetWindow("xiaohui", x=560.0, state="stand", mood=92)
+    mgr = FakePetManager({"xiaomi": a, "xiaohui": b})
+    coord = SocialCoordinator(
+        mgr,
+        rng=random.Random(71),
+        play_chase_probability=1.0,
+        play_chase_duration_range=(4.0, 4.0),
+    )
+    coord.tick(0.25, now=1.0)
+    scene = coord.active_scene
+    assert scene is not None
+    assert scene.kind == "play_chase"
+    assert scene.direction == "walk_right"
+    assert a.active_override is not None and b.active_override is not None
+    assert b.active_override.speed_px_per_sec >= FakePetWindow.WALK_SPEED_PX * 1.4
+
+    start_a, start_b = a._pos_x, b._pos_x
+    _advance(coord, mgr, start_now=1.0, steps=17, dt=0.25)
+    assert coord.active_scene is None
+    assert a._pos_x > start_a + 120.0
+    assert b._pos_x > start_b + 120.0
+    assert a.current_state in ("easter_sploot", "easter_belly")
+    assert b.current_state in ("easter_sploot", "easter_belly")
+    assert a.active_override is None and b.active_override is None
+    assert a.autonomous_paused is False and b.autonomous_paused is False
+
+    # Scaling one cat to 0% mid-chase immediately aborts both
+    coord._cooldown_until = None
+    a.set_pos(220.0)
+    b.set_pos(560.0)
+    a.set_state("stand")
+    b.set_state("stand")
+    coord.tick(0.25, now=100.0)
+    assert coord.active_scene is not None and coord.active_scene.kind == "play_chase"
+    a.scale = 0.0
+    a.scale_pct = 0
+    coord.on_pet_hidden("xiaomi", now=100.5)
+    assert coord.active_scene is None
+    assert b.active_override is None
+
+
+def test_peek_play_approaches_peeks_pauses_recalls_and_respects_dnd_and_corner(
+    qapp: QApplication,
+) -> None:
+    _ = qapp
+    # Corner-hidden cat does NOT trigger peek_play
+    corner_cat = FakePetWindow("xiaomi", x=0.0, state="sleep")
+    corner_cat.is_edge_hidden = False
+    corner_cat.is_corner_hidden = True
+    corner_cat.hide_anchor = "bottom_left_corner"
+    partner = FakePetWindow("xiaohui", x=700.0, state="stand")
+    mgr_c = FakePetManager({"xiaomi": corner_cat, "xiaohui": partner})
+    coord_c = SocialCoordinator(mgr_c, rng=random.Random(80))
+    coord_c.tick(0.25, now=1.0)
+    assert coord_c.active_scene is None
+
+    # DND blocks peek_play even for edge-hidden cat
+    hidden = FakePetWindow("xiaomi", x=-60.0, state="edge_peek_right")
+    hidden.is_edge_hidden = True
+    hidden.hide_anchor = "left_edge"
+    mgr_dnd = FakePetManager({"xiaomi": hidden, "xiaohui": partner}, low_disturbance_mode=True)
+    coord_dnd = SocialCoordinator(mgr_dnd, rng=random.Random(80))
+    coord_dnd.tick(0.25, now=1.0)
+    assert coord_dnd.active_scene is None
+
+    # Normal mode: partner approaches left edge, triggers peek_from_edge(), pauses ~1.8s, recalls!
+    mgr = FakePetManager({"xiaomi": hidden, "xiaohui": partner}, low_disturbance_mode=False)
+    coord = SocialCoordinator(mgr, rng=random.Random(81))
+    ended: list[tuple[str, str]] = []
+    coord.scene_ended.connect(lambda k, r: ended.append((k, r)))
+
+    coord.tick(0.25, now=1.0)
+    assert coord.active_scene is not None
+    assert coord.active_scene.kind == "peek_play"
+    assert coord.active_scene.phase == "approaching"
+    assert partner.active_override is not None
+    assert partner.active_override.state_name == "walk_left"
+
+    now = 1.0
+    for _ in range(60):
+        now = _advance(coord, mgr, start_now=now, steps=1, dt=0.25)
+        if coord.active_scene is not None and coord.active_scene.phase == "peeking":
+            break
+    assert coord.active_scene is not None
+    assert coord.active_scene.phase == "peeking"
+    assert partner.current_state == "stand"
+    assert hidden.peek_calls == 1
+    assert hidden.is_peeking is True
+    assert hidden.recall_calls == 0
+
+    # After 1.8s pause -> recalls hidden cat onto desktop and completes cleanly
+    now = _advance(coord, mgr, start_now=now, steps=int(PEEK_PLAY_PAUSE_SEC / 0.25) + 2, dt=0.25)
+    assert coord.active_scene is None
+    assert hidden.recall_calls == 1
+    assert hidden.is_edge_hidden is False
+    assert partner.autonomous_paused is False
+    assert ended == [("peek_play", "completed")]
+
 

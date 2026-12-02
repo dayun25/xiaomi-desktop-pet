@@ -53,6 +53,10 @@ from app.edge_hide import (
     blocked_edges_for_screen,
     choose_nearest_free_anchor,
     compute_edge_hide_placement,
+    compute_visible_mask_local,
+    ease_in_out_cubic,
+    ease_out_cubic,
+    peek_tilt_degrees,
     should_snap_to_edge_on_drop,
 )
 from app.models import PetManifest, PetState, StateSpec
@@ -155,6 +159,20 @@ class _HeartParticle:
     size: float
     age: float = 0.0
     lifetime: float = 1.15
+
+
+@dataclass
+class _HideSlideAnim:
+    start_x: float
+    start_y: float
+    end_x: float
+    end_y: float
+    duration: float
+    elapsed: float = 0.0
+    from_peek: float = 0.0
+    to_peek: float = 0.0
+    easing: str = "out"  # "out" | "in_out"
+    on_complete: str = "settle"  # "settle" | "recall_walk"
 
 
 class SpeechBubble(QWidget):
@@ -325,6 +343,7 @@ class PetWindow(QWidget):
     scale_changed = pyqtSignal(int)
     drag_started = pyqtSignal()
     fed = pyqtSignal(str)
+    patted = pyqtSignal()
     user_interacted = pyqtSignal(str)
     hide_state_changed = pyqtSignal(str)
     mouse_game_finished = pyqtSignal(str)
@@ -381,10 +400,16 @@ class PetWindow(QWidget):
         self._social_pending_grounded_stop: bool = False
         self._social_pending_resume_autonomous: bool = False
 
-        # Block 06 edge/corner hide state
+        # Block 06 edge/corner hide state & smooth transition animation
         self._hide_anchor: str | None = None
         self._is_peeking: bool = False
         self._last_hide_placement: EdgeHidePlacement | None = None
+        self._hide_approach_phase: str = ""  # "" | "walking" | "sliding" | "recall_sliding" | "recall_walking"
+        self._hide_walk_target_x: float | None = None
+        self._hide_slide_anim: _HideSlideAnim | None = None
+        self._peek_progress: float = 0.0
+        self._recall_walk_target_x: float | None = None
+        self._recall_walk_dir: str = ""
 
         # Block 07 low-disturbance mode state
         self._low_disturbance: bool = bool(self.config.low_disturbance_mode)
@@ -506,6 +531,15 @@ class PetWindow(QWidget):
     @property
     def is_peeking(self) -> bool:
         return self._is_peeking
+
+    @property
+    def peek_progress(self) -> float:
+        return self._peek_progress
+
+    def current_peek_tilt_degrees(self) -> float:
+        if self._hide_anchor not in EDGE_ANCHORS or self._peek_progress <= 0.0:
+            return 0.0
+        return peek_tilt_degrees(self._hide_anchor, self._peek_progress)
 
     @property
     def is_in_mouse_game(self) -> bool:
@@ -758,6 +792,7 @@ class PetWindow(QWidget):
         else:
             self._dragging = False
             self._left_pressed = False
+            self._cancel_hide_transition()
             self.mouse_chase.handle_hidden()
             self.clear_social_override(wait_grounded_frame=False, resume_autonomous=False)
             self._behavior_timer.stop()
@@ -821,7 +856,7 @@ class PetWindow(QWidget):
         else:
             self._resize_for_scale(keep_anchor=True)
             if self._hide_anchor is not None:
-                self._reapply_hide_placement()
+                self.finish_hide_transition_immediately()
             if prev_pct == 0:
                 if self.config.is_pet_visible(self.pet_id, default=True):
                     self.show()
@@ -862,6 +897,7 @@ class PetWindow(QWidget):
             or self._social_pending_grounded_stop
             or self._low_disturbance
             or self._hide_anchor is not None
+            or bool(self._hide_approach_phase)
         )
 
     def _schedule_autonomous_timer(self, duration_sec: float) -> None:
@@ -904,6 +940,7 @@ class PetWindow(QWidget):
         target_x: float | None = None,
     ) -> None:
         """Delegate walking velocity/direction to SocialCoordinator via step_physics."""
+        self._cancel_recall_transition()
         self._social_stop_timer.stop()
         self._social_pending_grounded_stop = False
         self._social_pending_resume_autonomous = False
@@ -985,11 +1022,39 @@ class PetWindow(QWidget):
             prefer_corner=prefer_corner,
         )
 
+    def _edge_hide_state_for(self, anchor: str) -> tuple[str, bool]:
+        """Return (state_name, uses_dedicated_peek_sprite) for an edge or corner anchor."""
+        if anchor in CORNER_ANCHORS:
+            state = (
+                "sleep"
+                if self.manifest.has_state("sleep")
+                else ("easter_sploot" if self.manifest.has_state("easter_sploot") else "stand")
+            )
+            return (state, False)
+        dedicated = "edge_peek_right" if anchor == ANCHOR_LEFT_EDGE else "edge_peek_left"
+        if self.manifest.has_state(dedicated):
+            return (dedicated, True)
+        return ("stand", False)
+
+    def _cancel_hide_transition(self) -> None:
+        self._hide_approach_phase = ""
+        self._hide_walk_target_x = None
+        self._hide_slide_anim = None
+        self._recall_walk_target_x = None
+        self._recall_walk_dir = ""
+
+    def _cancel_recall_transition(self) -> None:
+        if self._hide_approach_phase in ("recall_sliding", "recall_walking"):
+            self._cancel_hide_transition()
+            self._peek_progress = 0.0
+
     def _clear_hide_state(self, *, persist: bool, emit: bool) -> None:
         had_anchor = self._hide_anchor is not None
         self._hide_anchor = None
         self._is_peeking = False
+        self._peek_progress = 0.0
         self._last_hide_placement = None
+        self._cancel_hide_transition()
         self._peek_timer.stop()
         self._peek_tuck_timer.stop()
         self.clearMask()
@@ -998,20 +1063,60 @@ class PetWindow(QWidget):
         if emit and had_anchor:
             self.hide_state_changed.emit("")
 
-    def _reapply_hide_placement(self) -> EdgeHidePlacement | None:
+    def _compute_hide_placement_for(
+        self,
+        anchor: str,
+        *,
+        peek: bool,
+        state_name: str,
+        use_dedicated: bool,
+        current_window_y: int | None = None,
+        win_size: tuple[int, int] | None = None,
+    ) -> EdgeHidePlacement:
+        avail = self._current_screen_geometry()
+        avail_tuple = (avail.left(), avail.top(), avail.width(), avail.height())
+        if win_size is None:
+            w, h = self.width(), self.height()
+        else:
+            w, h = win_size
+        metrics = get_manifest_silhouette(self.manifest, state_name)
+        return compute_edge_hide_placement(
+            anchor,
+            avail_rect=avail_tuple,
+            win_w=w,
+            win_h=h,
+            body_metrics=metrics,
+            hide_fraction=0.5,
+            peek=peek,
+            current_window_y=current_window_y if anchor in EDGE_ANCHORS else None,
+            use_dedicated_peek_sprite=use_dedicated,
+        )
+
+    def _update_hide_mask_for_current_pos(self) -> None:
         if self._hide_anchor is None or self._scale_pct <= 0:
-            return None
+            return
         avail = self._current_screen_geometry()
         avail_tuple = (avail.left(), avail.top(), avail.width(), avail.height())
         metrics = get_manifest_silhouette(self.manifest, self._current_state_name)
-        placement = compute_edge_hide_placement(
-            self._hide_anchor,
-            avail_rect=avail_tuple,
+        visible_rect_local, _ = compute_visible_mask_local(
+            win_x=self._pos_x,
+            win_y=self._pos_y,
             win_w=self.width(),
             win_h=self.height(),
+            avail_rect=avail_tuple,
             body_metrics=metrics,
-            hide_fraction=0.5,
+        )
+        self.setMask(QRegion(*visible_rect_local))
+
+    def _reapply_hide_placement(self) -> EdgeHidePlacement | None:
+        if self._hide_anchor is None or self._scale_pct <= 0:
+            return None
+        target_state, use_dedicated = self._edge_hide_state_for(self._hide_anchor)
+        placement = self._compute_hide_placement_for(
+            self._hide_anchor,
             peek=self._is_peeking,
+            state_name=target_state,
+            use_dedicated=use_dedicated,
             current_window_y=self.y() if self._hide_anchor in EDGE_ANCHORS else None,
         )
         self._set_position(placement.window_x, placement.window_y)
@@ -1019,17 +1124,53 @@ class PetWindow(QWidget):
         self._last_hide_placement = placement
         return placement
 
+    def finish_hide_transition_immediately(self) -> None:
+        """Complete any in-flight edge-hide walk/slide or recall transition instantaneously."""
+        if self._hide_anchor is not None:
+            self._cancel_hide_transition()
+            target_state, _ = self._edge_hide_state_for(self._hide_anchor)
+            if self._current_state_name != target_state:
+                self.set_state(target_state)
+            self._peek_progress = 1.0 if (self._is_peeking and self._hide_anchor in EDGE_ANCHORS) else 0.0
+            self._reapply_hide_placement()
+            self._sync_motion_timer()
+            self.update()
+            return
+
+        if self._hide_approach_phase in ("recall_sliding", "recall_walking"):
+            avail = self._current_screen_geometry()
+            ground_y = self._ground_y_for(avail)
+            target_x = (
+                self._recall_walk_target_x
+                if self._recall_walk_target_x is not None
+                else float(self._pos_x)
+            )
+            self._cancel_hide_transition()
+            self._peek_progress = 0.0
+            cx, cy = self._clamp_pos_to_rect(round(target_x), ground_y, avail)
+            self._set_position(cx, cy)
+            self._persist_position()
+            self.set_state("stand")
+            if self._low_disturbance:
+                self._dnd_return_timer.start(2200)
+            else:
+                self.resume_autonomous_behavior()
+            self._sync_motion_timer()
+            self.update()
+
     def hide_at_anchor(
         self,
         anchor: str,
         *,
         persist: bool = True,
         low_disturbance: bool = False,
+        animate: bool = True,
     ) -> EdgeHidePlacement:
-        """Tuck cat onto the given screen edge or corner with a tight visible-body mask."""
+        """Tuck cat onto the given screen edge or corner with smooth walk/slide and tight mask."""
         if self.mouse_chase.is_active:
             self.stop_mouse_chase("hidden")
         self.clear_social_override(wait_grounded_frame=False, resume_autonomous=False)
+        self._cancel_hide_transition()
         self._dragging = False
         self._left_pressed = False
         self._autonomous_walk_target_x = None
@@ -1037,20 +1178,71 @@ class PetWindow(QWidget):
 
         self._hide_anchor = anchor
         self._is_peeking = False
+        self._peek_progress = 0.0
         self._peek_tuck_timer.stop()
 
-        if anchor in CORNER_ANCHORS:
-            target_state = (
-                "sleep"
-                if self.manifest.has_state("sleep")
-                else ("easter_sploot" if self.manifest.has_state("easter_sploot") else "stand")
-            )
-        else:
-            target_state = "stand"
+        target_state, use_dedicated = self._edge_hide_state_for(anchor)
+        target_spec = self.manifest.resolve_state(target_state)
+        target_size = (
+            self._pose_window_size(target_spec)
+            if self._scale_pct > 0
+            else (self.width(), self.height())
+        )
+        placement = self._compute_hide_placement_for(
+            anchor,
+            peek=False,
+            state_name=target_state,
+            use_dedicated=use_dedicated,
+            current_window_y=self.y() if anchor in EDGE_ANCHORS else None,
+            win_size=target_size,
+        )
 
-        self.set_state(target_state)
-        placement = self._reapply_hide_placement()
-        assert placement is not None
+        if not animate or self._scale_pct <= 0 or not self.isVisible():
+            self.set_state(target_state)
+            reapplied = self._reapply_hide_placement()
+            if reapplied is not None:
+                placement = reapplied
+        else:
+            avail = self._current_screen_geometry()
+            if anchor in (ANCHOR_LEFT_EDGE, ANCHOR_BOTTOM_LEFT):
+                edge_stage_x = float(avail.left())
+                walk_dir = "walk_left"
+                dist_to_edge = max(0.0, self._pos_x - edge_stage_x)
+            else:
+                edge_stage_x = float(max(avail.left(), avail.right() + 1 - self.width()))
+                walk_dir = "walk_right"
+                dist_to_edge = max(0.0, edge_stage_x - self._pos_x)
+
+            if dist_to_edge > 40.0:
+                self._hide_approach_phase = "walking"
+                self._hide_walk_target_x = edge_stage_x
+                self._last_hide_placement = placement
+                self.set_state(walk_dir)
+                self._sync_motion_timer()
+            else:
+                self._hide_approach_phase = "sliding"
+                self.set_state(target_state)
+                placement = self._compute_hide_placement_for(
+                    anchor,
+                    peek=False,
+                    state_name=target_state,
+                    use_dedicated=use_dedicated,
+                    current_window_y=self.y() if anchor in EDGE_ANCHORS else None,
+                )
+                self._last_hide_placement = placement
+                self._hide_slide_anim = _HideSlideAnim(
+                    start_x=self._pos_x,
+                    start_y=self._pos_y,
+                    end_x=float(placement.window_x),
+                    end_y=float(placement.window_y),
+                    duration=0.22,
+                    from_peek=0.0,
+                    to_peek=0.0,
+                    easing="out",
+                    on_complete="settle",
+                )
+                self._update_hide_mask_for_current_pos()
+                self._sync_motion_timer()
 
         if persist:
             self.config.set_pet_hide_anchor(self.pet_id, anchor)
@@ -1064,23 +1256,100 @@ class PetWindow(QWidget):
         self.hide_state_changed.emit(anchor)
         return placement
 
-    def peek_from_edge(self, *, auto_tuck_ms: int = 2400) -> EdgeHidePlacement | None:
-        """Peek out further from a hidden screen edge (disabled in low-disturbance mode)."""
+    def peek_from_edge(
+        self,
+        *,
+        auto_tuck_ms: int = 2400,
+        animate: bool = True,
+    ) -> EdgeHidePlacement | None:
+        """Peek out smoothly from a hidden screen edge (disabled in low-disturbance mode)."""
         if self._hide_anchor not in EDGE_ANCHORS or self._low_disturbance or self._scale_pct <= 0:
             return None
+        if self._hide_approach_phase == "walking":
+            self.finish_hide_transition_immediately()
+
         self._is_peeking = True
-        placement = self._reapply_hide_placement()
+        target_state, use_dedicated = self._edge_hide_state_for(self._hide_anchor)
+        if self._current_state_name != target_state:
+            self._hide_approach_phase = "sliding" if animate else ""
+            self.set_state(target_state)
+
+        placement = self._compute_hide_placement_for(
+            self._hide_anchor,
+            peek=True,
+            state_name=target_state,
+            use_dedicated=use_dedicated,
+            current_window_y=self.y(),
+        )
+        self._last_hide_placement = placement
+
+        if not animate or not self.isVisible():
+            self._cancel_hide_transition()
+            self._peek_progress = 1.0
+            self._set_position(placement.window_x, placement.window_y)
+            self.setMask(QRegion(*placement.visible_rect_local))
+            self.update()
+        else:
+            self._hide_approach_phase = "sliding"
+            self._hide_walk_target_x = None
+            self._hide_slide_anim = _HideSlideAnim(
+                start_x=self._pos_x,
+                start_y=self._pos_y,
+                end_x=float(placement.window_x),
+                end_y=float(placement.window_y),
+                duration=0.22,
+                from_peek=self._peek_progress,
+                to_peek=1.0,
+                easing="out",
+                on_complete="settle",
+            )
+            self._update_hide_mask_for_current_pos()
+            self._sync_motion_timer()
+
         if auto_tuck_ms > 0:
             self._peek_tuck_timer.start(auto_tuck_ms)
         return placement
 
-    def tuck_back_to_edge(self) -> EdgeHidePlacement | None:
-        """Tuck back to half-hidden edge position after peeking."""
+    def tuck_back_to_edge(self, *, animate: bool = True) -> EdgeHidePlacement | None:
+        """Tuck back smoothly to half-hidden edge position after peeking."""
         if self._hide_anchor not in EDGE_ANCHORS or self._scale_pct <= 0:
             return None
         self._is_peeking = False
         self._peek_tuck_timer.stop()
-        placement = self._reapply_hide_placement()
+
+        target_state, use_dedicated = self._edge_hide_state_for(self._hide_anchor)
+        placement = self._compute_hide_placement_for(
+            self._hide_anchor,
+            peek=False,
+            state_name=target_state,
+            use_dedicated=use_dedicated,
+            current_window_y=self.y(),
+        )
+        self._last_hide_placement = placement
+
+        if not animate or not self.isVisible():
+            self._cancel_hide_transition()
+            self._peek_progress = 0.0
+            self._set_position(placement.window_x, placement.window_y)
+            self.setMask(QRegion(*placement.visible_rect_local))
+            self.update()
+        else:
+            self._hide_approach_phase = "sliding"
+            self._hide_walk_target_x = None
+            self._hide_slide_anim = _HideSlideAnim(
+                start_x=self._pos_x,
+                start_y=self._pos_y,
+                end_x=float(placement.window_x),
+                end_y=float(placement.window_y),
+                duration=0.22,
+                from_peek=self._peek_progress,
+                to_peek=0.0,
+                easing="in_out",
+                on_complete="settle",
+            )
+            self._update_hide_mask_for_current_pos()
+            self._sync_motion_timer()
+
         if not self._low_disturbance:
             self._peek_timer.start(round(self.scheduler.rng.uniform(12.0, 24.0) * 1000))
         return placement
@@ -1089,38 +1358,81 @@ class PetWindow(QWidget):
         if self._hide_anchor in EDGE_ANCHORS and not self._low_disturbance and self.isVisible():
             self.peek_from_edge(auto_tuck_ms=2400)
 
-    def recall_from_hide(self, *, emit_interaction: bool = True) -> None:
-        """Recall cat from edge/corner hiding back onto the desktop."""
+    def recall_from_hide(
+        self,
+        *,
+        emit_interaction: bool = True,
+        animate: bool = True,
+    ) -> None:
+        """Recall cat from edge/corner hiding back onto the desktop with optional smooth step-out."""
         if self._hide_anchor is None:
             return
         anchor = self._hide_anchor
+        prev_peek = self._peek_progress
         self._clear_hide_state(persist=True, emit=False)
 
         avail = self._current_screen_geometry()
         ground_y = self._ground_y_for(avail)
+        walk_step_px = 72
         if anchor in (ANCHOR_LEFT_EDGE, ANCHOR_BOTTOM_LEFT):
-            target_x = avail.left() + 24
+            slide_out_x = avail.left() + 8
+            instant_x = avail.left() + 24
+            final_x = avail.left() + 24 + walk_step_px
+            walk_dir = "walk_right"
         else:
-            target_x = avail.right() - self.width() - 24
-        cx, cy = self._clamp_pos_to_rect(target_x, ground_y, avail)
-        self._set_position(cx, cy)
-        self._persist_position()
-        self.set_state("stand")
+            slide_out_x = avail.right() - self.width() - 8
+            instant_x = avail.right() - self.width() - 24
+            final_x = avail.right() - self.width() - 24 - walk_step_px
+            walk_dir = "walk_left"
+
+        slide_cx, slide_cy = self._clamp_pos_to_rect(slide_out_x, ground_y, avail)
+        instant_cx, instant_cy = self._clamp_pos_to_rect(instant_x, ground_y, avail)
+        final_cx, final_cy = self._clamp_pos_to_rect(final_x, ground_y, avail)
+
         self.hide_state_changed.emit("")
         if emit_interaction:
             self.user_interacted.emit("recall")
 
-        if self._low_disturbance:
-            self._dnd_return_timer.start(2200)
+        if not animate or self._low_disturbance or not self.isVisible() or self._scale_pct <= 0:
+            self._set_position(instant_cx, instant_cy)
+            self._persist_position()
+            self.set_state("stand")
+            if self._low_disturbance:
+                self._dnd_return_timer.start(2200)
+            else:
+                self.resume_autonomous_behavior()
+            return
+
+        self._recall_walk_target_x = float(final_cx)
+        self._recall_walk_dir = walk_dir
+        partially_offscreen = (
+            self._pos_x < float(avail.left())
+            or (self._pos_x + self.width()) > float(avail.right() + 1)
+        )
+        if partially_offscreen:
+            self._hide_approach_phase = "recall_sliding"
+            self._hide_slide_anim = _HideSlideAnim(
+                start_x=self._pos_x,
+                start_y=self._pos_y,
+                end_x=float(slide_cx),
+                end_y=float(slide_cy),
+                duration=0.18,
+                from_peek=prev_peek,
+                to_peek=0.0,
+                easing="out",
+                on_complete="recall_walk",
+            )
         else:
-            self.resume_autonomous_behavior()
+            self._hide_approach_phase = "recall_walking"
+            self.set_state(walk_dir)
+        self._sync_motion_timer()
 
     def reposition_for_screen_change(self) -> None:
         """Recompute edge/corner placement or clamp position after screen geometry changes."""
         if self._scale_pct <= 0:
             return
         if self._hide_anchor is not None:
-            self._reapply_hide_placement()
+            self.finish_hide_transition_immediately()
         else:
             avail = self._current_screen_geometry()
             cx, cy = self._clamp_pos_to_rect(self.x(), self.y(), avail)
@@ -1130,7 +1442,12 @@ class PetWindow(QWidget):
     # Block 07: Low-Disturbance Mode
     # ------------------------------------------------------------------
 
-    def _settle_for_low_disturbance(self, *, landed: bool = False) -> None:
+    def _settle_for_low_disturbance(
+        self,
+        *,
+        landed: bool = False,
+        animate: bool = True,
+    ) -> None:
         if not self._low_disturbance or self._scale_pct <= 0 or not self.isVisible():
             return
         if self._dragging or (not landed and self._current_state_name == "fall"):
@@ -1139,13 +1456,14 @@ class PetWindow(QWidget):
         self._pending_dnd_settle = False
         anchor = self._dnd_anchor or self._hide_anchor or self._default_nearest_anchor(prefer_corner=True)
         self._dnd_anchor = anchor
-        self.hide_at_anchor(anchor, persist=False, low_disturbance=True)
+        self.hide_at_anchor(anchor, persist=False, low_disturbance=True, animate=animate)
 
     def set_low_disturbance_mode(
         self,
         enabled: bool,
         *,
         settle_anchor: str | None = None,
+        animate: bool = True,
     ) -> None:
         """Toggle low-disturbance mode on this pet window."""
         flag = bool(enabled)
@@ -1153,10 +1471,12 @@ class PetWindow(QWidget):
         if flag:
             self.mouse_chase.handle_low_disturbance_changed(True)
             self.clear_social_override(wait_grounded_frame=False, resume_autonomous=False)
+            self._cancel_hide_transition()
             self._peek_timer.stop()
             self._peek_tuck_timer.stop()
             self._dnd_return_timer.stop()
             self._is_peeking = False
+            self._peek_progress = 0.0
             self._hearts.clear()
             self._behavior_timer.stop()
             self._autonomous_expiry_at = float("inf")
@@ -1173,7 +1493,7 @@ class PetWindow(QWidget):
             if self._dragging or self._current_state_name == "fall":
                 self._pending_dnd_settle = True
             else:
-                self._settle_for_low_disturbance()
+                self._settle_for_low_disturbance(animate=animate)
             self._sync_motion_timer()
             self.update()
         else:
@@ -1203,7 +1523,7 @@ class PetWindow(QWidget):
         if not self.isVisible():
             return (False, "当前猫咪已隐藏，请先显示到桌面再玩追鼠标小游戏。")
         if self._hide_anchor is not None:
-            self.recall_from_hide(emit_interaction=False)
+            self.recall_from_hide(emit_interaction=False, animate=False)
         self.clear_social_override(wait_grounded_frame=False, resume_autonomous=False)
         ok = self.mouse_chase.start()
         if ok:
@@ -1274,7 +1594,7 @@ class PetWindow(QWidget):
             self._autonomous_walk_target_x = None
         if self._scale_pct > 0 and self._pose_window_size(spec) != (self.width(), self.height()):
             self._resize_for_scale(keep_anchor=True)
-            if self._hide_anchor is not None:
+            if self._hide_anchor is not None and not self._hide_approach_phase:
                 self._reapply_hide_placement()
         self._frame_index = 0
         self._repeat_remaining = max(1, spec.repeat)
@@ -1316,6 +1636,8 @@ class PetWindow(QWidget):
             or bool(self._hearts)
             or self._social_override_active
             or self.mouse_chase.is_active
+            or bool(self._hide_approach_phase)
+            or self._hide_slide_anim is not None
         )
         if needs_motion and not self._motion_timer.isActive():
             self._motion_timer.start()
@@ -1414,6 +1736,7 @@ class PetWindow(QWidget):
 
     def pat(self) -> None:
         """Handle a gentle head pat interaction."""
+        self._cancel_hide_transition()
         self.pet_state.pat()
         self.save_state()
         self.pet_stats_changed.emit()
@@ -1421,12 +1744,17 @@ class PetWindow(QWidget):
         heart_count = 2 + affection_response_level(self.pet_state)
         self.spawn_hearts(count=heart_count)
         self.set_state("patpat", bubble_text=self.scheduler.pick_line("pat"))
+        self.patted.emit()
 
     def feed(self, snack_type: str = "fish") -> None:
         """Feed XiaoMi dried fish or cat treat."""
+        self._cancel_recall_transition()
         if snack_type == "treat":
             amount = 26
             line_key = "feed_treat"
+        elif snack_type == "cucumber":
+            amount = 14
+            line_key = "feed_cucumber"
         else:
             amount = 18
             line_key = "feed_fish"
@@ -1440,6 +1768,7 @@ class PetWindow(QWidget):
 
     def trigger_easter_egg(self, state_name: str | None = None) -> str:
         """Trigger a specific or random real-photo easter egg posture."""
+        self._cancel_recall_transition()
         if state_name is not None:
             chosen = state_name
             line = self.scheduler.pick_line(state_name)
@@ -1455,6 +1784,7 @@ class PetWindow(QWidget):
 
     def start_fall(self) -> None:
         """Enter gravity fall from the current window position."""
+        self._cancel_recall_transition()
         self.set_state("fall")
         self._fall_start_y = float(self.y())
         self._pos_x = float(self.x())
@@ -1462,8 +1792,114 @@ class PetWindow(QWidget):
         self._fall_vy = 0.0
         self._bounce_count = 0
 
+    def _step_hide_transition(self, dt: float, avail: QRect, ground_y: float) -> bool:
+        """Advance smooth walk-to-edge, slide-in, peek/tuck, and recall animations."""
+        phase = self._hide_approach_phase
+        if not phase and self._hide_slide_anim is None:
+            return False
+
+        if phase == "walking" and self._hide_anchor is not None:
+            target_x = self._hide_walk_target_x
+            if target_x is None:
+                self.finish_hide_transition_immediately()
+                return True
+            base_speed = abs(float(self._current_spec.move_vx)) if self._current_spec.move_vx else 45.0
+            walk_speed = max(110.0, base_speed * 2.2)
+            diff = target_x - self._pos_x
+            step = walk_speed * dt
+            if abs(diff) <= step + 1.0:
+                self._set_position(target_x, ground_y)
+                anchor = self._hide_anchor
+                target_state, use_dedicated = self._edge_hide_state_for(anchor)
+                self._hide_approach_phase = "sliding"
+                self._hide_walk_target_x = None
+                self.set_state(target_state)
+                placement = self._compute_hide_placement_for(
+                    anchor,
+                    peek=self._is_peeking,
+                    state_name=target_state,
+                    use_dedicated=use_dedicated,
+                    current_window_y=round(ground_y) if anchor in EDGE_ANCHORS else None,
+                )
+                self._last_hide_placement = placement
+                self._hide_slide_anim = _HideSlideAnim(
+                    start_x=self._pos_x,
+                    start_y=self._pos_y,
+                    end_x=float(placement.window_x),
+                    end_y=float(placement.window_y),
+                    duration=0.26,
+                    from_peek=0.0,
+                    to_peek=1.0 if self._is_peeking else 0.0,
+                    easing="out",
+                    on_complete="settle",
+                )
+                self._update_hide_mask_for_current_pos()
+            else:
+                direction = 1.0 if diff > 0 else -1.0
+                self._set_position(self._pos_x + direction * step, ground_y)
+            return True
+
+        if self._hide_slide_anim is not None:
+            anim = self._hide_slide_anim
+            anim.elapsed += dt
+            raw_t = 1.0 if anim.duration <= 1e-6 else min(1.0, anim.elapsed / anim.duration)
+            eased = ease_in_out_cubic(raw_t) if anim.easing == "in_out" else ease_out_cubic(raw_t)
+            nx = anim.start_x + (anim.end_x - anim.start_x) * eased
+            ny = anim.start_y + (anim.end_y - anim.start_y) * eased
+            self._peek_progress = anim.from_peek + (anim.to_peek - anim.from_peek) * eased
+            self._set_position(nx, ny)
+
+            if self._hide_anchor is not None:
+                self._update_hide_mask_for_current_pos()
+            self.update()
+
+            if raw_t >= 1.0 - 1e-6:
+                self._hide_slide_anim = None
+                self._peek_progress = anim.to_peek
+                if anim.on_complete == "recall_walk":
+                    self._hide_approach_phase = "recall_walking"
+                    walk_dir = self._recall_walk_dir or "walk_right"
+                    self.set_state(walk_dir)
+                else:
+                    self._hide_approach_phase = ""
+                    if self._hide_anchor is not None:
+                        self._reapply_hide_placement()
+            return True
+
+        if phase == "recall_walking":
+            target_x = self._recall_walk_target_x
+            if target_x is None:
+                self._cancel_hide_transition()
+                self.set_state("stand")
+                self.resume_autonomous_behavior()
+                return True
+            base_speed = abs(float(self._current_spec.move_vx)) if self._current_spec.move_vx else 45.0
+            walk_speed = max(72.0, base_speed * 1.4)
+            diff = target_x - self._pos_x
+            step = walk_speed * dt
+            if abs(diff) <= step + 1.0:
+                cx, cy = self._clamp_pos_to_rect(round(target_x), round(ground_y), avail)
+                self._cancel_hide_transition()
+                self._peek_progress = 0.0
+                self._set_position(cx, cy)
+                self._persist_position()
+                self.set_state("stand")
+                if self._low_disturbance:
+                    self._dnd_return_timer.start(2200)
+                else:
+                    self.resume_autonomous_behavior()
+            else:
+                direction = 1.0 if diff > 0 else -1.0
+                min_x = float(avail.left())
+                max_x = float(max(avail.left(), avail.right() + 1 - self.width()))
+                nx = max(min_x, min(max_x, self._pos_x + direction * step))
+                self._set_position(nx, ground_y)
+            return True
+
+        return False
+
     def step_physics(self, dt: float) -> None:
-        """Advance mouse chase, social/autonomous walking, gravity fall, and heart particles."""
+        """Advance mouse chase, hide transitions, social/autonomous walking, gravity fall, and hearts."""
         if dt <= 0:
             return
 
@@ -1472,6 +1908,8 @@ class PetWindow(QWidget):
 
         if self.mouse_chase.is_active:
             self.step_mouse_chase(dt)
+        elif self._step_hide_transition(dt, avail, ground_y):
+            pass
         elif self._current_state_name == "fall":
             self._fall_vy += GRAVITY_PX_PER_SEC2 * dt
             next_y = self._pos_y + self._fall_vy * dt
@@ -1707,6 +2145,7 @@ class PetWindow(QWidget):
             distance = math.hypot(delta.x(), delta.y())
             if not self._dragging and distance > DRAG_THRESHOLD_PX:
                 self._dragging = True
+                self._cancel_hide_transition()
                 if self._hide_anchor is not None:
                     self._clear_hide_state(persist=True, emit=True)
                 self.mouse_chase.handle_drag_started()
@@ -1743,6 +2182,7 @@ class PetWindow(QWidget):
             self._left_pressed = False
             if self._dragging:
                 self._dragging = False
+                self._cancel_hide_transition()
                 avail = self._current_screen_geometry()
                 avail_tuple = (avail.left(), avail.top(), avail.width(), avail.height())
                 metrics = get_manifest_silhouette(self.manifest, self._current_state_name)
@@ -1822,8 +2262,19 @@ class PetWindow(QWidget):
         if self._scale_pct > 0:
             pixmap = self._load_pixmap(self._current_spec, self._frame_index)
             if not pixmap.isNull():
-                draw_x, draw_y, _w, _h = self._draw_rect_for_spec(self._current_spec)
-                painter.drawPixmap(draw_x, draw_y, pixmap)
+                draw_x, draw_y, draw_w, draw_h = self._draw_rect_for_spec(self._current_spec)
+                tilt_deg = self.current_peek_tilt_degrees()
+                if abs(tilt_deg) > 1e-3:
+                    painter.save()
+                    cx = draw_x + draw_w * 0.5
+                    cy = draw_y + draw_h * 0.5
+                    painter.translate(cx, cy)
+                    painter.rotate(tilt_deg)
+                    painter.translate(-cx, -cy)
+                    painter.drawPixmap(draw_x, draw_y, pixmap)
+                    painter.restore()
+                else:
+                    painter.drawPixmap(draw_x, draw_y, pixmap)
 
             if self.mouse_chase.is_active:
                 self.mouse_chase.paint_overlay(painter)

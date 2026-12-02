@@ -391,6 +391,14 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }
                         },
+                        "🥒 黄瓜粒" to {
+                            requireRunningThen {
+                                PetOverlayService.sendCommand(this, PetOverlayService.ACTION_FEED) {
+                                    putExtra(PetOverlayService.EXTRA_PET_ID, manifest.petId)
+                                    putExtra(PetOverlayService.EXTRA_SNACK_TYPE, "cucumber")
+                                }
+                            }
+                        },
                         "🐾 追指尖" to {
                             launchTouchChaseFor(manifest.petId)
                         },

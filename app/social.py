@@ -28,7 +28,7 @@ logger = logging.getLogger("xiaomi_pet")
 
 SCAN_INTERVAL_MS = 250
 LEADER_WALK_TRIGGER_SEC = 1.0
-DEFAULT_COOLDOWN_RANGE: tuple[float, float] = (45.0, 90.0)
+DEFAULT_COOLDOWN_RANGE: tuple[float, float] = (20.0, 45.0)
 SAME_GROUND_BAND_Y_PX = 80.0
 
 FOLLOW_WALK_DURATION_RANGE: tuple[float, float] = (8.0, 16.0)
@@ -47,6 +47,43 @@ FEED_SPECTATE_APPROACH_SPEED_PX_PER_SEC = 72.0
 FEED_SPECTATE_ARRIVE_TOLERANCE_PX = 8.0
 FEED_SPECTATE_WATCH_DURATION_SEC = 4.0
 FEED_SPECTATE_APPROACH_TIMEOUT_SEC = 18.0
+FEED_SPECTATE_LICK_PROBABILITY = 0.35
+FEED_SPECTATE_LICK_DELAY_SEC = 0.5
+FEED_SPECTATE_LICK_DURATION_SEC = 1.5
+
+NUZZLE_TRIGGER_DIST_PX = 260.0
+NUZZLE_GAP_HEAD_RATIO = 0.5
+NUZZLE_MIN_GAP_HEAD_RATIO = 0.35
+NUZZLE_APPROACH_SPEED_PX_PER_SEC = 68.0
+NUZZLE_ARRIVE_TOLERANCE_PX = 8.0
+NUZZLE_DURATION_SEC = 3.0
+NUZZLE_APPROACH_TIMEOUT_SEC = 14.0
+
+GROUP_NAP_PROBABILITY = 0.55
+GROUP_NAP_GAP_HEAD_RATIO = 0.6
+GROUP_NAP_MIN_GAP_HEAD_RATIO = 0.45
+GROUP_NAP_APPROACH_SPEED_PX_PER_SEC = 64.0
+GROUP_NAP_DURATION_RANGE: tuple[float, float] = (20.0, 35.0)
+GROUP_NAP_APPROACH_TIMEOUT_SEC = 16.0
+NAP_TRIGGER_STATES: frozenset[str] = frozenset({"sleep", "easter_sploot"})
+
+JEALOUSY_WINDOW_SEC = 8.0
+JEALOUSY_PAT_THRESHOLD = 3
+JEALOUSY_SULK_DURATION_SEC = 2.5
+
+PLAY_CHASE_PROBABILITY = 0.35
+PLAY_CHASE_MIN_MOOD = 80
+PLAY_CHASE_MIN_FLOOR_WIDTH_PX = 420.0
+PLAY_CHASE_SPEED_MULTIPLIER = 1.45
+PLAY_CHASE_DURATION_RANGE: tuple[float, float] = (4.0, 6.0)
+PLAY_CHASE_EDGE_STOP_MARGIN_PX = 24.0
+
+PEEK_PLAY_INWARD_HEAD_RATIO = 1.2
+PEEK_PLAY_APPROACH_SPEED_PX_PER_SEC = 68.0
+PEEK_PLAY_PAUSE_SEC = 1.8
+PEEK_PLAY_APPROACH_TIMEOUT_SEC = 18.0
+EDGE_ANCHOR_LEFT = "left_edge"
+EDGE_ANCHOR_RIGHT = "right_edge"
 
 WALK_STATES: frozenset[str] = frozenset({"walk_left", "walk_right"})
 IDLE_PARTNER_STATES: frozenset[str] = frozenset(
@@ -83,7 +120,7 @@ class _WalkTrack:
 class SocialScene:
     """Metadata describing the currently active dual-cat social scene."""
 
-    kind: str  # "follow_walk" | "feed_spectate"
+    kind: str  # follow_walk | feed_spectate | nuzzle | group_nap | jealousy | play_chase | peek_play
     participants: tuple[str, ...]
     started_at: float
     ends_at: float
@@ -98,6 +135,11 @@ class SocialScene:
     follower_paused: bool = False
     last_speed_px_per_sec: float = 0.0
     last_target_x: float | None = None
+    nap_state: str = "sleep"
+    nap_duration_sec: float = 25.0
+    lick_rolled: bool = False
+    lick_until: float | None = None
+    peek_anchor: str = ""
 
 
 class SocialCoordinator(QObject):
@@ -118,6 +160,13 @@ class SocialCoordinator(QObject):
         follow_duration_range: tuple[float, float] = FOLLOW_WALK_DURATION_RANGE,
         follow_gap_head_ratio: float = FOLLOW_GAP_HEAD_RATIO_DEFAULT,
         feed_watch_duration_sec: float = FEED_SPECTATE_WATCH_DURATION_SEC,
+        feed_lick_probability: float = FEED_SPECTATE_LICK_PROBABILITY,
+        group_nap_probability: float = GROUP_NAP_PROBABILITY,
+        group_nap_duration_range: tuple[float, float] = GROUP_NAP_DURATION_RANGE,
+        play_chase_probability: float = PLAY_CHASE_PROBABILITY,
+        play_chase_duration_range: tuple[float, float] = PLAY_CHASE_DURATION_RANGE,
+        nuzzle_probability: float = 1.0,
+        peek_play_probability: float = 1.0,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -142,6 +191,21 @@ class SocialCoordinator(QObject):
             min(FOLLOW_GAP_HEAD_RATIO_MAX, float(follow_gap_head_ratio)),
         )
         self._feed_watch_duration_sec = max(0.5, float(feed_watch_duration_sec))
+        self._feed_lick_probability = max(0.0, min(1.0, float(feed_lick_probability)))
+        self._group_nap_probability = max(0.0, min(1.0, float(group_nap_probability)))
+        nap_low, nap_high = group_nap_duration_range
+        nap_low_f = max(1.0, float(nap_low))
+        nap_high_f = max(nap_low_f, float(nap_high))
+        self._group_nap_duration_range: tuple[float, float] = (nap_low_f, nap_high_f)
+
+        self._play_chase_probability = max(0.0, min(1.0, float(play_chase_probability)))
+        chase_low, chase_high = play_chase_duration_range
+        chase_low_f = max(1.0, float(chase_low))
+        chase_high_f = max(chase_low_f, float(chase_high))
+        self._play_chase_duration_range: tuple[float, float] = (chase_low_f, chase_high_f)
+
+        self._nuzzle_probability = max(0.0, min(1.0, float(nuzzle_probability)))
+        self._peek_play_probability = max(0.0, min(1.0, float(peek_play_probability)))
 
         cfg_dnd = bool(getattr(self._config, "low_disturbance_mode", False))
         self._low_disturbance: bool = cfg_dnd
@@ -150,6 +214,8 @@ class SocialCoordinator(QObject):
         self._active_scene: SocialScene | None = None
         self._cooldown_until: float | None = None
         self._walk_tracks: dict[str, _WalkTrack] = {}
+        self._pat_history: dict[str, list[float]] = {}
+        self._group_nap_checked_ids: set[str] = set()
         self._mouse_game_pets: set[str] = set()
         self._mouse_game_attr_seen_true: set[str] = set()
         self._paused_autonomous_pets: set[str] = set()
@@ -207,6 +273,8 @@ class SocialCoordinator(QObject):
         self._running = False
         self._timer.stop()
         self._walk_tracks.clear()
+        self._pat_history.clear()
+        self._group_nap_checked_ids.clear()
         self.abort_active_scene(reason="stopped", enter_cooldown=False)
         self._clear_all_overrides(resume_autonomous=False)
 
@@ -280,6 +348,36 @@ class SocialCoordinator(QObject):
     @staticmethod
     def _win_is_corner_hidden(win: Any) -> bool:
         return bool(getattr(win, "is_corner_hidden", False))
+
+    @staticmethod
+    def _win_hide_anchor(win: Any) -> str | None:
+        anchor = getattr(win, "hide_anchor", None)
+        if isinstance(anchor, str) and anchor:
+            return anchor
+        return None
+
+    @staticmethod
+    def _win_mood(win: Any) -> int | None:
+        pet_state = getattr(win, "pet_state", None)
+        if pet_state is None:
+            return None
+        mood = getattr(pet_state, "mood", None)
+        if mood is None:
+            return None
+        try:
+            return int(mood)
+        except (TypeError, ValueError):
+            return None
+
+    def _spawn_hearts_safe(self, win: Any, count: int = 2) -> None:
+        if self.low_disturbance_mode:
+            return
+        fn = getattr(win, "spawn_hearts", None)
+        if callable(fn):
+            try:
+                fn(count=count)
+            except TypeError:
+                fn(count)
 
     def _win_is_in_mouse_game(self, pet_id: str, win: Any) -> bool:
         attr_val = bool(getattr(win, "is_in_mouse_game", False))
@@ -468,6 +566,23 @@ class SocialCoordinator(QObject):
             return False
         return self._win_state(win) in IDLE_PARTNER_STATES
 
+    def _is_edge_hidden_peek_target(self, pet_id: str, win: Any) -> bool:
+        """Eligibility check exclusively for `peek_play` hidden partner."""
+        if win is None or self.low_disturbance_mode:
+            return False
+        if not self._win_is_visible(win) or not self._manager_is_pet_visible(pet_id):
+            return False
+        if self._win_effective_scale(win) <= 0.0:
+            return False
+        if self._win_is_dragging(win) or self._win_is_in_mouse_game(pet_id, win):
+            return False
+        if not self._win_is_edge_hidden(win) or self._win_is_corner_hidden(win):
+            return False
+        anchor = self._win_hide_anchor(win)
+        if anchor is not None and anchor not in (EDGE_ANCHOR_LEFT, EDGE_ANCHOR_RIGHT):
+            return False
+        return True
+
     @classmethod
     def _leader_room_ahead(cls, leader: Any, direction: str) -> float:
         avail = cls._win_screen_geometry(leader)
@@ -516,26 +631,53 @@ class SocialCoordinator(QObject):
 
         dnd = self.low_disturbance_mode
         if not immediate:
-            # Natural end: let partner settle cleanly (grounded walk frame if walking).
-            partner = self._get_window(scene.partner_id)
-            if partner is not None:
-                wait_grounded = scene.kind == "follow_walk" or (
-                    scene.kind == "feed_spectate" and scene.phase == "approaching"
-                )
-                resume_auto = not dnd and self._is_window_eligible(scene.partner_id, partner)
-                self._clear_override(
-                    scene.partner_id,
-                    partner,
-                    wait_grounded_frame=wait_grounded,
-                    resume_autonomous=resume_auto,
-                )
-                if resume_auto:
-                    self._resume_autonomous(scene.partner_id, partner)
+            # Natural end: let participants settle cleanly.
+            if scene.kind in ("nuzzle", "play_chase"):
+                for pid in scene.participants:
+                    win = self._get_window(pid)
+                    if win is None:
+                        self._paused_autonomous_pets.discard(pid)
+                        continue
+                    resume_auto = not dnd and self._is_window_eligible(pid, win)
+                    self._clear_override(
+                        pid,
+                        win,
+                        wait_grounded_frame=False,
+                        resume_autonomous=False,
+                    )
+                    if scene.kind == "nuzzle" and self._win_state(win) in ("patpat", "groom"):
+                        self._set_state_guarded(pid, win, "stand")
+                    if resume_auto:
+                        self._resume_autonomous(pid, win)
+                    else:
+                        self._paused_autonomous_pets.discard(pid)
+            else:
+                partner = self._get_window(scene.partner_id)
+                if partner is not None:
+                    wait_grounded = scene.kind == "follow_walk" or (
+                        scene.kind == "feed_spectate" and scene.phase == "approaching"
+                    )
+                    resume_auto = not dnd and self._is_window_eligible(scene.partner_id, partner)
+                    self._clear_override(
+                        scene.partner_id,
+                        partner,
+                        wait_grounded_frame=wait_grounded,
+                        resume_autonomous=resume_auto,
+                    )
+                    if scene.kind == "jealousy" and self._win_state(partner) == "sulk":
+                        self._set_state_guarded(scene.partner_id, partner, "stand")
+                    if (
+                        scene.kind == "feed_spectate"
+                        and self._win_state(partner) in ("feed", "beg")
+                    ):
+                        self._set_state_guarded(scene.partner_id, partner, "stand")
+                    if resume_auto:
+                        self._resume_autonomous(scene.partner_id, partner)
+                    else:
+                        self._paused_autonomous_pets.discard(scene.partner_id)
                 else:
                     self._paused_autonomous_pets.discard(scene.partner_id)
-            else:
-                self._paused_autonomous_pets.discard(scene.partner_id)
-            self._paused_autonomous_pets.discard(scene.primary_id)
+                self._paused_autonomous_pets.discard(scene.primary_id)
         else:
             # Immediate interruption: clear overrides immediately on BOTH participants.
             for pid in scene.participants:
@@ -555,6 +697,16 @@ class SocialCoordinator(QObject):
                     wait_grounded_frame=False,
                     resume_autonomous=can_resume,
                 )
+                if pid != acting_id and can_resume:
+                    st = self._win_state(win)
+                    if (scene.kind == "jealousy" and st == "sulk") or (
+                        scene.kind == "nuzzle" and st in ("patpat", "groom")
+                    ) or (
+                        scene.kind == "feed_spectate"
+                        and pid == scene.partner_id
+                        and st in ("feed", "beg")
+                    ):
+                        self._set_state_guarded(pid, win, "stand")
                 if can_resume:
                     self._resume_autonomous(pid, win)
                 else:
@@ -649,6 +801,8 @@ class SocialCoordinator(QObject):
         self._last_config_dnd = bool(getattr(self._config, "low_disturbance_mode", False))
         if flag:
             self._walk_tracks.clear()
+            self._pat_history.clear()
+            self._group_nap_checked_ids.clear()
             if self._active_scene is not None:
                 self._end_scene(
                     now=t,
@@ -701,6 +855,20 @@ class SocialCoordinator(QObject):
             # Repeated feed on the already-fed primary cat must NOT cancel partner's spectate.
             if scene is not None and scene.kind == "feed_spectate" and scene.primary_id == pet_id:
                 return
+        if reason == "pat":
+            if scene is not None and scene.kind == "jealousy":
+                if scene.primary_id == pet_id:
+                    return
+                if scene.partner_id == pet_id:
+                    self._walk_tracks.pop(pet_id, None)
+                    self._end_scene(
+                        now=t,
+                        reason="cheered_up",
+                        enter_cooldown=True,
+                        immediate=True,
+                        acting_id=pet_id,
+                    )
+                    return
         self._walk_tracks.pop(pet_id, None)
         if scene is not None and pet_id in scene.participants:
             self._end_scene(
@@ -741,11 +909,24 @@ class SocialCoordinator(QObject):
         else:
             self._walk_tracks.pop(pet_id, None)
 
+        if state_name not in NAP_TRIGGER_STATES:
+            self._group_nap_checked_ids.discard(pet_id)
+
         if pet_id in self._internal_state_guard:
             return
 
         scene = self._active_scene
-        if scene is None or pet_id not in scene.participants:
+        if scene is None:
+            if (
+                state_name in NAP_TRIGGER_STATES
+                and self.enabled
+                and not self.low_disturbance_mode
+                and not self.is_in_cooldown(t)
+            ):
+                self._try_start_group_nap_for(pet_id, state_name, t)
+            return
+
+        if pet_id not in scene.participants:
             return
 
         if state_name in HARD_INTERRUPT_STATES:
@@ -753,6 +934,26 @@ class SocialCoordinator(QObject):
                 scene.kind == "feed_spectate"
                 and pet_id == scene.primary_id
                 and state_name == "feed"
+            ):
+                return
+            if (
+                scene.kind == "feed_spectate"
+                and pet_id == scene.partner_id
+                and state_name == "feed"
+                and scene.lick_until is not None
+            ):
+                return
+            if scene.kind == "nuzzle" and scene.phase == "nuzzling" and state_name in ("patpat", "groom"):
+                return
+            if scene.kind == "jealousy":
+                if pet_id == scene.primary_id and state_name == "patpat":
+                    return
+                if pet_id == scene.partner_id and state_name == "sulk":
+                    return
+            if (
+                scene.kind == "peek_play"
+                and pet_id == scene.primary_id
+                and state_name in ("edge_peek_left", "edge_peek_right")
             ):
                 return
             self._end_scene(
@@ -802,6 +1003,86 @@ class SocialCoordinator(QObject):
                         acting_id=pet_id,
                     )
                 elif scene.phase == "watching" and state_name != "stand":
+                    if not (state_name == "feed" and scene.lick_until is not None):
+                        self._end_scene(
+                            now=t,
+                            reason=f"partner_state_{state_name}",
+                            enter_cooldown=True,
+                            immediate=True,
+                            acting_id=pet_id,
+                        )
+        elif scene.kind == "nuzzle":
+            if scene.phase == "approaching" and pet_id == scene.partner_id and state_name not in WALK_STATES:
+                self._end_scene(
+                    now=t,
+                    reason=f"partner_state_{state_name}",
+                    enter_cooldown=True,
+                    immediate=True,
+                    acting_id=pet_id,
+                )
+            elif scene.phase == "nuzzling" and state_name != "patpat":
+                self._end_scene(
+                    now=t,
+                    reason=f"nuzzle_state_{state_name}",
+                    enter_cooldown=True,
+                    immediate=True,
+                    acting_id=pet_id,
+                )
+        elif scene.kind == "group_nap":
+            if pet_id == scene.primary_id and state_name not in NAP_TRIGGER_STATES:
+                self._end_scene(
+                    now=t,
+                    reason="primary_woke_up",
+                    enter_cooldown=True,
+                    immediate=True,
+                    acting_id=pet_id,
+                )
+            elif pet_id == scene.partner_id:
+                if scene.phase == "approaching" and state_name not in WALK_STATES:
+                    self._end_scene(
+                        now=t,
+                        reason=f"partner_state_{state_name}",
+                        enter_cooldown=True,
+                        immediate=True,
+                        acting_id=pet_id,
+                    )
+                elif scene.phase == "napping" and state_name != scene.nap_state:
+                    self._end_scene(
+                        now=t,
+                        reason=f"partner_woke_{state_name}",
+                        enter_cooldown=True,
+                        immediate=True,
+                        acting_id=pet_id,
+                    )
+        elif scene.kind == "jealousy":
+            if pet_id == scene.partner_id and state_name != "sulk":
+                self._end_scene(
+                    now=t,
+                    reason=f"partner_state_{state_name}",
+                    enter_cooldown=True,
+                    immediate=True,
+                    acting_id=pet_id,
+                )
+        elif scene.kind == "play_chase":
+            if scene.phase == "chasing" and state_name != scene.direction:
+                self._end_scene(
+                    now=t,
+                    reason=f"chase_state_{state_name}",
+                    enter_cooldown=True,
+                    immediate=True,
+                    acting_id=pet_id,
+                )
+        elif scene.kind == "peek_play":
+            if pet_id == scene.partner_id:
+                if scene.phase == "approaching" and state_name not in WALK_STATES:
+                    self._end_scene(
+                        now=t,
+                        reason=f"partner_state_{state_name}",
+                        enter_cooldown=True,
+                        immediate=True,
+                        acting_id=pet_id,
+                    )
+                elif scene.phase == "peeking" and state_name != "stand":
                     self._end_scene(
                         now=t,
                         reason=f"partner_state_{state_name}",
@@ -815,8 +1096,15 @@ class SocialCoordinator(QObject):
     # ------------------------------------------------------------------
 
     @classmethod
-    def _compute_feed_approach_x(cls, partner: Any, feeder: Any) -> float | None:
-        """Find a spectate x outside feeder's visible body on the closer side with room."""
+    def _compute_adjacent_x(
+        cls,
+        partner: Any,
+        target: Any,
+        *,
+        desired_gap_ratio: float,
+        min_gap_ratio: float,
+    ) -> float | None:
+        """Find an x outside target's visible body on the closer side with room."""
         avail = cls._win_screen_geometry(partner)
         avail_left = float(avail.left())
         avail_right = float(avail.right() + 1)
@@ -827,17 +1115,17 @@ class SocialCoordinator(QObject):
         min_win_x = avail_left
         max_win_x = avail_right - partner_w
 
-        f_left, _, f_right, _ = cls._win_body_bounds(feeder)
+        f_left, _, f_right, _ = cls._win_body_bounds(target)
         p_left, _, p_right, _ = cls._win_body_bounds(partner)
         p_x = float(partner.x())
         p_left_offset = p_left - p_x
         p_right_offset = p_right - p_x
 
-        avg_head_w = 0.5 * (cls._win_head_width(feeder) + cls._win_head_width(partner))
-        desired_gap = FEED_SPECTATE_GAP_HEAD_RATIO_DEFAULT * avg_head_w
-        min_gap = FEED_SPECTATE_GAP_HEAD_RATIO_MIN * avg_head_w
+        avg_head_w = 0.5 * (cls._win_head_width(target) + cls._win_head_width(partner))
+        desired_gap = desired_gap_ratio * avg_head_w
+        min_gap = min_gap_ratio * avg_head_w
 
-        # Candidate on the LEFT of feeder: partner body right <= f_left - gap
+        # Candidate on the LEFT of target: partner body right <= f_left - gap
         raw_left_x = (f_left - desired_gap) - p_right_offset
         cand_left_x = max(min_win_x, min(max_win_x, raw_left_x))
         left_body_left = cand_left_x + p_left_offset
@@ -848,7 +1136,7 @@ class SocialCoordinator(QObject):
             and left_gap >= min_gap - 1.0
         )
 
-        # Candidate on the RIGHT of feeder: partner body left >= f_right + gap
+        # Candidate on the RIGHT of target: partner body left >= f_right + gap
         raw_right_x = (f_right + desired_gap) - p_left_offset
         cand_right_x = max(min_win_x, min(max_win_x, raw_right_x))
         right_body_left = cand_right_x + p_left_offset
@@ -874,6 +1162,48 @@ class SocialCoordinator(QObject):
         if left_valid:
             return cand_left_x
         return None
+
+    @classmethod
+    def _compute_feed_approach_x(cls, partner: Any, feeder: Any) -> float | None:
+        """Find a spectate x outside feeder's visible body on the closer side with room."""
+        return cls._compute_adjacent_x(
+            partner,
+            feeder,
+            desired_gap_ratio=FEED_SPECTATE_GAP_HEAD_RATIO_DEFAULT,
+            min_gap_ratio=FEED_SPECTATE_GAP_HEAD_RATIO_MIN,
+        )
+
+    def _apply_approach_walk(
+        self,
+        scene: SocialScene,
+        partner: Any,
+        *,
+        max_speed: float,
+        arrive_tol: float = FEED_SPECTATE_ARRIVE_TOLERANCE_PX,
+    ) -> None:
+        if scene.approach_x is None:
+            return
+        dist = scene.approach_x - float(partner.x())
+        direction = "walk_right" if dist >= 0.0 else "walk_left"
+        scene.direction = direction
+
+        abs_dist = abs(dist)
+        decel_dist = 48.0
+        if abs_dist >= decel_dist:
+            speed = max_speed
+        else:
+            ratio = max(0.0, (abs_dist - arrive_tol) / max(1.0, decel_dist - arrive_tol))
+            speed = FOLLOW_MIN_SPEED_PX_PER_SEC + (max_speed - FOLLOW_MIN_SPEED_PX_PER_SEC) * ratio
+
+        scene.last_speed_px_per_sec = speed
+        scene.last_target_x = scene.approach_x
+        self._set_walk_override(
+            scene.partner_id,
+            partner,
+            direction,
+            speed,
+            scene.approach_x,
+        )
 
     def _enter_feed_watching_phase(self, scene: SocialScene, partner: Any, now: float) -> None:
         was_walking = (
@@ -1381,14 +1711,15 @@ class SocialCoordinator(QObject):
 
         partner_state = self._win_state(partner)
         if partner_state in HARD_INTERRUPT_STATES:
-            self._end_scene(
-                now=now,
-                reason=f"partner_state_{partner_state}",
-                enter_cooldown=True,
-                immediate=True,
-                acting_id=scene.partner_id,
-            )
-            return
+            if not (partner_state == "feed" and scene.lick_until is not None):
+                self._end_scene(
+                    now=now,
+                    reason=f"partner_state_{partner_state}",
+                    enter_cooldown=True,
+                    immediate=True,
+                    acting_id=scene.partner_id,
+                )
+                return
         feeder_state = self._win_state(feeder)
         if feeder_state in HARD_INTERRUPT_STATES and feeder_state != "feed":
             self._end_scene(
@@ -1427,6 +1758,32 @@ class SocialCoordinator(QObject):
                 return
             self._apply_feed_approach_override(scene, partner)
         elif scene.phase == "watching":
+            if scene.lick_until is not None and now >= scene.lick_until:
+                scene.lick_until = None
+                if self._win_state(partner) == "feed":
+                    self._set_state_guarded(
+                        scene.partner_id,
+                        partner,
+                        "stand",
+                        autonomous_duration_sec=max(1.0, scene.ends_at - now + 1.0),
+                    )
+            elif (
+                not scene.lick_rolled
+                and scene.watch_started_at is not None
+                and now >= scene.watch_started_at + FEED_SPECTATE_LICK_DELAY_SEC
+                and feeder_state == "feed"
+                and now < scene.ends_at - 0.25
+            ):
+                scene.lick_rolled = True
+                if self._rng.random() < self._feed_lick_probability:
+                    scene.lick_until = min(scene.ends_at, now + FEED_SPECTATE_LICK_DURATION_SEC)
+                    self._set_state_guarded(
+                        scene.partner_id,
+                        partner,
+                        "feed",
+                        autonomous_duration_sec=FEED_SPECTATE_LICK_DURATION_SEC + 1.0,
+                    )
+
             if now >= scene.ends_at:
                 self._end_scene(
                     now=now,
@@ -1436,11 +1793,906 @@ class SocialCoordinator(QObject):
                 )
 
     # ------------------------------------------------------------------
+    # Scene 3: Nuzzle (贴贴蹭蹭)
+    # ------------------------------------------------------------------
+
+    def _is_pending_follow_walk_pair(self, win_a: Any, win_b: Any) -> bool:
+        """Return True if either cat is walking away from an eligible idle partner behind it."""
+        for walker, other in ((win_a, win_b), (win_b, win_a)):
+            w_state = self._win_state(walker)
+            o_state = self._win_state(other)
+            if w_state in WALK_STATES and o_state in IDLE_PARTNER_STATES:
+                min_room = max(60.0, self._win_head_width(walker) * 1.5)
+                if (
+                    self._is_partner_behind_leader(walker, other, w_state)
+                    and self._leader_room_ahead(walker, w_state) >= min_room
+                ):
+                    return True
+        return False
+
+    def _try_scan_nuzzle(self, now: float) -> bool:
+        windows = self._iter_windows()
+        if len(windows) < 2:
+            return False
+
+        eligible_states = IDLE_PARTNER_STATES | WALK_STATES
+        best: tuple[float, str, Any, str, Any, float] | None = None
+
+        for i in range(len(windows)):
+            id_a, win_a = windows[i]
+            if not self._is_window_eligible(id_a, win_a):
+                continue
+            state_a = self._win_state(win_a)
+            if state_a not in eligible_states:
+                continue
+            a_left, _, a_right, _ = self._win_body_bounds(win_a)
+            a_center = (a_left + a_right) * 0.5
+
+            for j in range(i + 1, len(windows)):
+                id_b, win_b = windows[j]
+                if not self._is_window_eligible(id_b, win_b):
+                    continue
+                state_b = self._win_state(win_b)
+                if state_b not in eligible_states:
+                    continue
+                if not self._same_screen(win_a, win_b) or not self._same_ground_band(win_a, win_b):
+                    continue
+
+                b_left, _, b_right, _ = self._win_body_bounds(win_b)
+                b_center = (b_left + b_right) * 0.5
+                dist = abs(a_center - b_center)
+                if dist > NUZZLE_TRIGGER_DIST_PX:
+                    continue
+                if self._is_pending_follow_walk_pair(win_a, win_b):
+                    continue
+
+                # Prefer an idle cat as primary (stationary) and the other as partner.
+                if state_a in WALK_STATES and state_b in IDLE_PARTNER_STATES:
+                    primary_id, primary_win, partner_id, partner_win = id_b, win_b, id_a, win_a
+                else:
+                    primary_id, primary_win, partner_id, partner_win = id_a, win_a, id_b, win_b
+
+                approach_x = self._compute_adjacent_x(
+                    partner_win,
+                    primary_win,
+                    desired_gap_ratio=NUZZLE_GAP_HEAD_RATIO,
+                    min_gap_ratio=NUZZLE_MIN_GAP_HEAD_RATIO,
+                )
+                if approach_x is None:
+                    continue
+                if best is None or dist < best[0]:
+                    best = (dist, primary_id, primary_win, partner_id, partner_win, approach_x)
+
+        if best is None:
+            return False
+        if self._rng.random() >= self._nuzzle_probability:
+            return False
+
+        _, primary_id, primary_win, partner_id, partner_win, approach_x = best
+        scene = SocialScene(
+            kind="nuzzle",
+            participants=(primary_id, partner_id),
+            started_at=now,
+            ends_at=now + NUZZLE_APPROACH_TIMEOUT_SEC,
+            primary_id=primary_id,
+            partner_id=partner_id,
+            phase="approaching",
+            approach_x=approach_x,
+        )
+        self._active_scene = scene
+        self._pause_autonomous(primary_id, primary_win)
+        self._pause_autonomous(partner_id, partner_win)
+        if self._win_state(primary_win) in WALK_STATES:
+            self._clear_override(
+                primary_id,
+                primary_win,
+                wait_grounded_frame=False,
+                resume_autonomous=False,
+            )
+            if self._win_state(primary_win) != "stand":
+                self._set_state_guarded(primary_id, primary_win, "stand")
+
+        if abs(float(partner_win.x()) - approach_x) <= NUZZLE_ARRIVE_TOLERANCE_PX:
+            self._enter_nuzzle_purring_phase(scene, primary_win, partner_win, now)
+        else:
+            self._apply_approach_walk(
+                scene,
+                partner_win,
+                max_speed=NUZZLE_APPROACH_SPEED_PX_PER_SEC,
+                arrive_tol=NUZZLE_ARRIVE_TOLERANCE_PX,
+            )
+
+        self.scene_started.emit(scene.kind, scene.participants)
+        return True
+
+    def _enter_nuzzle_purring_phase(
+        self,
+        scene: SocialScene,
+        primary_win: Any,
+        partner_win: Any,
+        now: float,
+    ) -> None:
+        scene.phase = "nuzzling"
+        scene.ends_at = now + NUZZLE_DURATION_SEC
+        scene.last_speed_px_per_sec = 0.0
+        self._clear_override(
+            scene.partner_id,
+            partner_win,
+            wait_grounded_frame=False,
+            resume_autonomous=False,
+        )
+        partner_nuzzle_state = "patpat"
+        p_manifest = getattr(partner_win, "manifest", None)
+        if p_manifest is not None and callable(getattr(p_manifest, "has_state", None)) and p_manifest.has_state("groom"):
+            partner_nuzzle_state = "groom"
+        self._set_state_guarded(
+            scene.primary_id,
+            primary_win,
+            "patpat",
+            autonomous_duration_sec=NUZZLE_DURATION_SEC + 1.0,
+        )
+        self._set_state_guarded(
+            scene.partner_id,
+            partner_win,
+            partner_nuzzle_state,
+            autonomous_duration_sec=NUZZLE_DURATION_SEC + 1.0,
+        )
+        self._spawn_hearts_safe(primary_win, count=2)
+        self._spawn_hearts_safe(partner_win, count=2)
+
+    def _update_active_nuzzle(self, scene: SocialScene, now: float) -> None:
+        primary = self._get_window(scene.primary_id)
+        partner = self._get_window(scene.partner_id)
+        if primary is None or partner is None:
+            self._end_scene(now=now, reason="participant_missing", enter_cooldown=True, immediate=True)
+            return
+
+        if not self._is_window_eligible(scene.primary_id, primary):
+            self._end_scene(
+                now=now,
+                reason="primary_unavailable",
+                enter_cooldown=True,
+                immediate=True,
+                acting_id=scene.primary_id,
+            )
+            return
+        if not self._is_window_eligible(scene.partner_id, partner):
+            self._end_scene(
+                now=now,
+                reason="partner_unavailable",
+                enter_cooldown=True,
+                immediate=True,
+                acting_id=scene.partner_id,
+            )
+            return
+
+        if not self._same_screen(primary, partner) or not self._same_ground_band(primary, partner):
+            self._end_scene(now=now, reason="screen_changed", enter_cooldown=True, immediate=True)
+            return
+
+        p_state = self._win_state(primary)
+        q_state = self._win_state(partner)
+        allowed_hard = {"patpat"} if scene.phase == "nuzzling" else set()
+        if p_state in HARD_INTERRUPT_STATES and p_state not in allowed_hard:
+            self._end_scene(
+                now=now,
+                reason=f"primary_state_{p_state}",
+                enter_cooldown=True,
+                immediate=True,
+                acting_id=scene.primary_id,
+            )
+            return
+        if q_state in HARD_INTERRUPT_STATES and q_state not in allowed_hard:
+            self._end_scene(
+                now=now,
+                reason=f"partner_state_{q_state}",
+                enter_cooldown=True,
+                immediate=True,
+                acting_id=scene.partner_id,
+            )
+            return
+
+        if scene.phase == "approaching":
+            if scene.approach_x is None or abs(float(partner.x()) - scene.approach_x) <= NUZZLE_ARRIVE_TOLERANCE_PX:
+                self._enter_nuzzle_purring_phase(scene, primary, partner, now)
+                return
+            if now >= scene.ends_at:
+                self._end_scene(now=now, reason="approach_timeout", enter_cooldown=True, immediate=False)
+                return
+            self._apply_approach_walk(
+                scene,
+                partner,
+                max_speed=NUZZLE_APPROACH_SPEED_PX_PER_SEC,
+                arrive_tol=NUZZLE_ARRIVE_TOLERANCE_PX,
+            )
+        elif scene.phase == "nuzzling":
+            if now >= scene.ends_at:
+                self._end_scene(now=now, reason="completed", enter_cooldown=True, immediate=False)
+
+    # ------------------------------------------------------------------
+    # Scene 4: Group Nap (挨着一起打盹)
+    # ------------------------------------------------------------------
+
+    def _try_start_group_nap_for(self, sleeper_id: str, sleeper_state: str, now: float) -> bool:
+        if sleeper_id in self._group_nap_checked_ids:
+            return False
+        if not self.enabled or self.low_disturbance_mode:
+            return False
+        if self._active_scene is not None or self.is_in_cooldown(now):
+            return False
+
+        sleeper = self._get_window(sleeper_id)
+        if sleeper is None or not self._is_window_eligible(sleeper_id, sleeper):
+            return False
+        if self._win_state(sleeper) not in NAP_TRIGGER_STATES:
+            return False
+
+        s_left, _, s_right, _ = self._win_body_bounds(sleeper)
+        s_center = (s_left + s_right) * 0.5
+
+        best: tuple[float, str, Any, float] | None = None
+        for pid, win in self._iter_windows():
+            if pid == sleeper_id:
+                continue
+            if not self._is_partner_idle(pid, win):
+                continue
+            if not self._same_screen(sleeper, win) or not self._same_ground_band(sleeper, win):
+                continue
+            approach_x = self._compute_adjacent_x(
+                win,
+                sleeper,
+                desired_gap_ratio=GROUP_NAP_GAP_HEAD_RATIO,
+                min_gap_ratio=GROUP_NAP_MIN_GAP_HEAD_RATIO,
+            )
+            if approach_x is None:
+                continue
+            p_left, _, p_right, _ = self._win_body_bounds(win)
+            dist = abs(((p_left + p_right) * 0.5) - s_center)
+            if best is None or dist < best[0]:
+                best = (dist, pid, win, approach_x)
+
+        if best is None:
+            return False
+
+        self._group_nap_checked_ids.add(sleeper_id)
+        if self._rng.random() >= self._group_nap_probability:
+            return False
+
+        _, partner_id, partner_win, approach_x = best
+        nap_state = "easter_sploot" if sleeper_state == "easter_sploot" else "sleep"
+        nap_duration = self._rng.uniform(*self._group_nap_duration_range)
+        scene = SocialScene(
+            kind="group_nap",
+            participants=(sleeper_id, partner_id),
+            started_at=now,
+            ends_at=now + GROUP_NAP_APPROACH_TIMEOUT_SEC,
+            primary_id=sleeper_id,
+            partner_id=partner_id,
+            phase="approaching",
+            approach_x=approach_x,
+            nap_state=nap_state,
+            nap_duration_sec=nap_duration,
+        )
+        self._active_scene = scene
+        self._pause_autonomous(partner_id, partner_win)
+
+        if abs(float(partner_win.x()) - approach_x) <= FEED_SPECTATE_ARRIVE_TOLERANCE_PX:
+            self._enter_group_nap_sleeping_phase(scene, partner_win, now)
+        else:
+            self._apply_approach_walk(
+                scene,
+                partner_win,
+                max_speed=GROUP_NAP_APPROACH_SPEED_PX_PER_SEC,
+            )
+
+        self.scene_started.emit(scene.kind, scene.participants)
+        return True
+
+    def _try_scan_group_nap(self, now: float) -> bool:
+        for pid, win in self._iter_windows():
+            state = self._win_state(win)
+            if state not in NAP_TRIGGER_STATES:
+                self._group_nap_checked_ids.discard(pid)
+                continue
+            if self._try_start_group_nap_for(pid, state, now):
+                return True
+        return False
+
+    def _enter_group_nap_sleeping_phase(
+        self,
+        scene: SocialScene,
+        partner_win: Any,
+        now: float,
+    ) -> None:
+        scene.phase = "napping"
+        scene.ends_at = now + scene.nap_duration_sec
+        scene.last_speed_px_per_sec = 0.0
+        self._clear_override(
+            scene.partner_id,
+            partner_win,
+            wait_grounded_frame=False,
+            resume_autonomous=False,
+        )
+        self._set_state_guarded(
+            scene.partner_id,
+            partner_win,
+            scene.nap_state,
+            autonomous_duration_sec=scene.nap_duration_sec + 1.0,
+        )
+
+    def _update_active_group_nap(self, scene: SocialScene, now: float) -> None:
+        sleeper = self._get_window(scene.primary_id)
+        partner = self._get_window(scene.partner_id)
+        if sleeper is None or partner is None:
+            self._end_scene(now=now, reason="participant_missing", enter_cooldown=True, immediate=True)
+            return
+
+        if not self._is_window_eligible(scene.primary_id, sleeper):
+            self._end_scene(
+                now=now,
+                reason="sleeper_unavailable",
+                enter_cooldown=True,
+                immediate=True,
+                acting_id=scene.primary_id,
+            )
+            return
+        if not self._is_window_eligible(scene.partner_id, partner):
+            self._end_scene(
+                now=now,
+                reason="partner_unavailable",
+                enter_cooldown=True,
+                immediate=True,
+                acting_id=scene.partner_id,
+            )
+            return
+
+        if self._win_state(sleeper) not in NAP_TRIGGER_STATES:
+            self._end_scene(
+                now=now,
+                reason="primary_woke_up",
+                enter_cooldown=True,
+                immediate=True,
+                acting_id=scene.primary_id,
+            )
+            return
+        if not self._same_screen(sleeper, partner) or not self._same_ground_band(sleeper, partner):
+            self._end_scene(now=now, reason="screen_changed", enter_cooldown=True, immediate=True)
+            return
+
+        partner_state = self._win_state(partner)
+        if partner_state in HARD_INTERRUPT_STATES:
+            self._end_scene(
+                now=now,
+                reason=f"partner_state_{partner_state}",
+                enter_cooldown=True,
+                immediate=True,
+                acting_id=scene.partner_id,
+            )
+            return
+
+        if scene.phase == "approaching":
+            if scene.approach_x is None or abs(float(partner.x()) - scene.approach_x) <= FEED_SPECTATE_ARRIVE_TOLERANCE_PX:
+                self._enter_group_nap_sleeping_phase(scene, partner, now)
+                return
+            if now >= scene.ends_at:
+                self._end_scene(now=now, reason="approach_timeout", enter_cooldown=True, immediate=False)
+                return
+            self._apply_approach_walk(
+                scene,
+                partner,
+                max_speed=GROUP_NAP_APPROACH_SPEED_PX_PER_SEC,
+            )
+        elif scene.phase == "napping":
+            if partner_state != scene.nap_state:
+                self._end_scene(
+                    now=now,
+                    reason=f"partner_woke_{partner_state}",
+                    enter_cooldown=True,
+                    immediate=True,
+                    acting_id=scene.partner_id,
+                )
+                return
+            if now >= scene.ends_at:
+                self._end_scene(now=now, reason="completed", enter_cooldown=True, immediate=False)
+
+    # ------------------------------------------------------------------
+    # Scene 5: Jealousy (吃醋生闷气)
+    # ------------------------------------------------------------------
+
+    def on_pet_patted(self, pet_id: str, now: float | None = None) -> bool:
+        """Track head pats and trigger neglected-partner `jealousy` sulk, or cheer up a sulking cat."""
+        t = self._resolve_now(now)
+        if not self.enabled or self.low_disturbance_mode:
+            return False
+
+        # If the user pats the sulking cat, immediately cheer it up & hand control to pat()!
+        scene = self._active_scene
+        if scene is not None and scene.kind == "jealousy":
+            if pet_id == scene.partner_id:
+                self._pat_history.pop(pet_id, None)
+                self._end_scene(
+                    now=t,
+                    reason="cheered_up",
+                    enter_cooldown=True,
+                    immediate=True,
+                    acting_id=pet_id,
+                )
+                return False
+            if pet_id == scene.primary_id:
+                return True
+
+        history = [ts for ts in self._pat_history.get(pet_id, []) if (t - ts) <= JEALOUSY_WINDOW_SEC]
+        history.append(t)
+        self._pat_history[pet_id] = history
+
+        if len(history) < JEALOUSY_PAT_THRESHOLD:
+            return False
+
+        if self._active_scene is not None:
+            return False
+
+        patted_win = self._get_window(pet_id)
+        if patted_win is None or not self._is_window_eligible(pet_id, patted_win):
+            return False
+
+        p_left, _, p_right, _ = self._win_body_bounds(patted_win)
+        p_center = (p_left + p_right) * 0.5
+
+        best: tuple[float, str, Any] | None = None
+        for pid, win in self._iter_windows():
+            if pid == pet_id:
+                continue
+            if not self._is_partner_idle(pid, win):
+                continue
+            if not self._same_screen(patted_win, win):
+                continue
+            o_left, _, o_right, _ = self._win_body_bounds(win)
+            dist = abs(((o_left + o_right) * 0.5) - p_center)
+            if best is None or dist < best[0]:
+                best = (dist, pid, win)
+
+        if best is None:
+            return False
+
+        self._pat_history[pet_id] = []
+        _, partner_id, partner_win = best
+        jealousy_scene = SocialScene(
+            kind="jealousy",
+            participants=(pet_id, partner_id),
+            started_at=t,
+            ends_at=t + JEALOUSY_SULK_DURATION_SEC,
+            primary_id=pet_id,
+            partner_id=partner_id,
+            phase="sulking",
+        )
+        self._active_scene = jealousy_scene
+        self._pause_autonomous(partner_id, partner_win)
+        self._set_state_guarded(
+            partner_id,
+            partner_win,
+            "sulk",
+            auto_return_sec=JEALOUSY_SULK_DURATION_SEC + 0.5,
+            autonomous_duration_sec=JEALOUSY_SULK_DURATION_SEC + 1.0,
+        )
+        self.scene_started.emit(jealousy_scene.kind, jealousy_scene.participants)
+        return True
+
+    def _update_active_jealousy(self, scene: SocialScene, now: float) -> None:
+        primary = self._get_window(scene.primary_id)
+        partner = self._get_window(scene.partner_id)
+        if primary is None or partner is None:
+            self._end_scene(now=now, reason="participant_missing", enter_cooldown=True, immediate=True)
+            return
+        if not self._is_window_eligible(scene.partner_id, partner):
+            self._end_scene(
+                now=now,
+                reason="partner_unavailable",
+                enter_cooldown=True,
+                immediate=True,
+                acting_id=scene.partner_id,
+            )
+            return
+        if not self._is_window_eligible(scene.primary_id, primary):
+            self._end_scene(
+                now=now,
+                reason="primary_unavailable",
+                enter_cooldown=True,
+                immediate=True,
+                acting_id=scene.primary_id,
+            )
+            return
+        if self._win_state(partner) != "sulk":
+            self._end_scene(
+                now=now,
+                reason=f"partner_state_{self._win_state(partner)}",
+                enter_cooldown=True,
+                immediate=True,
+                acting_id=scene.partner_id,
+            )
+            return
+        if now >= scene.ends_at:
+            self._end_scene(now=now, reason="completed", enter_cooldown=True, immediate=False)
+
+    # ------------------------------------------------------------------
+    # Scene 6: Play Chase (高心情追跑玩耍)
+    # ------------------------------------------------------------------
+
+    def _try_scan_play_chase(self, now: float) -> bool:
+        windows = self._iter_windows()
+        if len(windows) < 2:
+            return False
+
+        candidates: list[tuple[str, Any, str, Any, str]] = []
+        for i in range(len(windows)):
+            id_a, win_a = windows[i]
+            if not self._is_partner_idle(id_a, win_a):
+                continue
+            mood_a = self._win_mood(win_a)
+            if mood_a is None or mood_a < PLAY_CHASE_MIN_MOOD:
+                continue
+
+            avail = self._win_screen_geometry(win_a)
+            if float(avail.width()) < PLAY_CHASE_MIN_FLOOR_WIDTH_PX:
+                continue
+
+            for j in range(i + 1, len(windows)):
+                id_b, win_b = windows[j]
+                if not self._is_partner_idle(id_b, win_b):
+                    continue
+                mood_b = self._win_mood(win_b)
+                if mood_b is None or mood_b < PLAY_CHASE_MIN_MOOD:
+                    continue
+                if not self._same_screen(win_a, win_b) or not self._same_ground_band(win_a, win_b):
+                    continue
+
+                a_left, _, a_right, _ = self._win_body_bounds(win_a)
+                b_left, _, b_right, _ = self._win_body_bounds(win_b)
+                room_left = min(a_left, b_left) - float(avail.left())
+                room_right = float(avail.right() + 1) - max(a_right, b_right)
+                direction = "walk_right" if room_right >= room_left else "walk_left"
+
+                a_center = (a_left + a_right) * 0.5
+                b_center = (b_left + b_right) * 0.5
+                if direction == "walk_right":
+                    leader_id, leader_win, chaser_id, chaser_win = (
+                        (id_a, win_a, id_b, win_b) if a_center >= b_center else (id_b, win_b, id_a, win_a)
+                    )
+                else:
+                    leader_id, leader_win, chaser_id, chaser_win = (
+                        (id_a, win_a, id_b, win_b) if a_center <= b_center else (id_b, win_b, id_a, win_a)
+                    )
+
+                if self._leader_room_ahead(leader_win, direction) < 80.0:
+                    alt_dir = "walk_left" if direction == "walk_right" else "walk_right"
+                    leader_id, leader_win, chaser_id, chaser_win = chaser_id, chaser_win, leader_id, leader_win
+                    if self._leader_room_ahead(leader_win, alt_dir) < 80.0:
+                        continue
+                    direction = alt_dir
+
+                candidates.append((leader_id, leader_win, chaser_id, chaser_win, direction))
+
+        if not candidates:
+            return False
+        if self._rng.random() >= self._play_chase_probability:
+            return False
+
+        leader_id, leader_win, chaser_id, chaser_win, direction = candidates[0]
+        duration = self._rng.uniform(*self._play_chase_duration_range)
+        avg_head_w = 0.5 * (self._win_head_width(leader_win) + self._win_head_width(chaser_win))
+        scene = SocialScene(
+            kind="play_chase",
+            participants=(leader_id, chaser_id),
+            started_at=now,
+            ends_at=now + duration,
+            primary_id=leader_id,
+            partner_id=chaser_id,
+            direction=direction,
+            phase="chasing",
+            target_gap_px=avg_head_w * 0.7,
+        )
+        self._active_scene = scene
+        self._pause_autonomous(leader_id, leader_win)
+        self._pause_autonomous(chaser_id, chaser_win)
+        self._update_play_chase_overrides(scene, leader_win, chaser_win)
+        self.scene_started.emit(scene.kind, scene.participants)
+        return True
+
+    def _update_play_chase_overrides(
+        self,
+        scene: SocialScene,
+        leader: Any,
+        chaser: Any,
+    ) -> None:
+        base_speed = self._estimate_walk_speed(leader)
+        leader_speed = max(55.0, min(145.0, base_speed * PLAY_CHASE_SPEED_MULTIPLIER))
+        avail = self._win_screen_geometry(leader)
+        if scene.direction == "walk_right":
+            leader_target = float(max(avail.left(), avail.right() + 1 - leader.width()))
+        else:
+            leader_target = float(avail.left())
+
+        self._set_walk_override(
+            scene.primary_id,
+            leader,
+            scene.direction,
+            leader_speed,
+            leader_target,
+        )
+
+        desired_x, forward_dist = self._compute_follow_target(
+            leader,
+            chaser,
+            scene.direction,
+            scene.target_gap_px,
+        )
+        chaser_speed = (
+            min(150.0, leader_speed * 1.05)
+            if forward_dist > 16.0
+            else max(FOLLOW_MIN_SPEED_PX_PER_SEC, leader_speed * 0.8)
+        )
+        scene.last_speed_px_per_sec = chaser_speed
+        scene.last_target_x = desired_x
+        self._set_walk_override(
+            scene.partner_id,
+            chaser,
+            scene.direction,
+            chaser_speed,
+            desired_x,
+        )
+
+    def _finish_play_chase_flop(
+        self,
+        scene: SocialScene,
+        leader: Any,
+        chaser: Any,
+        now: float,
+    ) -> None:
+        flop_pose = self._rng.choice(("easter_sploot", "easter_belly"))
+        for pid, win in ((scene.primary_id, leader), (scene.partner_id, chaser)):
+            self._clear_override(pid, win, wait_grounded_frame=False, resume_autonomous=False)
+            chosen = flop_pose
+            manifest = getattr(win, "manifest", None)
+            if manifest is not None and callable(getattr(manifest, "has_state", None)):
+                if not manifest.has_state(chosen):
+                    alt = "easter_belly" if chosen == "easter_sploot" else "easter_sploot"
+                    chosen = alt if manifest.has_state(alt) else "stand"
+            self._set_state_guarded(pid, win, chosen)
+        self._end_scene(now=now, reason="completed", enter_cooldown=True, immediate=False)
+
+    def _update_active_play_chase(self, scene: SocialScene, now: float) -> None:
+        leader = self._get_window(scene.primary_id)
+        chaser = self._get_window(scene.partner_id)
+        if leader is None or chaser is None:
+            self._end_scene(now=now, reason="participant_missing", enter_cooldown=True, immediate=True)
+            return
+
+        if not self._is_window_eligible(scene.primary_id, leader):
+            self._end_scene(
+                now=now,
+                reason="leader_unavailable",
+                enter_cooldown=True,
+                immediate=True,
+                acting_id=scene.primary_id,
+            )
+            return
+        if not self._is_window_eligible(scene.partner_id, chaser):
+            self._end_scene(
+                now=now,
+                reason="chaser_unavailable",
+                enter_cooldown=True,
+                immediate=True,
+                acting_id=scene.partner_id,
+            )
+            return
+
+        if not self._same_screen(leader, chaser) or not self._same_ground_band(leader, chaser):
+            self._end_scene(now=now, reason="screen_changed", enter_cooldown=True, immediate=True)
+            return
+
+        if (
+            now >= scene.ends_at
+            or self._leader_room_ahead(leader, scene.direction) <= PLAY_CHASE_EDGE_STOP_MARGIN_PX
+        ):
+            self._finish_play_chase_flop(scene, leader, chaser, now)
+            return
+
+        self._update_play_chase_overrides(scene, leader, chaser)
+
+    # ------------------------------------------------------------------
+    # Scene 7: Peek Play (捉迷藏找伙伴)
+    # ------------------------------------------------------------------
+
+    @classmethod
+    def _compute_peek_play_approach_x(cls, partner: Any, hidden_win: Any, anchor: str) -> float:
+        avail = cls._win_screen_geometry(partner)
+        avail_left = float(avail.left())
+        avail_right = float(avail.right() + 1)
+        min_x = avail_left
+        max_x = max(avail_left, avail_right - float(partner.width()))
+
+        p_left, _, p_right, _ = cls._win_body_bounds(partner)
+        p_x = float(partner.x())
+        p_left_offset = p_left - p_x
+        p_right_offset = p_right - p_x
+
+        head_w = max(cls._win_head_width(partner), cls._win_head_width(hidden_win))
+        inward_px = PEEK_PLAY_INWARD_HEAD_RATIO * head_w
+
+        if anchor == EDGE_ANCHOR_LEFT:
+            raw_x = (avail_left + inward_px) - p_left_offset
+        else:
+            raw_x = (avail_right - inward_px) - p_right_offset
+        return max(min_x, min(max_x, raw_x))
+
+    def _try_scan_peek_play(self, now: float) -> bool:
+        if self.low_disturbance_mode:
+            return False
+        windows = self._iter_windows()
+        if len(windows) < 2:
+            return False
+
+        for hidden_id, hidden_win in windows:
+            if not self._is_edge_hidden_peek_target(hidden_id, hidden_win):
+                continue
+
+            anchor = self._win_hide_anchor(hidden_win)
+            if anchor not in (EDGE_ANCHOR_LEFT, EDGE_ANCHOR_RIGHT):
+                avail = self._win_screen_geometry(hidden_win)
+                mid_x = float(avail.left()) + float(avail.width()) * 0.5
+                anchor = EDGE_ANCHOR_LEFT if float(hidden_win.x()) < mid_x else EDGE_ANCHOR_RIGHT
+
+            best_partner: tuple[float, str, Any, float] | None = None
+            for pid, win in windows:
+                if pid == hidden_id:
+                    continue
+                if not self._is_partner_idle(pid, win):
+                    continue
+                if not self._same_screen(hidden_win, win):
+                    continue
+                approach_x = self._compute_peek_play_approach_x(win, hidden_win, anchor)
+                dist = abs(float(win.x()) - approach_x)
+                if best_partner is None or dist < best_partner[0]:
+                    best_partner = (dist, pid, win, approach_x)
+
+            if best_partner is None:
+                continue
+            if self._rng.random() >= self._peek_play_probability:
+                return False
+
+            _, partner_id, partner_win, approach_x = best_partner
+            scene = SocialScene(
+                kind="peek_play",
+                participants=(hidden_id, partner_id),
+                started_at=now,
+                ends_at=now + PEEK_PLAY_APPROACH_TIMEOUT_SEC,
+                primary_id=hidden_id,
+                partner_id=partner_id,
+                phase="approaching",
+                approach_x=approach_x,
+                peek_anchor=anchor,
+            )
+            self._active_scene = scene
+            self._pause_autonomous(partner_id, partner_win)
+
+            if abs(float(partner_win.x()) - approach_x) <= FEED_SPECTATE_ARRIVE_TOLERANCE_PX:
+                self._enter_peek_play_peeking_phase(scene, hidden_win, partner_win, now)
+            else:
+                self._apply_approach_walk(
+                    scene,
+                    partner_win,
+                    max_speed=PEEK_PLAY_APPROACH_SPEED_PX_PER_SEC,
+                )
+
+            self.scene_started.emit(scene.kind, scene.participants)
+            return True
+        return False
+
+    def _enter_peek_play_peeking_phase(
+        self,
+        scene: SocialScene,
+        hidden_win: Any,
+        partner_win: Any,
+        now: float,
+    ) -> None:
+        scene.phase = "peeking"
+        scene.ends_at = now + PEEK_PLAY_PAUSE_SEC
+        scene.last_speed_px_per_sec = 0.0
+        self._clear_override(
+            scene.partner_id,
+            partner_win,
+            wait_grounded_frame=False,
+            resume_autonomous=False,
+        )
+        if self._win_state(partner_win) != "stand":
+            self._set_state_guarded(
+                scene.partner_id,
+                partner_win,
+                "stand",
+                autonomous_duration_sec=PEEK_PLAY_PAUSE_SEC + 1.0,
+            )
+        peek_fn = getattr(hidden_win, "peek_from_edge", None)
+        if callable(peek_fn):
+            self._internal_state_guard.add(scene.primary_id)
+            try:
+                try:
+                    peek_fn(auto_tuck_ms=0)
+                except TypeError:
+                    peek_fn()
+            finally:
+                self._internal_state_guard.discard(scene.primary_id)
+
+    def _update_active_peek_play(self, scene: SocialScene, now: float) -> None:
+        hidden_win = self._get_window(scene.primary_id)
+        partner = self._get_window(scene.partner_id)
+        if hidden_win is None or partner is None:
+            self._end_scene(now=now, reason="participant_missing", enter_cooldown=True, immediate=True)
+            return
+
+        if not self._is_edge_hidden_peek_target(scene.primary_id, hidden_win):
+            self._end_scene(
+                now=now,
+                reason="hidden_unavailable",
+                enter_cooldown=True,
+                immediate=True,
+                acting_id=scene.primary_id,
+            )
+            return
+        if not self._is_window_eligible(scene.partner_id, partner):
+            self._end_scene(
+                now=now,
+                reason="partner_unavailable",
+                enter_cooldown=True,
+                immediate=True,
+                acting_id=scene.partner_id,
+            )
+            return
+        if not self._same_screen(hidden_win, partner):
+            self._end_scene(now=now, reason="screen_changed", enter_cooldown=True, immediate=True)
+            return
+
+        partner_state = self._win_state(partner)
+        if partner_state in HARD_INTERRUPT_STATES:
+            self._end_scene(
+                now=now,
+                reason=f"partner_state_{partner_state}",
+                enter_cooldown=True,
+                immediate=True,
+                acting_id=scene.partner_id,
+            )
+            return
+
+        if scene.phase == "approaching":
+            if scene.approach_x is None or abs(float(partner.x()) - scene.approach_x) <= FEED_SPECTATE_ARRIVE_TOLERANCE_PX:
+                self._enter_peek_play_peeking_phase(scene, hidden_win, partner, now)
+                return
+            if now >= scene.ends_at:
+                self._end_scene(now=now, reason="approach_timeout", enter_cooldown=True, immediate=False)
+                return
+            self._apply_approach_walk(
+                scene,
+                partner,
+                max_speed=PEEK_PLAY_APPROACH_SPEED_PX_PER_SEC,
+            )
+        elif scene.phase == "peeking":
+            if now >= scene.ends_at:
+                recall_fn = getattr(hidden_win, "recall_from_hide", None)
+                if callable(recall_fn):
+                    self._internal_state_guard.add(scene.primary_id)
+                    try:
+                        try:
+                            recall_fn(emit_interaction=False)
+                        except TypeError:
+                            recall_fn()
+                    finally:
+                        self._internal_state_guard.discard(scene.primary_id)
+                self._end_scene(now=now, reason="completed", enter_cooldown=True, immediate=False)
+
+    # ------------------------------------------------------------------
     # Deterministic Main Tick
     # ------------------------------------------------------------------
 
     def tick(self, dt: float = 0.25, now: float | None = None) -> SocialScene | None:
-        """Deterministic scan and update tick for dual-cat social scenes."""
+        """Deterministic scan and update tick for all 7 dual-cat social scenes."""
         t = self._resolve_now(now)
         dt_f = max(0.0, float(dt))
 
@@ -1458,13 +2710,32 @@ class SocialCoordinator(QObject):
         self._update_walk_tracks(dt_f, t)
 
         if self._active_scene is not None:
-            if self._active_scene.kind == "follow_walk":
+            kind = self._active_scene.kind
+            if kind == "follow_walk":
                 self._update_active_follow_walk(self._active_scene, t)
-            elif self._active_scene.kind == "feed_spectate":
+            elif kind == "feed_spectate":
                 self._update_active_feed_spectate(self._active_scene, t)
+            elif kind == "nuzzle":
+                self._update_active_nuzzle(self._active_scene, t)
+            elif kind == "group_nap":
+                self._update_active_group_nap(self._active_scene, t)
+            elif kind == "jealousy":
+                self._update_active_jealousy(self._active_scene, t)
+            elif kind == "play_chase":
+                self._update_active_play_chase(self._active_scene, t)
+            elif kind == "peek_play":
+                self._update_active_peek_play(self._active_scene, t)
             return self._active_scene
 
         if not self.is_in_cooldown(t):
-            self._try_scan_follow_walk(t)
+            if self._try_scan_follow_walk(t):
+                return self._active_scene
+            if self._try_scan_group_nap(t):
+                return self._active_scene
+            if self._try_scan_peek_play(t):
+                return self._active_scene
+            if self._try_scan_nuzzle(t):
+                return self._active_scene
+            self._try_scan_play_chase(t)
 
         return self._active_scene

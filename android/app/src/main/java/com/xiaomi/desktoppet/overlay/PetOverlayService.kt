@@ -51,6 +51,7 @@ import com.xiaomi.desktoppet.model.PetState
 import com.xiaomi.desktoppet.model.StateSpec
 import com.xiaomi.desktoppet.ui.ChaseGameActivity
 import com.xiaomi.desktoppet.ui.MainActivity
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.random.Random
 
@@ -412,6 +413,11 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 walkStartMs = c.walkStartMs,
                 screenLeft = bounds.left.toFloat(),
                 screenRight = bounds.right.toFloat(),
+                mood = c.petState.mood,
+                density = density,
+                hideAnchor = c.hideAnchor,
+                hideStage = c.hideStage,
+                availableStates = c.manifest.states.keys,
             )
         }
     }
@@ -455,7 +461,12 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                     if (!c.overlayAttached || c.isDragging) continue
                     c.socialSpeedFactor = 1.0f
                     c.walkTargetX = null
-                    c.setState(stateName = cmd.poseState, isSocialDriven = true)
+                    val stillControlled = socialCoordinator.isControlledFollower(cmd.petId)
+                    c.setState(
+                        stateName = cmd.poseState,
+                        autoReturnSec = if (stillControlled) null else cmd.durationSec,
+                        isSocialDriven = stillControlled,
+                    )
                 }
 
                 is SocialCommand.CancelSocial -> {
@@ -467,6 +478,30 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                             c.setState("stand")
                         }
                     }
+                }
+
+                is SocialCommand.SpawnHearts -> {
+                    if (appConfig.lowDisturbanceMode) continue
+                    val c = controllers[cmd.petId] ?: continue
+                    if (!c.overlayAttached) continue
+                    val params = c.petParams ?: continue
+                    c.physics.spawnHearts(params.width, params.height, density, count = cmd.count)
+                    c.petView?.updateHearts(c.physics.hearts)
+                    syncMotionLoop()
+                }
+
+                is SocialCommand.PeekFromEdge -> {
+                    if (appConfig.lowDisturbanceMode) continue
+                    val c = controllers[cmd.petId] ?: continue
+                    if (!c.overlayAttached || c.hideStage == HideStage.NONE) continue
+                    c.peekFromEdge(autoTuckDelayMs = null)
+                }
+
+                is SocialCommand.RecallFromHide -> {
+                    if (appConfig.lowDisturbanceMode) continue
+                    val c = controllers[cmd.petId] ?: continue
+                    if (!c.overlayAttached || c.hideStage == HideStage.NONE) continue
+                    c.recallFromHide(announce = false)
                 }
             }
         }
@@ -545,7 +580,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             occupiedAnchors = occupiedHideAnchors(excludePetId = petId),
             preferCorner = false,
         )
-        c.enterHide(anchor, HideStage.HIDDEN, persist = true)
+        c.enterHide(anchor, HideStage.HIDDEN, persist = true, animate = true)
         publishSnapshot()
     }
 
@@ -562,7 +597,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             occupiedAnchors = occupiedHideAnchors(excludePetId = petId),
             preferCorner = true,
         )
-        c.enterHide(anchor, HideStage.HIDDEN, persist = true)
+        c.enterHide(anchor, HideStage.HIDDEN, persist = true, animate = true)
         publishSnapshot()
     }
 
@@ -801,6 +836,17 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         var currentHideLayout: EdgeHideLayout? = null
         var pendingDndSettle: Boolean = false
 
+        var activeHideTransition: HideTransition? = null
+        var pendingHideAnchor: HideAnchor? = null
+        var pendingHidePersist: Boolean = false
+        var pendingHidePoseOverride: String? = null
+        var recallWalkActive: Boolean = false
+        var recallAnnouncePending: Boolean = false
+        var currentClipOffsetX: Float = 0f
+        var currentClipOffsetY: Float = 0f
+        var currentHideClipProgress: Float = 0f
+        var currentTiltDegrees: Float = 0f
+
         var walkStartMs: Long? = null
         var walkTargetX: Float? = null
         var socialSpeedFactor: Float = 1.0f
@@ -854,18 +900,17 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
 
         private val autoPeekRunnable = Runnable {
             if (!overlayAttached || appConfig.lowDisturbanceMode) return@Runnable
-            val anchor = hideAnchor ?: return@Runnable
+            if (hideAnchor == null) return@Runnable
             if (hideStage == HideStage.HIDDEN) {
-                enterHide(anchor, HideStage.PEEKING, persist = false)
-                mainHandler.postDelayed(autoTuckRunnable, AUTO_PEEK_HOLD_MS)
+                peekFromEdge(AUTO_PEEK_HOLD_MS)
             }
         }
 
         private val autoTuckRunnable = Runnable {
             if (!overlayAttached) return@Runnable
-            val anchor = hideAnchor ?: return@Runnable
+            if (hideAnchor == null) return@Runnable
             if (hideStage == HideStage.PEEKING) {
-                enterHide(anchor, HideStage.HIDDEN, persist = false)
+                tuckBackToEdge()
             }
         }
 
@@ -889,14 +934,18 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             )
 
         fun needsMotion(): Boolean =
-            overlayAttached &&
-                hideStage == HideStage.NONE &&
-                (
-                    currentStateName == "walk_left" ||
-                        currentStateName == "walk_right" ||
-                        currentStateName == "fall" ||
-                        physics.hearts.isNotEmpty()
-                    )
+            overlayAttached && (
+                activeHideTransition != null ||
+                    physics.hearts.isNotEmpty() ||
+                    (
+                        hideStage == HideStage.NONE &&
+                            (
+                                currentStateName == "walk_left" ||
+                                    currentStateName == "walk_right" ||
+                                    currentStateName == "fall"
+                                )
+                        )
+                )
 
         fun attach() {
             if (overlayAttached || !instanceConfig.isEffectivelyVisible) return
@@ -947,6 +996,16 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             cancelAllTimers()
             isDragging = false
             pendingDndSettle = false
+            activeHideTransition = null
+            pendingHideAnchor = null
+            pendingHidePersist = false
+            pendingHidePoseOverride = null
+            recallWalkActive = false
+            recallAnnouncePending = false
+            currentClipOffsetX = 0f
+            currentClipOffsetY = 0f
+            currentHideClipProgress = 0f
+            currentTiltDegrees = 0f
             hideStage = HideStage.NONE
             currentHideLayout = null
             walkStartMs = null
@@ -1068,6 +1127,21 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             if (!bubbleText.isNullOrBlank()) {
                 maybeShowBubble(bubbleText)
             }
+            if (
+                serviceReady &&
+                !isSocialDriven &&
+                !appConfig.lowDisturbanceMode &&
+                hideStage == HideStage.NONE &&
+                stateName in SocialCoordinator.NAP_TRIGGER_STATES
+            ) {
+                val napCmds = socialCoordinator.onPetEnteredSleep(
+                    sleeperId = petId,
+                    sleepState = stateName,
+                    cats = buildSocialSnapshots(computeScreenBounds()),
+                    lowDisturbanceMode = appConfig.lowDisturbanceMode,
+                )
+                applySocialCommands(napCmds)
+            }
             publishSnapshot()
         }
 
@@ -1099,6 +1173,14 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                     availableStates = manifest.states.keys,
                 )
                 currentHideLayout = layout
+                currentClipOffsetX = layout.clipOffsetX
+                currentClipOffsetY = layout.clipOffsetY
+                currentHideClipProgress = 1f
+                currentTiltDegrees = if (layout.stage == HideStage.PEEKING) {
+                    EdgeHideController.peekTiltDegrees(hideAnchor!!, 1f)
+                } else {
+                    0f
+                }
                 params.width = layout.windowWidth
                 params.height = layout.windowHeight
                 params.x = layout.windowX
@@ -1153,8 +1235,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             val bmp = spriteCache.loadFrame(assetPath)
             val ratioX = currentMetrics.drawWidthPx.toFloat() / manifest.canvasWidth.toFloat().coerceAtLeast(1f)
             val ratioY = currentMetrics.drawHeightPx.toFloat() / manifest.canvasHeight.toFloat().coerceAtLeast(1f)
-            val layout = currentHideLayout
-            val clipped = hideStage != HideStage.NONE && layout != null
+            val clipped = hideStage != HideStage.NONE || currentHideClipProgress > 0.001f
             view.updateFrame(
                 bitmap = bmp,
                 anchorOffsetXPx = currentSpec.anchorOffsetX * ratioX,
@@ -1162,9 +1243,11 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 heartParticles = if (appConfig.lowDisturbanceMode) emptyList() else physics.hearts,
                 targetDrawWidthPx = currentMetrics.drawWidthPx,
                 targetDrawHeightPx = currentMetrics.drawHeightPx,
-                edgeClipOffsetX = layout?.clipOffsetX ?: 0f,
-                edgeClipOffsetY = layout?.clipOffsetY ?: 0f,
+                edgeClipOffsetX = currentClipOffsetX,
+                edgeClipOffsetY = currentClipOffsetY,
                 edgeClipped = clipped,
+                tiltDegrees = currentTiltDegrees,
+                hideClipProgress = currentHideClipProgress,
             )
         }
 
@@ -1174,6 +1257,8 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             val next = frameIndex + 1
             if (next >= count) {
                 if (currentSpec.loop) {
+                    frameIndex = 0
+                } else if (socialCoordinator.isControlledFollower(petId)) {
                     frameIndex = 0
                 } else {
                     repeatRemaining -= 1
@@ -1216,9 +1301,73 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             bubbleController.reposition(targetX, targetY, params.width, computeScreenBounds())
         }
 
+        private fun stepHideTransition(): Boolean {
+            val tr = activeHideTransition ?: return false
+            val view = petView
+            val params = petParams
+            if (view == null || params == null || !overlayAttached) {
+                activeHideTransition = null
+                return false
+            }
+            val now = SystemClock.elapsedRealtime()
+            val rawT = if (tr.durationMs <= 0L) {
+                1f
+            } else {
+                ((now - tr.startTimeMs) / tr.durationMs.toFloat()).coerceIn(0f, 1f)
+            }
+            val eased = if (tr.useInOutEase) {
+                EdgeHideController.easeInOutCubic(rawT)
+            } else {
+                EdgeHideController.easeOutCubic(rawT)
+            }
+
+            val curX = tr.fromX + (tr.toX - tr.fromX) * eased
+            val curY = tr.fromY + (tr.toY - tr.fromY) * eased
+            val curW = (tr.fromWidth + (tr.toWidth - tr.fromWidth) * eased).roundToInt().coerceAtLeast(1)
+            val curH = (tr.fromHeight + (tr.toHeight - tr.fromHeight) * eased).roundToInt().coerceAtLeast(1)
+            currentClipOffsetX = tr.fromClipOffsetX + (tr.toClipOffsetX - tr.fromClipOffsetX) * eased
+            currentClipOffsetY = tr.fromClipOffsetY + (tr.toClipOffsetY - tr.fromClipOffsetY) * eased
+            currentHideClipProgress = (tr.fromClipProgress + (tr.toClipProgress - tr.fromClipProgress) * eased)
+                .coerceIn(0f, 1f)
+            currentTiltDegrees = tr.fromTiltDegrees + (tr.toTiltDegrees - tr.fromTiltDegrees) * eased
+
+            params.width = curW
+            params.height = curH
+            params.x = curX.roundToInt()
+            params.y = curY.roundToInt()
+            physics.setPosition(curX, curY)
+            try {
+                windowManager.updateViewLayout(view, params)
+            } catch (_: Exception) {
+            }
+            renderCurrentFrame()
+
+            if (rawT >= 1f) {
+                activeHideTransition = null
+                tr.onComplete()
+            }
+            return true
+        }
+
         fun stepMotion(bounds: ScreenBounds) {
             val params = petParams ?: return
             val hadHearts = physics.hearts.isNotEmpty()
+
+            if (stepHideTransition()) {
+                if (hadHearts || physics.hearts.isNotEmpty()) {
+                    physics.step(
+                        dtSec = MOTION_INTERVAL_MS / 1000f,
+                        currentState = "stand",
+                        moveVxDpPerSec = 0f,
+                        petWidthPx = params.width,
+                        petHeightPx = params.height,
+                        bounds = bounds,
+                        density = density,
+                    )
+                    petView?.updateHearts(if (appConfig.lowDisturbanceMode) emptyList() else physics.hearts)
+                }
+                return
+            }
 
             val events = physics.step(
                 dtSec = MOTION_INTERVAL_MS / 1000f,
@@ -1242,6 +1391,28 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 when (event) {
                     is PhysicsEvent.ReachedTarget -> {
                         walkTargetX = null
+                        val pendingAnchor = pendingHideAnchor
+                        if (pendingAnchor != null) {
+                            val persistHide = pendingHidePersist
+                            val poseOverride = pendingHidePoseOverride
+                            pendingHideAnchor = null
+                            pendingHidePersist = false
+                            pendingHidePoseOverride = null
+                            startSmoothTuckIntoHide(pendingAnchor, persistHide, poseOverride)
+                            return
+                        }
+                        if (recallWalkActive) {
+                            recallWalkActive = false
+                            val announce = recallAnnouncePending
+                            recallAnnouncePending = false
+                            updatePersistedPosition()
+                            setState(
+                                stateName = "stand",
+                                bubbleText = if (announce) scheduler.pickLine("recall") else null,
+                                manualInteractionInDnd = appConfig.lowDisturbanceMode,
+                            )
+                            return
+                        }
                         if (!socialCoordinator.isControlledFollower(petId)) {
                             val decision = scheduler.nextDecision(currentStateName, petState)
                             setState(
@@ -1254,6 +1425,28 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
 
                     is PhysicsEvent.HitBoundary -> {
                         walkTargetX = null
+                        val pendingAnchor = pendingHideAnchor
+                        if (pendingAnchor != null) {
+                            val persistHide = pendingHidePersist
+                            val poseOverride = pendingHidePoseOverride
+                            pendingHideAnchor = null
+                            pendingHidePersist = false
+                            pendingHidePoseOverride = null
+                            startSmoothTuckIntoHide(pendingAnchor, persistHide, poseOverride)
+                            return
+                        }
+                        if (recallWalkActive) {
+                            recallWalkActive = false
+                            val announce = recallAnnouncePending
+                            recallAnnouncePending = false
+                            updatePersistedPosition()
+                            setState(
+                                stateName = "stand",
+                                bubbleText = if (announce) scheduler.pickLine("recall") else null,
+                                manualInteractionInDnd = appConfig.lowDisturbanceMode,
+                            )
+                            return
+                        }
                         if (socialCoordinator.isParticipant(petId)) {
                             // Let SocialCoordinator handle leader/follower boundary scatter cleanly.
                             setState("stand")
@@ -1267,7 +1460,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                                 occupiedAnchors = occupiedHideAnchors(excludePetId = petId),
                                 preferCorner = false,
                             )
-                            enterHide(free, HideStage.HIDDEN, persist = true)
+                            enterHide(free, HideStage.HIDDEN, persist = true, animate = true)
                         } else {
                             // Block 00: stop & rest at edge instead of bouncing right back.
                             val decision = scheduler.nextDecision(currentStateName, petState)
@@ -1313,6 +1506,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             stage: HideStage,
             persist: Boolean,
             poseOverride: String? = null,
+            animate: Boolean = false,
         ) {
             if (!overlayAttached) return
             val view = petView ?: return
@@ -1322,14 +1516,36 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             mainHandler.removeCallbacks(autonomousRunnable)
             mainHandler.removeCallbacks(autoPeekRunnable)
             mainHandler.removeCallbacks(autoTuckRunnable)
+            activeHideTransition = null
+            pendingHideAnchor = null
+            pendingHidePersist = false
+            pendingHidePoseOverride = null
+            recallWalkActive = false
+            recallAnnouncePending = false
+
+            if (animate && stage == HideStage.HIDDEN && hideStage == HideStage.NONE && !appConfig.lowDisturbanceMode) {
+                val edgeStartX = if (anchor.isLeftSide) {
+                    bounds.left.toFloat()
+                } else {
+                    (bounds.right - currentFullWidth()).coerceAtLeast(bounds.left).toFloat()
+                }
+                val walkThresholdPx = maxOf(currentFullWidth() * 0.35f, 48f * density)
+                if (!isDragging && abs(physics.posX - edgeStartX) > walkThresholdPx) {
+                    pendingHideAnchor = anchor
+                    pendingHidePersist = persist
+                    pendingHidePoseOverride = poseOverride
+                    val walkState = if (edgeStartX < physics.posX) "walk_left" else "walk_right"
+                    setState(stateName = walkState, walkTargetX = edgeStartX)
+                    return
+                }
+                startSmoothTuckIntoHide(anchor, persist, poseOverride)
+                return
+            }
+
             walkTargetX = null
             walkStartMs = null
 
-            val targetPose = poseOverride ?: when {
-                anchor.isCorner && manifest.hasState("sleep") -> "sleep"
-                anchor.isCorner && manifest.hasState("easter_sploot") -> "easter_sploot"
-                else -> "stand"
-            }
+            val targetPose = poseOverride ?: EdgeHideController.recommendedPoseState(anchor, manifest.states.keys)
             val targetSpec = manifest.resolveState(targetPose)
             currentSpec = targetSpec
             currentStateName = targetPose
@@ -1349,6 +1565,14 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             hideAnchor = anchor
             hideStage = layout.stage
             currentHideLayout = layout
+            currentClipOffsetX = layout.clipOffsetX
+            currentClipOffsetY = layout.clipOffsetY
+            currentHideClipProgress = 1f
+            currentTiltDegrees = if (layout.stage == HideStage.PEEKING) {
+                EdgeHideController.peekTiltDegrees(anchor, 1f)
+            } else {
+                0f
+            }
 
             params.width = layout.windowWidth
             params.height = layout.windowHeight
@@ -1379,6 +1603,233 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             syncMotionLoop()
         }
 
+        private fun startSmoothTuckIntoHide(
+            anchor: HideAnchor,
+            persist: Boolean,
+            poseOverride: String? = null,
+        ) {
+            if (!overlayAttached) return
+            val params = petParams ?: return
+            val bounds = computeScreenBounds()
+
+            mainHandler.removeCallbacks(autonomousRunnable)
+            mainHandler.removeCallbacks(autoPeekRunnable)
+            mainHandler.removeCallbacks(autoTuckRunnable)
+            walkTargetX = null
+            walkStartMs = null
+
+            val fromX = params.x.toFloat()
+            val fromY = params.y.toFloat()
+            val fromW = params.width
+            val fromH = params.height
+            val fromClipX = currentClipOffsetX
+            val fromClipY = currentClipOffsetY
+            val fromProgress = currentHideClipProgress
+            val fromTilt = currentTiltDegrees
+
+            val targetPose = poseOverride ?: EdgeHideController.recommendedPoseState(anchor, manifest.states.keys)
+            val targetSpec = manifest.resolveState(targetPose)
+            currentSpec = targetSpec
+            currentStateName = targetPose
+            currentMetrics = computeMetricsFor(targetSpec, instanceConfig.scalePercent)
+
+            val layout = EdgeHideController.computeLayout(
+                anchor = anchor,
+                stage = HideStage.HIDDEN,
+                fullWidth = currentMetrics.windowWidthPx,
+                fullHeight = currentMetrics.windowHeightPx,
+                currentY = params.y,
+                safeBounds = bounds,
+                minExposedPx = minExposedWidthPx(),
+                availableStates = manifest.states.keys,
+            )
+
+            hideAnchor = anchor
+            hideStage = HideStage.HIDDEN
+            currentHideLayout = layout
+
+            frameIndex = 0
+            repeatRemaining = targetSpec.repeat.coerceAtLeast(1)
+            mainHandler.removeCallbacks(animRunnable)
+            val intervalMs = (1000.0 / targetSpec.fps.coerceAtLeast(0.5f)).roundToInt().coerceAtLeast(16)
+            mainHandler.postDelayed(animRunnable, intervalMs.toLong())
+
+            activeHideTransition = HideTransition(
+                startTimeMs = SystemClock.elapsedRealtime(),
+                durationMs = EdgeHideController.HIDE_TUCK_ANIM_MS,
+                fromX = fromX,
+                fromY = fromY,
+                fromWidth = fromW,
+                fromHeight = fromH,
+                fromClipOffsetX = fromClipX,
+                fromClipOffsetY = fromClipY,
+                fromClipProgress = fromProgress,
+                fromTiltDegrees = fromTilt,
+                toX = layout.windowX.toFloat(),
+                toY = layout.windowY.toFloat(),
+                toWidth = layout.windowWidth,
+                toHeight = layout.windowHeight,
+                toClipOffsetX = layout.clipOffsetX,
+                toClipOffsetY = layout.clipOffsetY,
+                toClipProgress = 1f,
+                toTiltDegrees = 0f,
+                useInOutEase = false,
+                onComplete = {
+                    scheduleAutoPeekIfEligible()
+                    publishSnapshot()
+                },
+            )
+
+            instanceConfig = instanceConfig.copy(
+                lastPosX = layout.windowX,
+                lastPosY = layout.windowY,
+                hideAnchor = anchor,
+            )
+            if (persist) {
+                persistAppConfig()
+            }
+            renderCurrentFrame()
+            syncMotionLoop()
+        }
+
+        fun peekFromEdge(autoTuckDelayMs: Long? = AUTO_PEEK_HOLD_MS) {
+            if (!overlayAttached) return
+            val anchor = hideAnchor ?: return
+            if (hideStage == HideStage.NONE) return
+            val params = petParams ?: return
+            val bounds = computeScreenBounds()
+
+            mainHandler.removeCallbacks(autoPeekRunnable)
+            mainHandler.removeCallbacks(autoTuckRunnable)
+
+            val fromX = params.x.toFloat()
+            val fromY = params.y.toFloat()
+            val fromW = params.width
+            val fromH = params.height
+            val fromClipX = currentClipOffsetX
+            val fromClipY = currentClipOffsetY
+            val fromProgress = currentHideClipProgress
+            val fromTilt = currentTiltDegrees
+
+            val targetPose = EdgeHideController.recommendedPoseState(anchor, manifest.states.keys)
+            val targetSpec = manifest.resolveState(targetPose)
+            currentSpec = targetSpec
+            currentStateName = targetPose
+            currentMetrics = computeMetricsFor(targetSpec, instanceConfig.scalePercent)
+
+            val layout = EdgeHideController.computeLayout(
+                anchor = anchor,
+                stage = HideStage.PEEKING,
+                fullWidth = currentMetrics.windowWidthPx,
+                fullHeight = currentMetrics.windowHeightPx,
+                currentY = params.y,
+                safeBounds = bounds,
+                minExposedPx = minExposedWidthPx(),
+                availableStates = manifest.states.keys,
+            )
+
+            hideStage = HideStage.PEEKING
+            currentHideLayout = layout
+
+            frameIndex = 0
+            repeatRemaining = targetSpec.repeat.coerceAtLeast(1)
+            mainHandler.removeCallbacks(animRunnable)
+            val intervalMs = (1000.0 / targetSpec.fps.coerceAtLeast(0.5f)).roundToInt().coerceAtLeast(16)
+            mainHandler.postDelayed(animRunnable, intervalMs.toLong())
+
+            activeHideTransition = HideTransition(
+                startTimeMs = SystemClock.elapsedRealtime(),
+                durationMs = EdgeHideController.HIDE_PEEK_ANIM_MS,
+                fromX = fromX,
+                fromY = fromY,
+                fromWidth = fromW,
+                fromHeight = fromH,
+                fromClipOffsetX = fromClipX,
+                fromClipOffsetY = fromClipY,
+                fromClipProgress = fromProgress,
+                fromTiltDegrees = fromTilt,
+                toX = layout.windowX.toFloat(),
+                toY = layout.windowY.toFloat(),
+                toWidth = layout.windowWidth,
+                toHeight = layout.windowHeight,
+                toClipOffsetX = layout.clipOffsetX,
+                toClipOffsetY = layout.clipOffsetY,
+                toClipProgress = 1f,
+                toTiltDegrees = EdgeHideController.peekTiltDegrees(anchor, 1f),
+                useInOutEase = true,
+            )
+
+            if (autoTuckDelayMs != null && autoTuckDelayMs > 0L) {
+                mainHandler.postDelayed(autoTuckRunnable, autoTuckDelayMs)
+            }
+            renderCurrentFrame()
+            syncMotionLoop()
+            publishSnapshot()
+        }
+
+        fun tuckBackToEdge() {
+            if (!overlayAttached) return
+            val anchor = hideAnchor ?: return
+            if (hideStage != HideStage.PEEKING) return
+            val params = petParams ?: return
+            val bounds = computeScreenBounds()
+
+            mainHandler.removeCallbacks(autoTuckRunnable)
+
+            val fromX = params.x.toFloat()
+            val fromY = params.y.toFloat()
+            val fromW = params.width
+            val fromH = params.height
+            val fromClipX = currentClipOffsetX
+            val fromClipY = currentClipOffsetY
+            val fromProgress = currentHideClipProgress
+            val fromTilt = currentTiltDegrees
+
+            val layout = EdgeHideController.computeLayout(
+                anchor = anchor,
+                stage = HideStage.HIDDEN,
+                fullWidth = currentMetrics.windowWidthPx,
+                fullHeight = currentMetrics.windowHeightPx,
+                currentY = params.y,
+                safeBounds = bounds,
+                minExposedPx = minExposedWidthPx(),
+                availableStates = manifest.states.keys,
+            )
+
+            hideStage = HideStage.HIDDEN
+            currentHideLayout = layout
+
+            activeHideTransition = HideTransition(
+                startTimeMs = SystemClock.elapsedRealtime(),
+                durationMs = EdgeHideController.HIDE_PEEK_ANIM_MS,
+                fromX = fromX,
+                fromY = fromY,
+                fromWidth = fromW,
+                fromHeight = fromH,
+                fromClipOffsetX = fromClipX,
+                fromClipOffsetY = fromClipY,
+                fromClipProgress = fromProgress,
+                fromTiltDegrees = fromTilt,
+                toX = layout.windowX.toFloat(),
+                toY = layout.windowY.toFloat(),
+                toWidth = layout.windowWidth,
+                toHeight = layout.windowHeight,
+                toClipOffsetX = layout.clipOffsetX,
+                toClipOffsetY = layout.clipOffsetY,
+                toClipProgress = 1f,
+                toTiltDegrees = 0f,
+                useInOutEase = true,
+                onComplete = {
+                    scheduleAutoPeekIfEligible()
+                    publishSnapshot()
+                },
+            )
+
+            renderCurrentFrame()
+            syncMotionLoop()
+            publishSnapshot()
+        }
+
         fun scheduleAutoPeekIfEligible() {
             mainHandler.removeCallbacks(autoPeekRunnable)
             if (appConfig.lowDisturbanceMode) return
@@ -1388,14 +1839,23 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             }
         }
 
+        fun recallFromHide(announce: Boolean) = recallToScreen(announce = announce)
+
         fun recallToScreen(announce: Boolean) {
             if (!overlayAttached) return
             val view = petView ?: return
             val params = petParams ?: return
             val bounds = computeScreenBounds()
             val prevAnchor = hideAnchor
+            val wasHidden = hideStage != HideStage.NONE && prevAnchor != null
 
             cancelDndTimers()
+            activeHideTransition = null
+            pendingHideAnchor = null
+            pendingHidePersist = false
+            pendingHidePoseOverride = null
+            recallWalkActive = false
+            recallAnnouncePending = false
             hideStage = HideStage.NONE
             hideAnchor = null
             currentHideLayout = null
@@ -1403,17 +1863,100 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
 
             val standSpec = manifest.resolveState("stand")
             currentMetrics = computeMetricsFor(standSpec, instanceConfig.scalePercent)
+            val fullW = currentMetrics.windowWidthPx
+            val fullH = currentMetrics.windowHeightPx
             val (rx, ry) = EdgeHideController.computeRecallPosition(
                 anchor = prevAnchor,
-                fullWidth = currentMetrics.windowWidthPx,
-                fullHeight = currentMetrics.windowHeightPx,
+                fullWidth = fullW,
+                fullHeight = fullH,
                 safeBounds = bounds,
                 marginPx = (18f * density).roundToInt(),
                 slotIndex = slotIndex,
             )
 
-            params.width = currentMetrics.windowWidthPx
-            params.height = currentMetrics.windowHeightPx
+            instanceConfig = instanceConfig.copy(
+                lastPosX = rx,
+                lastPosY = ry,
+                hideAnchor = null,
+            )
+
+            val slideAnchor = if (wasHidden) prevAnchor else null
+            if (slideAnchor != null && !appConfig.lowDisturbanceMode) {
+                val edgeX = if (slideAnchor.isLeftSide) {
+                    bounds.left.toFloat()
+                } else {
+                    (bounds.right - fullW).coerceAtLeast(bounds.left).toFloat()
+                }
+                val fromX = params.x.toFloat()
+                val fromY = params.y.toFloat()
+                val fromW = params.width
+                val fromH = params.height
+                val fromClipX = currentClipOffsetX
+                val fromClipY = currentClipOffsetY
+                val fromProgress = currentHideClipProgress
+                val fromTilt = currentTiltDegrees
+
+                currentSpec = standSpec
+                currentStateName = "stand"
+                frameIndex = 0
+                repeatRemaining = standSpec.repeat.coerceAtLeast(1)
+
+                activeHideTransition = HideTransition(
+                    startTimeMs = SystemClock.elapsedRealtime(),
+                    durationMs = EdgeHideController.HIDE_PEEK_ANIM_MS,
+                    fromX = fromX,
+                    fromY = fromY,
+                    fromWidth = fromW,
+                    fromHeight = fromH,
+                    fromClipOffsetX = fromClipX,
+                    fromClipOffsetY = fromClipY,
+                    fromClipProgress = fromProgress,
+                    fromTiltDegrees = fromTilt,
+                    toX = edgeX,
+                    toY = ry.toFloat(),
+                    toWidth = fullW,
+                    toHeight = fullH,
+                    toClipOffsetX = 0f,
+                    toClipOffsetY = 0f,
+                    toClipProgress = 0f,
+                    toTiltDegrees = 0f,
+                    useInOutEase = false,
+                    onComplete = {
+                        currentClipOffsetX = 0f
+                        currentClipOffsetY = 0f
+                        currentHideClipProgress = 0f
+                        currentTiltDegrees = 0f
+                        val inwardTargetX = if (slideAnchor.isLeftSide) {
+                            maxOf(rx.toFloat(), edgeX + minOf(fullW * 0.45f, 64f * density))
+                                .coerceIn(bounds.left.toFloat(), maxOf(bounds.left, bounds.right - fullW).toFloat())
+                        } else {
+                            minOf(rx.toFloat(), edgeX - minOf(fullW * 0.45f, 64f * density))
+                                .coerceIn(bounds.left.toFloat(), maxOf(bounds.left, bounds.right - fullW).toFloat())
+                        }
+                        if (abs(inwardTargetX - edgeX) > 12f) {
+                            recallWalkActive = true
+                            recallAnnouncePending = announce
+                            val walkState = if (inwardTargetX > edgeX) "walk_right" else "walk_left"
+                            setState(stateName = walkState, walkTargetX = inwardTargetX)
+                        } else {
+                            setState(
+                                stateName = "stand",
+                                bubbleText = if (announce) scheduler.pickLine("recall") else null,
+                            )
+                        }
+                    },
+                )
+                renderCurrentFrame()
+                syncMotionLoop()
+                return
+            }
+
+            currentClipOffsetX = 0f
+            currentClipOffsetY = 0f
+            currentHideClipProgress = 0f
+            currentTiltDegrees = 0f
+            params.width = fullW
+            params.height = fullH
             params.x = rx
             params.y = ry
             physics.setPosition(rx.toFloat(), ry.toFloat())
@@ -1422,11 +1965,6 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             } catch (_: Exception) {
             }
 
-            instanceConfig = instanceConfig.copy(
-                lastPosX = rx,
-                lastPosY = ry,
-                hideAnchor = null,
-            )
             setState(
                 stateName = "stand",
                 bubbleText = if (announce) scheduler.pickLine("recall") else null,
@@ -1445,18 +1983,29 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 occupiedAnchors = occupiedHideAnchors(excludePetId = petId),
                 preferCorner = true,
             )
-            val quietPose = if (chosen.isCorner && manifest.hasState("sleep")) "sleep" else "stand"
+            val quietPose = if (chosen.isCorner && manifest.hasState("sleep")) {
+                "sleep"
+            } else {
+                EdgeHideController.recommendedPoseState(chosen, manifest.states.keys)
+            }
             enterHide(chosen, HideStage.HIDDEN, persist = true, poseOverride = quietPose)
             publishSnapshot()
         }
 
         fun onScreenBoundsChanged(bounds: ScreenBounds) {
             if (!overlayAttached) return
+            activeHideTransition = null
+            pendingHideAnchor = null
+            recallWalkActive = false
             val anchor = hideAnchor
             if (anchor != null && hideStage != HideStage.NONE) {
                 enterHide(anchor, hideStage, persist = false)
                 return
             }
+            currentClipOffsetX = 0f
+            currentClipOffsetY = 0f
+            currentHideClipProgress = 0f
+            currentTiltDegrees = 0f
             val params = petParams ?: return
             val (cx, cy) = bounds.clampPosition(
                 x = physics.posX.roundToInt(),
@@ -1528,7 +2077,14 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         // ---- Interactions ----
 
         fun pat() {
-            interruptSocialFor(petId)
+            pendingHideAnchor = null
+            recallWalkActive = false
+            val bounds = computeScreenBounds()
+            val patCommands = socialCoordinator.onPetPatted(
+                petId = petId,
+                cats = buildSocialSnapshots(bounds),
+                lowDisturbanceMode = appConfig.lowDisturbanceMode,
+            )
             petState = petState.pat()
             repository.saveState(petId, petState)
             val params = petParams
@@ -1540,12 +2096,19 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 bubbleText = scheduler.pickLine("pat"),
                 manualInteractionInDnd = appConfig.lowDisturbanceMode,
             )
+            applySocialCommands(
+                patCommands.filterNot { it is SocialCommand.StopAndPose && it.petId == petId },
+            )
             refreshNotification()
         }
 
         fun feed(snackType: String) {
             if (!overlayAttached) return
-            val (amount, lineKey) = if (snackType == "treat") 26 to "feed_treat" else 18 to "feed_fish"
+            val (amount, lineKey) = when (snackType) {
+                "treat" -> 26 to "feed_treat"
+                "cucumber" -> 14 to "feed_cucumber"
+                else -> 18 to "feed_fish"
+            }
             petState = petState.feed(amount)
             repository.saveState(petId, petState)
             val params = petParams
@@ -1636,14 +2199,12 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             if (hideStage != HideStage.NONE && hideAnchor != null) {
                 when (EdgeHideController.onTapExposed(hideStage)) {
                     HideTapAction.PEEK -> {
-                        enterHide(hideAnchor!!, HideStage.PEEKING, persist = false)
-                        mainHandler.postDelayed(autoTuckRunnable, AUTO_PEEK_HOLD_MS)
-                        publishSnapshot()
+                        peekFromEdge(AUTO_PEEK_HOLD_MS)
                         return
                     }
 
                     HideTapAction.RECALL -> {
-                        recallToScreen(announce = false)
+                        recallFromHide(announce = false)
                         publishSnapshot()
                         return
                     }
@@ -1656,7 +2217,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
 
         override fun onDoubleTap() {
             if (hideStage != HideStage.NONE) {
-                recallToScreen(announce = false)
+                recallFromHide(announce = false)
                 publishSnapshot()
                 return
             }
@@ -1670,6 +2231,9 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         override fun onDragStart(rawX: Float, rawY: Float) {
             val view = petView ?: return
             interruptSocialFor(petId)
+            activeHideTransition = null
+            pendingHideAnchor = null
+            recallWalkActive = false
             isDragging = true
             lastDragRawX = rawX
             lastDragRawY = rawY
@@ -1702,6 +2266,10 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                     hideStage = HideStage.NONE
                     hideAnchor = null
                     currentHideLayout = null
+                    currentClipOffsetX = 0f
+                    currentClipOffsetY = 0f
+                    currentHideClipProgress = 0f
+                    currentTiltDegrees = 0f
                     val dragSpec = manifest.resolveState("drag")
                     currentMetrics = computeMetricsFor(dragSpec, instanceConfig.scalePercent)
                     val params = petParams
@@ -1749,7 +2317,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             )
             if (snapAnchor != null) {
                 pendingDndSettle = false
-                enterHide(snapAnchor, HideStage.HIDDEN, persist = true)
+                enterHide(snapAnchor, HideStage.HIDDEN, persist = true, animate = true)
                 publishSnapshot()
                 return
             }
@@ -1758,6 +2326,29 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             setState("fall")
         }
     }
+
+    private data class HideTransition(
+        val startTimeMs: Long,
+        val durationMs: Long,
+        val fromX: Float,
+        val fromY: Float,
+        val fromWidth: Int,
+        val fromHeight: Int,
+        val fromClipOffsetX: Float,
+        val fromClipOffsetY: Float,
+        val fromClipProgress: Float,
+        val fromTiltDegrees: Float,
+        val toX: Float,
+        val toY: Float,
+        val toWidth: Int,
+        val toHeight: Int,
+        val toClipOffsetX: Float,
+        val toClipOffsetY: Float,
+        val toClipProgress: Float,
+        val toTiltDegrees: Float,
+        val useInOutEase: Boolean = false,
+        val onComplete: () -> Unit = {},
+    )
 
     // ---- Notifications ----
 

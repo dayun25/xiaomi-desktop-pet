@@ -69,6 +69,44 @@ object EdgeHideController {
     const val EDGE_PEEK_RATIO = 0.82f
     const val CORNER_EXPOSED_RATIO = 0.68f
     const val CORNER_PEEK_RATIO = 0.90f
+    const val PEEK_TILT_MAX_DEGREES = 4.5f
+    const val HIDE_TUCK_ANIM_MS = 240L
+    const val HIDE_PEEK_ANIM_MS = 220L
+
+    fun easeOutCubic(t: Float): Float {
+        val x = t.coerceIn(0f, 1f)
+        val inv = 1f - x
+        return 1f - inv * inv * inv
+    }
+
+    fun easeInOutCubic(t: Float): Float {
+        val x = t.coerceIn(0f, 1f)
+        return if (x < 0.5f) {
+            4f * x * x * x
+        } else {
+            val k = -2f * x + 2f
+            1f - (k * k * k) * 0.5f
+        }
+    }
+
+    fun peekTiltDegrees(anchor: HideAnchor, progress: Float): Float {
+        val eased = easeOutCubic(progress)
+        val sign = if (anchor.isLeftSide) 1f else -1f
+        return sign * PEEK_TILT_MAX_DEGREES * eased
+    }
+
+    fun recommendedPoseState(
+        anchor: HideAnchor,
+        availableStates: Set<String> = setOf("stand", "sleep", "easter_sploot"),
+    ): String = when (anchor) {
+        HideAnchor.LEFT_EDGE -> if ("edge_peek_right" in availableStates) "edge_peek_right" else "stand"
+        HideAnchor.RIGHT_EDGE -> if ("edge_peek_left" in availableStates) "edge_peek_left" else "stand"
+        HideAnchor.BOTTOM_LEFT_CORNER, HideAnchor.BOTTOM_RIGHT_CORNER -> when {
+            "sleep" in availableStates -> "sleep"
+            "easter_sploot" in availableStates -> "easter_sploot"
+            else -> "stand"
+        }
+    }
 
     fun computePetSizeMetrics(
         canvasWidth: Int,
@@ -204,14 +242,7 @@ object EdgeHideController {
             0f
         }
 
-        val poseState = when {
-            anchor.isCorner -> when {
-                "sleep" in availableStates -> "sleep"
-                "easter_sploot" in availableStates -> "easter_sploot"
-                else -> "stand"
-            }
-            else -> "stand"
-        }
+        val poseState = recommendedPoseState(anchor, availableStates)
 
         return EdgeHideLayout(
             anchor = anchor,
@@ -392,7 +423,7 @@ object EdgeHideController {
             occupied.add(chosen)
             val quietPose = when {
                 chosen.isCorner && "sleep" in cat.availableStates -> "sleep"
-                else -> "stand"
+                else -> recommendedPoseState(chosen, cat.availableStates)
             }
             decisions.add(
                 DndSettleDecision(

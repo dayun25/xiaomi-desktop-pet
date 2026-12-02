@@ -414,6 +414,9 @@ class PetManager(QObject):
         window.fed.connect(
             lambda snack, p=pid: self.social.on_pet_fed(p, snack_type=snack)
         )
+        window.patted.connect(
+            lambda p=pid: self.social.on_pet_patted(p)
+        )
         window.visibility_changed.connect(
             lambda v, p=pid: self.social.on_pet_hidden(p) if not v else None
         )
@@ -456,13 +459,18 @@ class PetManager(QObject):
                 win.set_pet_visible(False, persist=False)
 
         if self.config.low_disturbance_mode:
-            self._apply_low_disturbance_to_windows(True)
+            self._apply_low_disturbance_to_windows(True, animate=False)
         else:
             for pid, win in self.windows.items():
                 if self.is_effectively_visible(pid) and win.isVisible():
                     saved_anchor = self.config.get_pet_hide_anchor(pid)
                     if saved_anchor is not None:
-                        win.hide_at_anchor(saved_anchor, persist=False, low_disturbance=False)
+                        win.hide_at_anchor(
+                            saved_anchor,
+                            persist=False,
+                            low_disturbance=False,
+                            animate=False,
+                        )
 
         self.social.start()
 
@@ -635,7 +643,13 @@ class PetManager(QObject):
             prefer_corner=False,
         )
 
-    def hide_pet_at_edge(self, pet_id: str, preferred_side: str | None = None) -> str | None:
+    def hide_pet_at_edge(
+        self,
+        pet_id: str,
+        preferred_side: str | None = None,
+        *,
+        animate: bool = True,
+    ) -> str | None:
         """Tuck a visible cat onto an unoccupied, unblocked screen edge."""
         win = self.windows.get(pet_id)
         if win is None or not self.is_effectively_visible(pet_id):
@@ -645,11 +659,12 @@ class PetManager(QObject):
             anchor,
             persist=not self.config.low_disturbance_mode,
             low_disturbance=self.config.low_disturbance_mode,
+            animate=animate,
         )
         win.user_interacted.emit("hide_edge")
         return anchor
 
-    def hide_pet_at_corner(self, pet_id: str) -> str | None:
+    def hide_pet_at_corner(self, pet_id: str, *, animate: bool = True) -> str | None:
         """Settle a visible cat into the nearest unoccupied bottom corner."""
         win = self.windows.get(pet_id)
         if win is None or not self.is_effectively_visible(pet_id):
@@ -672,11 +687,18 @@ class PetManager(QObject):
             anchor,
             persist=not self.config.low_disturbance_mode,
             low_disturbance=self.config.low_disturbance_mode,
+            animate=animate,
         )
         win.user_interacted.emit("hide_corner")
         return anchor
 
-    def _settle_single_pet_for_dnd(self, pet_id: str, win: PetWindow) -> None:
+    def _settle_single_pet_for_dnd(
+        self,
+        pet_id: str,
+        win: PetWindow,
+        *,
+        animate: bool = True,
+    ) -> None:
         avail = win._current_screen_geometry()
         avail_tuple = (avail.left(), avail.top(), avail.width(), avail.height())
         occupied = self._occupied_anchors_on_same_screen(pet_id)
@@ -691,9 +713,9 @@ class PetManager(QObject):
             blocked_edges=blocked,
             prefer_corner=True,
         )
-        win.set_low_disturbance_mode(True, settle_anchor=anchor)
+        win.set_low_disturbance_mode(True, settle_anchor=anchor, animate=animate)
 
-    def _apply_low_disturbance_to_windows(self, enabled: bool) -> None:
+    def _apply_low_disturbance_to_windows(self, enabled: bool, *, animate: bool = True) -> None:
         self.social.on_low_disturbance_changed(enabled)
         assigned_by_screen: dict[Any, set[str]] = {}
         for pid, win in self.windows.items():
@@ -701,7 +723,7 @@ class PetManager(QObject):
                 if win.is_in_mouse_game:
                     win.stop_mouse_chase("low_disturbance")
                 if not self.is_effectively_visible(pid) or not win.isVisible():
-                    win.set_low_disturbance_mode(True, settle_anchor=None)
+                    win.set_low_disturbance_mode(True, settle_anchor=None, animate=animate)
                     continue
                 skey = win.screen_key()
                 occupied = assigned_by_screen.setdefault(skey, set())
@@ -719,7 +741,7 @@ class PetManager(QObject):
                     prefer_corner=True,
                 )
                 occupied.add(anchor)
-                win.set_low_disturbance_mode(True, settle_anchor=anchor)
+                win.set_low_disturbance_mode(True, settle_anchor=anchor, animate=animate)
             else:
                 win.set_low_disturbance_mode(False)
 
@@ -750,12 +772,12 @@ class PetManager(QObject):
             win.stop_mouse_chase(reason)
         self.social.on_mouse_game_ended(pet_id)
 
-    def recall_pet(self, pet_id: str, *, announce: bool = True) -> None:
+    def recall_pet(self, pet_id: str, *, announce: bool = True, animate: bool = True) -> None:
         win = self.windows.get(pet_id)
         if win is None:
             return
         if win.hide_anchor is not None and self.is_effectively_visible(pet_id):
-            win.recall_from_hide(emit_interaction=True)
+            win.recall_from_hide(emit_interaction=True, animate=animate)
             win.raise_()
             return
         self.config.set_pet_visible(pet_id, True)

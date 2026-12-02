@@ -84,6 +84,11 @@ data class PetManifest(
             "easter_sploot" to listOf("easter_sploot", "sleep", "stand"),
             "easter_belly" to listOf("easter_belly", "sleep", "stand"),
             "easter_pillow" to listOf("easter_pillow", "sleep", "stand"),
+            "edge_peek_right" to listOf("edge_peek_right", "edge_peek_left", "stand", "sleep"),
+            "edge_peek_left" to listOf("edge_peek_left", "edge_peek_right", "stand", "sleep"),
+            "beg" to listOf("beg", "stand", "sleep"),
+            "groom" to listOf("groom", "patpat", "stand", "sleep"),
+            "play_fight" to listOf("play_fight", "patpat", "stand", "sleep"),
         )
     }
 }

@@ -16,6 +16,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import com.xiaomi.desktoppet.engine.HeartParticle
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -49,6 +50,8 @@ class PetOverlayView(
     private var clipOffsetX: Float = 0f
     private var clipOffsetY: Float = 0f
     private var isEdgeClipped: Boolean = false
+    private var tiltDegrees: Float = 0f
+    private var hideClipProgress: Float = 0f
     private var hearts: List<HeartParticle> = emptyList()
 
     private val handler = Handler(Looper.getMainLooper())
@@ -84,6 +87,8 @@ class PetOverlayView(
         edgeClipOffsetX: Float = 0f,
         edgeClipOffsetY: Float = 0f,
         edgeClipped: Boolean = false,
+        tiltDegrees: Float = 0f,
+        hideClipProgress: Float = if (edgeClipped) 1f else 0f,
     ) {
         currentBitmap = bitmap
         anchorOffsetX = anchorOffsetXPx
@@ -93,6 +98,8 @@ class PetOverlayView(
         clipOffsetX = edgeClipOffsetX
         clipOffsetY = edgeClipOffsetY
         isEdgeClipped = edgeClipped
+        this.tiltDegrees = if (tiltDegrees.isFinite()) tiltDegrees else 0f
+        this.hideClipProgress = hideClipProgress.coerceIn(0f, 1f)
         hearts = heartParticles
         invalidate()
     }
@@ -122,20 +129,25 @@ class PetOverlayView(
             val drawW = bmp.width * scale
             val drawH = bmp.height * scale
 
-            val left = if (isEdgeClipped) {
-                clipOffsetX + (targetW - drawW) * 0.5f + anchorOffsetX
-            } else {
-                (viewW - drawW) * 0.5f + anchorOffsetX
-            }
-            val top = if (isEdgeClipped) {
-                clipOffsetY + (targetH - drawH) + anchorOffsetY
-            } else {
-                (viewH - drawH) + anchorOffsetY
-            }
+            val unclippedLeft = (viewW - drawW) * 0.5f + anchorOffsetX
+            val clippedLeft = clipOffsetX + (targetW - drawW) * 0.5f + anchorOffsetX
+            val unclippedTop = (viewH - drawH) + anchorOffsetY
+            val clippedTop = clipOffsetY + (targetH - drawH) + anchorOffsetY
+            val clipBlend = if (isEdgeClipped) hideClipProgress else 0f
+
+            val left = unclippedLeft + (clippedLeft - unclippedLeft) * clipBlend
+            val top = unclippedTop + (clippedTop - unclippedTop) * clipBlend
 
             srcRect.set(0, 0, bmp.width, bmp.height)
             dstRect.set(left, top, left + drawW, top + drawH)
-            canvas.drawBitmap(bmp, srcRect, dstRect, bitmapPaint)
+            if (abs(tiltDegrees) > 0.01f) {
+                canvas.save()
+                canvas.rotate(tiltDegrees, dstRect.centerX(), dstRect.centerY())
+                canvas.drawBitmap(bmp, srcRect, dstRect, bitmapPaint)
+                canvas.restore()
+            } else {
+                canvas.drawBitmap(bmp, srcRect, dstRect, bitmapPaint)
+            }
         }
 
         for (p in hearts) {

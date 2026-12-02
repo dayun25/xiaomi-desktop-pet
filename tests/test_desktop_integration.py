@@ -16,9 +16,19 @@ from PyQt6.QtWidgets import QApplication
 
 from app.behaviors import BehaviorDecision, BehaviorScheduler
 from app.config import UserConfig, resolve_paths
-from app.edge_hide import ANCHOR_LEFT_EDGE, ANCHOR_RIGHT_EDGE, CORNER_ANCHORS, EDGE_ANCHORS
+from app.edge_hide import (
+    ANCHOR_LEFT_EDGE,
+    ANCHOR_RIGHT_EDGE,
+    CORNER_ANCHORS,
+    EDGE_ANCHORS,
+    compute_edge_hide_placement,
+    ease_in_out_cubic,
+    ease_out_cubic,
+    peek_tilt_degrees,
+)
 from app.manager_window import PetCenterWindow
-from app.models import ManifestLoader, PetState
+from app.models import STATE_FALLBACK_CHAINS, ManifestLoader, PetState
+from app.silhouette import SilhouetteMetrics
 from app.mouse_chase import MouseChaseController
 from app.pet_manager import PetManager
 from app.pet_window import PetWindow
@@ -618,23 +628,28 @@ def test_block06_edge_hide_mask_peek_recall_corner_avoidance_and_resize(
         xiaomi = manager.windows["xiaomi"]
         xiaohui = manager.windows["xiaohui"]
 
-        # 1. Edge hide sets anchor, tight mask, pauses autonomous timer
+        # 1. Edge hide sets anchor immediately, walks/slides into tight mask, pauses autonomous timer
         anchor = manager.hide_pet_at_edge("xiaomi", preferred_side="left")
         assert anchor == ANCHOR_LEFT_EDGE
         assert xiaomi.is_edge_hidden is True
-        assert not xiaomi.mask().isEmpty()
         assert not xiaomi._behavior_timer.isActive()
+        xiaomi.finish_hide_transition_immediately()
+        assert not xiaomi.mask().isEmpty()
         masked_rect = xiaomi.mask().boundingRect()
         assert masked_rect.width() < xiaomi.width()
 
-        # 2. Hover peeks out (larger exposed width), tuck pulls back
+        # 2. Hover peeks out smoothly (larger exposed width), tuck pulls back smoothly
         x_hidden = xiaomi.x()
         xiaomi.enterEvent(QEnterEvent(QPointF(10, 10), QPointF(10, 10), QPointF(10, 10)))
         assert xiaomi.is_peeking is True
+        for _ in range(15):
+            xiaomi.step_physics(0.02)
         assert xiaomi.x() > x_hidden
 
         xiaomi.tuck_back_to_edge()
         assert xiaomi.is_peeking is False
+        for _ in range(15):
+            xiaomi.step_physics(0.02)
         assert xiaomi.x() == x_hidden
 
         # 3. Scale change while hidden preserves anchor & recomputes placement
@@ -669,6 +684,8 @@ def test_block06_edge_hide_mask_peek_recall_corner_avoidance_and_resize(
         assert xiaomi.hide_anchor is None
         assert xiaomi.mask().isEmpty()
         assert "recall" in recalled_events
+        for _ in range(80):
+            xiaomi.step_physics(0.02)
         assert xiaomi._behavior_timer.isActive()
 
         # 5. Multi-cat corner hide avoids crowding same corner
@@ -855,3 +872,247 @@ def test_block07_low_disturbance_lifecycle_and_restart_respects_hidden_and_zero(
         assert manager2.is_pet_visible("tuanzi") is False
     finally:
         manager2.cleanup()
+
+
+# ---------------------------------------------------------------------------
+# Smooth Edge-Hide / Peek / Recall Animations + Dedicated Edge-Peek Sprites
+# ---------------------------------------------------------------------------
+
+
+def test_edge_peek_dedicated_states_easing_and_smooth_animations(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    # 1. Verify STATE_FALLBACK_CHAINS & pure easing / tilt / dedicated placement math
+    assert STATE_FALLBACK_CHAINS["edge_peek_right"] == ("edge_peek_right", "edge_peek_left", "stand", "sleep")
+    assert STATE_FALLBACK_CHAINS["edge_peek_left"] == ("edge_peek_left", "edge_peek_right", "stand", "sleep")
+
+    assert ease_out_cubic(0.0) == pytest.approx(0.0)
+    assert ease_out_cubic(1.0) == pytest.approx(1.0)
+    assert ease_out_cubic(0.5) > 0.5
+    assert ease_in_out_cubic(0.0) == pytest.approx(0.0)
+    assert ease_in_out_cubic(0.5) == pytest.approx(0.5)
+    assert ease_in_out_cubic(1.0) == pytest.approx(1.0)
+
+    assert peek_tilt_degrees(ANCHOR_LEFT_EDGE, 0.0) == pytest.approx(0.0)
+    assert peek_tilt_degrees(ANCHOR_LEFT_EDGE, 1.0) == pytest.approx(4.5)
+    assert peek_tilt_degrees(ANCHOR_RIGHT_EDGE, 0.0) == pytest.approx(0.0)
+    assert peek_tilt_degrees(ANCHOR_RIGHT_EDGE, 1.0) == pytest.approx(-4.5)
+    assert peek_tilt_degrees("bottom_left_corner", 1.0) == pytest.approx(0.0)
+
+    avail_tuple = (0, 0, 1920, 1040)
+    body = SilhouetteMetrics(0.20, 0.30, 0.80, 0.95, 0.25, (0.75, 0.90))
+    left_ded_tuck = compute_edge_hide_placement(
+        ANCHOR_LEFT_EDGE,
+        avail_rect=avail_tuple,
+        win_w=200,
+        win_h=200,
+        body_metrics=body,
+        peek=False,
+        use_dedicated_peek_sprite=True,
+    )
+    left_ded_peek = compute_edge_hide_placement(
+        ANCHOR_LEFT_EDGE,
+        avail_rect=avail_tuple,
+        win_w=200,
+        win_h=200,
+        body_metrics=body,
+        peek=True,
+        use_dedicated_peek_sprite=True,
+    )
+    right_ded_tuck = compute_edge_hide_placement(
+        ANCHOR_RIGHT_EDGE,
+        avail_rect=avail_tuple,
+        win_w=200,
+        win_h=200,
+        body_metrics=body,
+        peek=False,
+        use_dedicated_peek_sprite=True,
+    )
+    assert left_ded_tuck.recommended_state == "edge_peek_right"
+    assert left_ded_tuck.exposed_ratio == pytest.approx(0.52, abs=0.03)
+    assert left_ded_peek.exposed_ratio == pytest.approx(0.88, abs=0.03)
+    assert right_ded_tuck.recommended_state == "edge_peek_left"
+
+    # 2. Build a workspace where xiaomi HAS dedicated edge_peek sprites and xiaohui falls back to stand
+    _make_pet_manifest(tmp_path / "assets", "小咪")
+    _make_pet_manifest(tmp_path / "assets" / "pets" / "xiaohui", "小灰")
+    mi_manifest_path = tmp_path / "assets" / "manifest.json"
+    mi_data = json.loads(mi_manifest_path.read_text(encoding="utf-8"))
+    for st_name in ("edge_peek_left", "edge_peek_right"):
+        rel = f"sprites/{st_name}_00.png"
+        _write_cat_png(tmp_path / "assets" / rel, color=(220, 170, 120, 255))
+        mi_data["states"][st_name] = {
+            "label": st_name,
+            "fps": 3,
+            "loop": True,
+            "repeat": 1,
+            "anchor_offset": [0, 0],
+            "move_vx": 0,
+            "display_scale": 1.0,
+            "frames": [rel],
+        }
+    mi_manifest_path.write_text(json.dumps(mi_data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    # Manifest without edge_peek falls back cleanly to stand via STATE_FALLBACK_CHAINS
+    hui_manifest = ManifestLoader.load(tmp_path / "assets" / "pets" / "xiaohui" / "manifest.json")
+    assert hui_manifest.resolve_state("edge_peek_right").name == "stand"
+    assert hui_manifest.resolve_state("edge_peek_left").name == "stand"
+
+    paths = resolve_paths(project_root=tmp_path)
+    cfg = UserConfig(scale=0.72)
+    manager = PetManager(paths=paths, config=cfg)
+    try:
+        manager.load_all()
+        manager.show_initial_pets()
+        xiaomi = manager.windows["xiaomi"]
+        xiaohui = manager.windows["xiaohui"]
+        avail = xiaomi._current_screen_geometry()
+        ground_y = xiaomi._ground_y_for(avail)
+
+        # 3. Walk-to-edge + slide-in from > 40px away using dedicated edge_peek_right
+        xiaomi._set_position(avail.left() + 260, ground_y)
+        xiaomi.hide_at_anchor(ANCHOR_LEFT_EDGE, persist=False, animate=True)
+        assert xiaomi.is_edge_hidden is True
+        assert xiaomi.hide_anchor == ANCHOR_LEFT_EDGE
+        assert xiaomi.current_state == "walk_left"
+        assert xiaomi._motion_timer.isActive()
+
+        seen_sliding = False
+        for _ in range(200):
+            xiaomi.step_physics(0.02)
+            if xiaomi._hide_approach_phase == "sliding":
+                seen_sliding = True
+            if not xiaomi._hide_approach_phase and xiaomi._hide_slide_anim is None:
+                break
+        assert seen_sliding is True
+        assert xiaomi.current_state == "edge_peek_right"
+        assert not xiaomi.mask().isEmpty()
+        tucked_x = xiaomi.x()
+
+        # 4. Eased peek-out with curious tilt (+4.5°) and smooth tuck-back (0°)
+        xiaomi.peek_from_edge(auto_tuck_ms=0, animate=True)
+        assert xiaomi.is_peeking is True
+        assert xiaomi._motion_timer.isActive()
+        # Mid-slide check (0.10s of 0.22s)
+        for _ in range(5):
+            xiaomi.step_physics(0.02)
+        mid_x = xiaomi.x()
+        mid_tilt = xiaomi.current_peek_tilt_degrees()
+        assert mid_x > tucked_x
+        assert 0.5 < mid_tilt < 4.5
+        assert not xiaomi.mask().isEmpty()
+
+        # Finish peek slide -> full tilt +4.5° & paintEvent runs cleanly
+        for _ in range(10):
+            xiaomi.step_physics(0.02)
+        peeked_x = xiaomi.x()
+        assert peeked_x > mid_x
+        assert xiaomi.current_peek_tilt_degrees() == pytest.approx(4.5, abs=0.05)
+        assert not xiaomi.grab().isNull()
+
+        # Tuck back -> returns to tucked_x and 0° tilt
+        xiaomi.tuck_back_to_edge(animate=True)
+        for _ in range(15):
+            xiaomi.step_physics(0.02)
+        assert xiaomi.x() == tucked_x
+        assert xiaomi.current_peek_tilt_degrees() == pytest.approx(0.0, abs=1e-3)
+
+        # 5. Smooth recall slides out & walks inward (~60-90px) then settles in stand
+        xiaomi.recall_from_hide(emit_interaction=False, animate=True)
+        assert xiaomi.hide_anchor is None
+        seen_recall_walk = False
+        for _ in range(120):
+            xiaomi.step_physics(0.02)
+            if xiaomi.current_state == "walk_right":
+                seen_recall_walk = True
+            if not xiaomi._hide_approach_phase and xiaomi._hide_slide_anim is None:
+                break
+        assert seen_recall_walk is True
+        assert xiaomi.current_state == "stand"
+        assert xiaomi.x() >= avail.left() + 60
+        assert xiaomi._behavior_timer.isActive()
+
+        # 6. Near-edge drop skips walking and goes straight to slide; fallback cat uses "stand"
+        xiaohui._set_position(avail.right() - xiaohui.width() - 10, ground_y)
+        xiaohui.hide_at_anchor(ANCHOR_RIGHT_EDGE, persist=False, animate=True)
+        assert xiaohui._hide_approach_phase == "sliding"
+        assert xiaohui.current_state == "stand"
+        for _ in range(15):
+            xiaohui.step_physics(0.02)
+        assert xiaohui._hide_approach_phase == ""
+
+        # Instant animate=False snaps right away on right edge with edge_peek_left
+        xiaomi._set_position(avail.left() + 300, ground_y)
+        xiaomi.hide_at_anchor(ANCHOR_RIGHT_EDGE, persist=False, animate=False)
+        assert xiaomi.current_state == "edge_peek_left"
+        assert xiaomi._hide_approach_phase == ""
+        xiaomi.peek_from_edge(auto_tuck_ms=0, animate=False)
+        assert xiaomi.current_peek_tilt_degrees() == pytest.approx(-4.5, abs=0.05)
+    finally:
+        manager.cleanup()
+
+
+def test_real_pet_manager_jealousy_pat_wiring_and_peek_play(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    manager, center, tray = _setup_two_cat_workspace(tmp_path)
+    try:
+        xiaomi = manager.windows["xiaomi"]
+        xiaohui = manager.windows["xiaohui"]
+        avail = xiaomi._current_screen_geometry()
+        ground_y = xiaomi._ground_y_for(avail)
+
+        # 1. PetWindow.pat() -> patted signal -> PetManager -> SocialCoordinator.on_pet_patted -> jealousy!
+        xiaomi._set_position(avail.left() + 200, ground_y)
+        xiaohui._set_position(avail.left() + 620, ground_y)
+        xiaohui.set_state("stand")
+
+        xiaomi.pat()
+        xiaomi.pat()
+        assert manager.social.active_scene is None
+        xiaomi.pat()
+        assert manager.social.active_scene is not None
+        assert manager.social.active_scene.kind == "jealousy"
+        assert xiaohui.current_state == "sulk"
+
+        # Patting the sulking cat immediately cheers it up!
+        xiaohui.pat()
+        assert manager.social.active_scene is None
+        assert xiaohui.current_state == "patpat"
+
+        # 2. Real PetWindow peek_play: hide xiaomi at left edge, xiaohui walks over, peeks, recalls!
+        manager.social._cooldown_until = None
+        xiaohui.set_state("stand")
+        xiaohui._set_position(avail.left() + 420, ground_y)
+        xiaomi.hide_at_anchor(ANCHOR_LEFT_EDGE, persist=False, animate=False)
+        assert xiaomi.is_edge_hidden is True
+
+        t = 100.0
+        manager.social.tick(0.25, now=t)
+        assert manager.social.active_scene is not None
+        assert manager.social.active_scene.kind == "peek_play"
+
+        for _ in range(80):
+            for _sub in range(5):
+                xiaohui.step_physics(0.05)
+                xiaomi.step_physics(0.05)
+            t += 0.25
+            manager.social.tick(0.25, now=t)
+            if manager.social.active_scene is not None and manager.social.active_scene.phase == "peeking":
+                break
+        assert manager.social.active_scene is not None
+        assert manager.social.active_scene.phase == "peeking"
+        assert xiaomi.is_peeking is True
+
+        for _ in range(12):
+            for _sub in range(5):
+                xiaohui.step_physics(0.05)
+                xiaomi.step_physics(0.05)
+            t += 0.25
+            manager.social.tick(0.25, now=t)
+        assert manager.social.active_scene is None
+        assert xiaomi.is_edge_hidden is False
+    finally:
+        tray.cleanup()
+        center.close()
+        manager.cleanup()

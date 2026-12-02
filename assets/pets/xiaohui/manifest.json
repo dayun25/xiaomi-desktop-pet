@@ -258,6 +258,111 @@
         6
       ],
       "move_vx": 0.0
+    },
+    "edge_peek_right": {
+      "label": "左侧扒边探头",
+      "frames": [
+        "sprites/edge_peek_right/edge_peek_right_0.png",
+        "sprites/edge_peek_right/edge_peek_right_1.png",
+        "sprites/edge_peek_right/edge_peek_right_2.png",
+        "sprites/edge_peek_right/edge_peek_right_3.png",
+        "sprites/edge_peek_right/edge_peek_right_4.png",
+        "sprites/edge_peek_right/edge_peek_right_5.png",
+        "sprites/edge_peek_right/edge_peek_right_6.png",
+        "sprites/edge_peek_right/edge_peek_right_7.png"
+      ],
+      "fps": 5.0,
+      "loop": true,
+      "anchor_offset": [
+        0,
+        0
+      ],
+      "move_vx": 0.0,
+      "display_scale": 1.0
+    },
+    "edge_peek_left": {
+      "label": "右侧扒边探头",
+      "frames": [
+        "sprites/edge_peek_left/edge_peek_left_0.png",
+        "sprites/edge_peek_left/edge_peek_left_1.png",
+        "sprites/edge_peek_left/edge_peek_left_2.png",
+        "sprites/edge_peek_left/edge_peek_left_3.png",
+        "sprites/edge_peek_left/edge_peek_left_4.png",
+        "sprites/edge_peek_left/edge_peek_left_5.png",
+        "sprites/edge_peek_left/edge_peek_left_6.png",
+        "sprites/edge_peek_left/edge_peek_left_7.png"
+      ],
+      "fps": 5.0,
+      "loop": true,
+      "anchor_offset": [
+        0,
+        0
+      ],
+      "move_vx": 0.0,
+      "display_scale": 1.0
+    },
+    "beg": {
+      "label": "守嘴讨吃",
+      "frames": [
+        "sprites/beg/beg_0.png",
+        "sprites/beg/beg_1.png",
+        "sprites/beg/beg_2.png",
+        "sprites/beg/beg_3.png",
+        "sprites/beg/beg_4.png",
+        "sprites/beg/beg_5.png",
+        "sprites/beg/beg_6.png",
+        "sprites/beg/beg_7.png"
+      ],
+      "fps": 5.0,
+      "loop": true,
+      "anchor_offset": [
+        0,
+        0
+      ],
+      "move_vx": 0.0,
+      "display_scale": 1.0
+    },
+    "groom": {
+      "label": "舔毛洗脸",
+      "frames": [
+        "sprites/groom/groom_0.png",
+        "sprites/groom/groom_1.png",
+        "sprites/groom/groom_2.png",
+        "sprites/groom/groom_3.png",
+        "sprites/groom/groom_4.png",
+        "sprites/groom/groom_5.png",
+        "sprites/groom/groom_6.png",
+        "sprites/groom/groom_7.png"
+      ],
+      "fps": 5.5,
+      "loop": true,
+      "anchor_offset": [
+        0,
+        0
+      ],
+      "move_vx": 0.0,
+      "display_scale": 1.0
+    },
+    "play_fight": {
+      "label": "打闹扑腾",
+      "frames": [
+        "sprites/play_fight/play_fight_0.png",
+        "sprites/play_fight/play_fight_1.png",
+        "sprites/play_fight/play_fight_2.png",
+        "sprites/play_fight/play_fight_3.png",
+        "sprites/play_fight/play_fight_4.png",
+        "sprites/play_fight/play_fight_5.png",
+        "sprites/play_fight/play_fight_6.png",
+        "sprites/play_fight/play_fight_7.png"
+      ],
+      "fps": 7.5,
+      "loop": true,
+      "anchor_offset": [
+        0,
+        0
+      ],
+      "move_vx": 0.0,
+      "display_scale": 1.0
     }
   }
 }

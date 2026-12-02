@@ -23,6 +23,11 @@ STATE_FALLBACK_CHAINS: dict[str, tuple[str, ...]] = {
     "easter_sploot": ("easter_sploot", "sleep", "stand"),
     "easter_belly": ("easter_belly", "sleep", "stand"),
     "easter_pillow": ("easter_pillow", "sleep", "stand"),
+    "edge_peek_right": ("edge_peek_right", "edge_peek_left", "stand", "sleep"),
+    "edge_peek_left": ("edge_peek_left", "edge_peek_right", "stand", "sleep"),
+    "beg": ("beg", "stand", "sleep"),
+    "groom": ("groom", "patpat", "stand", "sleep"),
+    "play_fight": ("play_fight", "patpat", "stand", "sleep"),
 }
 
 EASTER_STATE_NAMES: tuple[str, ...] = (

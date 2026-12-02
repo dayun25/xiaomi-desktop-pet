@@ -78,7 +78,7 @@ class SocialAndHideDndTest {
         assertEquals("walk_right", walkCmd.walkState)
         assertTrue("Target should leave positive body gap behind leader", walkCmd.targetX < 540f)
 
-        // Leader stops -> once follower reaches gap, stops cleanly and starts 45-90s cooldown
+        // Leader stops -> once follower reaches gap, stops cleanly and starts 20-45s cooldown
         nowMs = 12_000L
         val stopCmds = coordinator.tick(
             listOf(
@@ -90,7 +90,7 @@ class SocialAndHideDndTest {
         assertTrue(stopCmds.any { it is SocialCommand.StopAndPose && it.petId == "xiaohui" })
         assertNull(coordinator.activeScene)
         val cooldown = coordinator.cooldownUntilMs - nowMs
-        assertTrue("Cooldown $cooldown should be in 45..90s", cooldown in 45_000L..90_000L)
+        assertTrue("Cooldown $cooldown should be in 20..45s", cooldown in 20_000L..45_000L)
 
         // During cooldown -> cannot start another follow walk
         nowMs += 10_000L
@@ -315,5 +315,409 @@ class SocialAndHideDndTest {
         assertTrue(afterRestart.lowDisturbanceMode)
         assertFalse(afterRestart.petConfig("xiaohui").visible)
         assertEquals(0, afterRestart.petConfig("xiaohui").scalePercent)
+    }
+
+    @Test
+    fun feedingSpectateSupportsOccasionalStealLickWhilePrimaryEats() {
+        var nowMs = 2_000L
+        val coordinator = SocialCoordinator(
+            nowMs = { nowMs },
+            rng = Random(1),
+            feedStealLickChance = 1.0f,
+        )
+
+        val xiaomi = CatSocialSnapshot(
+            petId = "xiaomi", visible = true, scalePercent = 72, state = "feed",
+            x = 600f, y = 1700f, widthPx = 200f, heightPx = 200f, groundY = 1700f,
+        )
+        val xiaohui = CatSocialSnapshot(
+            petId = "xiaohui", visible = true, scalePercent = 72, state = "stand",
+            x = 120f, y = 1700f, widthPx = 200f, heightPx = 200f, groundY = 1700f,
+        )
+
+        val startCmds = coordinator.onPetFed("xiaomi", listOf(xiaomi, xiaohui), lowDisturbanceMode = false)
+        val approach = startCmds.filterIsInstance<SocialCommand.WalkTo>().single()
+
+        // Arrive while xiaomi is still eating -> spectator does brief "feed" steal lick!
+        nowMs = 3_500L
+        val arrived = coordinator.tick(
+            listOf(xiaomi, xiaohui.copy(x = approach.targetX)),
+            lowDisturbanceMode = false,
+        )
+        val lickPose = arrived.filterIsInstance<SocialCommand.StopAndPose>().single()
+        assertEquals("xiaohui", lickPose.petId)
+        assertEquals("feed", lickPose.poseState)
+        val watchingScene = coordinator.activeScene as SocialScene.FeedingSpectate
+        assertTrue(watchingScene.didStealLick)
+
+        // After brief lick window (~1.5s), spectator returns to watching stand pose
+        nowMs = 5_100L
+        val afterLick = coordinator.tick(
+            listOf(xiaomi, xiaohui.copy(x = approach.targetX, state = "feed")),
+            lowDisturbanceMode = false,
+        )
+        val standPose = afterLick.filterIsInstance<SocialCommand.StopAndPose>().single()
+        assertEquals("stand", standPose.poseState)
+
+        // After full watch duration, scene ends cleanly
+        nowMs = 7_600L
+        val done = coordinator.tick(
+            listOf(xiaomi, xiaohui.copy(x = approach.targetX, state = "stand")),
+            lowDisturbanceMode = false,
+        )
+        assertTrue(done.any { it is SocialCommand.CancelSocial && it.petId == "xiaohui" && it.resumeAutonomous })
+        assertNull(coordinator.activeScene)
+    }
+
+    @Test
+    fun nuzzleApproachesPlaysPatpatSpawnsHeartsAndCancelsOnDndOrDrag() {
+        var nowMs = 5_000L
+        val coordinator = SocialCoordinator(nowMs = { nowMs }, rng = Random(11))
+
+        fun cat(id: String, x: Float, state: String = "stand", dragging: Boolean = false, scale: Int = 72) =
+            CatSocialSnapshot(
+                petId = id, visible = true, scalePercent = scale, state = state,
+                x = x, y = 1700f, widthPx = 160f, heightPx = 160f, groundY = 1700f,
+                mood = 70, density = 1f, isDragging = dragging,
+            )
+
+        // Too far apart (> 220dp) -> must NOT start Nuzzle
+        val tooFar = coordinator.tick(listOf(cat("xiaomi", 100f), cat("xiaohui", 500f)), lowDisturbanceMode = false)
+        assertTrue(tooFar.isEmpty())
+        assertNull(coordinator.activeScene)
+
+        // Within 220dp on same ground band -> starts Nuzzle approach
+        nowMs = 5_300L
+        val started = coordinator.tick(listOf(cat("xiaomi", 300f), cat("xiaohui", 480f)), lowDisturbanceMode = false)
+        val nuzzleScene = coordinator.activeScene as? SocialScene.Nuzzle
+        assertNotNull("Expected Nuzzle scene when within 220dp", nuzzleScene)
+        val walkCmd = started.filterIsInstance<SocialCommand.WalkTo>().single()
+        assertEquals(nuzzleScene!!.approacherId, walkCmd.petId)
+
+        // Upon reaching nose-to-nose stopX -> BOTH play patpat for 3.0s and spawn hearts!
+        nowMs = 6_000L
+        val arrived = coordinator.tick(
+            listOf(cat("xiaomi", nuzzleScene.stopX), cat("xiaohui", 480f)),
+            lowDisturbanceMode = false,
+        )
+        val poses = arrived.filterIsInstance<SocialCommand.StopAndPose>()
+        assertEquals(2, poses.size)
+        assertTrue(poses.all { it.poseState == "patpat" && it.durationSec == 3.0f })
+        val hearts = arrived.filterIsInstance<SocialCommand.SpawnHearts>()
+        assertEquals(2, hearts.size)
+        assertEquals(setOf("xiaomi", "xiaohui"), hearts.map { it.petId }.toSet())
+
+        // After 3.0s -> completes cleanly and enters 20..45s cooldown
+        nowMs = 9_100L
+        val finished = coordinator.tick(
+            listOf(cat("xiaomi", nuzzleScene.stopX, "patpat"), cat("xiaohui", 480f, "patpat")),
+            lowDisturbanceMode = false,
+        )
+        assertEquals(2, finished.filterIsInstance<SocialCommand.CancelSocial>().size)
+        assertNull(coordinator.activeScene)
+        val cooldown = coordinator.cooldownUntilMs - nowMs
+        assertTrue("Cooldown $cooldown should be in 20..45s", cooldown in 20_000L..45_000L)
+
+        // DND suppresses Nuzzle & immediately cancels active Nuzzle without spawning hearts
+        nowMs = coordinator.cooldownUntilMs + 500L
+        coordinator.tick(listOf(cat("xiaomi", 300f), cat("xiaohui", 480f)), lowDisturbanceMode = false)
+        assertTrue(coordinator.activeScene is SocialScene.Nuzzle)
+        val dndCancel = coordinator.tick(listOf(cat("xiaomi", 300f), cat("xiaohui", 480f)), lowDisturbanceMode = true)
+        assertTrue(dndCancel.none { it is SocialCommand.SpawnHearts })
+        assertEquals(2, dndCancel.filterIsInstance<SocialCommand.CancelSocial>().size)
+        assertNull(coordinator.activeScene)
+    }
+
+    @Test
+    fun groupNapWalksNextToSleeperCurlsUpFor20To35sAndCancelsOnZeroScaleOrWake() {
+        var nowMs = 10_000L
+        val coordinator = SocialCoordinator(nowMs = { nowMs }, rng = Random(23))
+
+        val sleeper = CatSocialSnapshot(
+            petId = "xiaomi", visible = true, scalePercent = 72, state = "sleep",
+            x = 620f, y = 1700f, widthPx = 200f, heightPx = 200f, groundY = 1700f,
+        )
+        val partner = CatSocialSnapshot(
+            petId = "xiaohui", visible = true, scalePercent = 72, state = "stand",
+            x = 120f, y = 1700f, widthPx = 200f, heightPx = 200f, groundY = 1700f,
+        )
+
+        val cmds = coordinator.onPetEnteredSleep("xiaomi", "sleep", listOf(sleeper, partner), lowDisturbanceMode = false)
+        val scene = coordinator.activeScene as? SocialScene.GroupNap
+        assertNotNull("Expected GroupNap when cat enters sleep", scene)
+        assertTrue("Nap duration should be 20..35s", scene!!.napDurationMs in 20_000L..35_000L)
+        val walk = cmds.filterIsInstance<SocialCommand.WalkTo>().single()
+        assertEquals("xiaohui", walk.petId)
+        assertTrue("Partner stops outside sleeper body width", walk.targetX + 200f * 0.82f < sleeper.bodyLeftX)
+
+        // Partner arrives -> curls up into sleep together
+        nowMs = 12_000L
+        val curled = coordinator.tick(
+            listOf(sleeper, partner.copy(x = walk.targetX)),
+            lowDisturbanceMode = false,
+        )
+        val napPose = curled.filterIsInstance<SocialCommand.StopAndPose>().single()
+        assertEquals("xiaohui", napPose.petId)
+        assertEquals("sleep", napPose.poseState)
+        val nappingScene = coordinator.activeScene as SocialScene.GroupNap
+        assertEquals(SocialScene.GroupNapPhase.NAPPING, nappingScene.phase)
+
+        // Still napping before end
+        nowMs = nappingScene.napEndMs - 1000L
+        assertTrue(coordinator.tick(listOf(sleeper, partner.copy(x = walk.targetX, state = "sleep")), false).isEmpty())
+
+        // Finishes after napDurationMs -> enters 20..45s cooldown
+        nowMs = nappingScene.napEndMs + 100L
+        val woke = coordinator.tick(listOf(sleeper, partner.copy(x = walk.targetX, state = "sleep")), false)
+        assertTrue(woke.any { it is SocialCommand.CancelSocial && it.petId == "xiaohui" })
+        assertNull(coordinator.activeScene)
+        val cooldown = coordinator.cooldownUntilMs - nowMs
+        assertTrue("Cooldown $cooldown should be in 20..45s", cooldown in 20_000L..45_000L)
+
+        // Also supports easter_sploot trigger and instant cancel on 0% scale
+        nowMs = coordinator.cooldownUntilMs + 500L
+        val splootSleeper = sleeper.copy(state = "easter_sploot")
+        coordinator.onPetEnteredSleep("xiaomi", "easter_sploot", listOf(splootSleeper, partner), false)
+        assertTrue(coordinator.activeScene is SocialScene.GroupNap)
+        val cancelledZero = coordinator.tick(listOf(splootSleeper.copy(scalePercent = 0), partner), false)
+        assertTrue(cancelledZero.any { it is SocialCommand.CancelSocial && it.petId == "xiaohui" })
+        assertNull(coordinator.activeScene)
+    }
+
+    @Test
+    fun jealousyTriggersAfterThreePatsIn8sAndTappingSulkerCheersItUpImmediately() {
+        var nowMs = 1_000L
+        val coordinator = SocialCoordinator(nowMs = { nowMs }, rng = Random(5))
+        val cats = listOf(
+            CatSocialSnapshot("xiaomi", true, 72, "stand", 200f, 1700f, 180f, 180f, 1700f),
+            CatSocialSnapshot("xiaohui", true, 72, "stand", 680f, 1700f, 180f, 180f, 1700f),
+        )
+
+        // Pats spaced outside 8s window -> must NOT trigger
+        assertTrue(coordinator.onPetPatted("xiaomi", cats, false, nowMsOverride = 1_000L).isEmpty())
+        assertTrue(coordinator.onPetPatted("xiaomi", cats, false, nowMsOverride = 5_000L).isEmpty())
+        assertTrue(coordinator.onPetPatted("xiaomi", cats, false, nowMsOverride = 10_000L).isEmpty())
+        assertNull(coordinator.activeScene)
+
+        // Third pat within 8s of the 5_000L & 10_000L pats -> triggers JEALOUSY!
+        val triggered = coordinator.onPetPatted("xiaomi", cats, false, nowMsOverride = 12_000L)
+        val jealousy = coordinator.activeScene as? SocialScene.Jealousy
+        assertNotNull("Expected Jealousy after >=3 pats within 8.0s", jealousy)
+        assertEquals("xiaohui", jealousy!!.sulkerId)
+        assertEquals(2_500L, jealousy.endsAtMs - jealousy.startedAtMs)
+        val sulkCmd = triggered.filterIsInstance<SocialCommand.StopAndPose>().single()
+        assertEquals("xiaohui", sulkCmd.petId)
+        assertEquals("sulk", sulkCmd.poseState)
+
+        // Tapping the sulking cat immediately cheers it up!
+        val cheered = coordinator.onPetPatted("xiaohui", cats, false, nowMsOverride = 12_800L)
+        assertNull("Tapping sulker should clear Jealousy immediately", coordinator.activeScene)
+        assertTrue(cheered.any { it is SocialCommand.CancelSocial && it.petId == "xiaohui" && !it.resumeAutonomous })
+        assertTrue(cheered.any { it is SocialCommand.StopAndPose && it.petId == "xiaohui" && it.poseState == "patpat" })
+        assertTrue(cheered.any { it is SocialCommand.SpawnHearts && it.petId == "xiaohui" })
+
+        // If NOT tapped, sulk completes naturally after 2.5s
+        assertTrue(coordinator.onPetPatted("xiaomi", cats, false, nowMsOverride = 20_000L).isEmpty())
+        assertTrue(coordinator.onPetPatted("xiaomi", cats, false, nowMsOverride = 21_000L).isEmpty())
+        coordinator.onPetPatted("xiaomi", cats, false, nowMsOverride = 22_000L)
+        assertTrue(coordinator.activeScene is SocialScene.Jealousy)
+        nowMs = 24_600L
+        val ended = coordinator.tick(cats, lowDisturbanceMode = false)
+        assertTrue(ended.any { it is SocialCommand.CancelSocial && it.petId == "xiaohui" && it.resumeAutonomous })
+        assertNull(coordinator.activeScene)
+    }
+
+    @Test
+    fun playChaseSprintsAtHighMoodFlipsAtEdgeFinishesInEasterPoseAndCancelsOnDrag() {
+        var nowMs = 2_000L
+        val coordinator = SocialCoordinator(nowMs = { nowMs }, rng = Random(31))
+
+        fun happyCat(id: String, x: Float, mood: Int = 88, dragging: Boolean = false, screenRight: Float = 1080f) =
+            CatSocialSnapshot(
+                petId = id, visible = true, scalePercent = 72, state = "stand",
+                x = x, y = 1700f, widthPx = 180f, heightPx = 180f, groundY = 1700f,
+                mood = mood, isDragging = dragging, screenLeft = 0f, screenRight = screenRight,
+            )
+
+        // Low mood -> does NOT start PlayChase (and > 220dp so no Nuzzle)
+        assertTrue(coordinator.tick(listOf(happyCat("xiaomi", 120f, mood = 65), happyCat("xiaohui", 500f, mood = 88)), false).isEmpty())
+        // Cramped screen (< 1.6x combined width, and > 220dp apart so no Nuzzle) -> does NOT start PlayChase
+        nowMs = 2_500L
+        assertTrue(
+            coordinator.tick(
+                listOf(happyCat("xiaomi", 10f, screenRight = 500f), happyCat("xiaohui", 300f, screenRight = 500f)),
+                false,
+            ).isEmpty(),
+        )
+        assertNull(coordinator.activeScene)
+
+        // Both mood >= 80 with room -> starts PlayChase!
+        nowMs = 3_000L
+        val started = coordinator.tick(
+            listOf(happyCat("xiaomi", 120f, mood = 85), happyCat("xiaohui", 460f, mood = 90)),
+            lowDisturbanceMode = false,
+        )
+        val chase = coordinator.activeScene as? SocialScene.PlayChase
+        assertNotNull("Expected PlayChase when both cats have mood >= 80", chase)
+        val duration = chase!!.sprintEndMs - chase.startedAtMs
+        assertTrue("Sprint duration $duration should be 4..6s", duration in 4_000L..6_000L)
+        val sprintWalks = started.filterIsInstance<SocialCommand.WalkTo>()
+        assertEquals(2, sprintWalks.size)
+        assertTrue(sprintWalks.all { it.speedFactor == SocialCoordinator.PLAY_CHASE_SPEED_FACTOR })
+
+        // Runner reaches edge mid-sprint -> flips direction playfully!
+        nowMs = 4_000L
+        val runnerAtEdge = if (chase.direction > 0) 900f else 0f
+        val flipped = coordinator.tick(
+            listOf(
+                happyCat(chase.runnerId, runnerAtEdge),
+                happyCat(chase.chaserId, 540f),
+            ),
+            lowDisturbanceMode = false,
+        )
+        val updatedChase = coordinator.activeScene as SocialScene.PlayChase
+        assertEquals(-chase.direction, updatedChase.direction)
+        assertEquals(2, flipped.filterIsInstance<SocialCommand.WalkTo>().size)
+
+        // After sprintEndMs -> both finish in easter_sploot / easter_belly and enter 20..45s cooldown!
+        nowMs = updatedChase.sprintEndMs + 100L
+        val finished = coordinator.tick(
+            listOf(happyCat("xiaomi", 360f), happyCat("xiaohui", 520f)),
+            lowDisturbanceMode = false,
+        )
+        val finishPoses = finished.filterIsInstance<SocialCommand.StopAndPose>()
+        assertEquals(2, finishPoses.size)
+        assertTrue(finishPoses.all { it.poseState == "easter_sploot" || it.poseState == "easter_belly" })
+        assertNull(coordinator.activeScene)
+        val cooldown = coordinator.cooldownUntilMs - nowMs
+        assertTrue("Cooldown $cooldown should be in 20..45s", cooldown in 20_000L..45_000L)
+
+        // Dragging one cat cancels PlayChase immediately for both
+        nowMs = coordinator.cooldownUntilMs + 500L
+        coordinator.tick(listOf(happyCat("xiaomi", 120f), happyCat("xiaohui", 460f)), false)
+        assertTrue(coordinator.activeScene is SocialScene.PlayChase)
+        val dragCancel = coordinator.tick(
+            listOf(happyCat("xiaomi", 120f, dragging = true), happyCat("xiaohui", 460f)),
+            false,
+        )
+        assertEquals(2, dragCancel.filterIsInstance<SocialCommand.CancelSocial>().size)
+        assertNull(coordinator.activeScene)
+    }
+
+    @Test
+    fun peekPlayWalksNearHiddenEdgeTriggersPeekThenRecallsOutAndRespectsDndOrZeroScale() {
+        var nowMs = 4_000L
+        val coordinator = SocialCoordinator(nowMs = { nowMs }, rng = Random(17))
+
+        val hiddenLeft = CatSocialSnapshot(
+            petId = "xiaomi", visible = true, scalePercent = 72, state = "stand",
+            x = 0f, y = 1700f, widthPx = 96f, heightPx = 200f, groundY = 1700f,
+            isHiddenAtEdge = true, hideAnchor = HideAnchor.LEFT_EDGE, hideStage = HideStage.HIDDEN,
+        )
+        val watcher = CatSocialSnapshot(
+            petId = "xiaohui", visible = true, scalePercent = 72, state = "stand",
+            x = 760f, y = 1700f, widthPx = 200f, heightPx = 200f, groundY = 1700f,
+        )
+
+        // 0% scale hidden cat -> must NOT trigger PeekPlay
+        assertTrue(coordinator.tick(listOf(hiddenLeft.copy(scalePercent = 0), watcher), false).isEmpty())
+        // DND -> must NOT trigger PeekPlay
+        nowMs = 4_300L
+        assertTrue(coordinator.tick(listOf(hiddenLeft, watcher), lowDisturbanceMode = true).isEmpty())
+
+        // Normal visible hidden cat + idle partner -> watcher approaches edge!
+        nowMs = 4_600L
+        val started = coordinator.tick(listOf(hiddenLeft, watcher), lowDisturbanceMode = false)
+        val scene = coordinator.activeScene as? SocialScene.PeekPlay
+        assertNotNull("Expected PeekPlay scene", scene)
+        val approachCmd = started.filterIsInstance<SocialCommand.WalkTo>().single()
+        assertEquals("xiaohui", approachCmd.petId)
+        assertEquals("walk_left", approachCmd.walkState)
+
+        // Watcher arrives near left edge -> triggers PeekFromEdge on hidden cat!
+        nowMs = 6_000L
+        val peeking = coordinator.tick(
+            listOf(hiddenLeft, watcher.copy(x = scene!!.watchX)),
+            lowDisturbanceMode = false,
+        )
+        assertTrue(peeking.any { it is SocialCommand.StopAndPose && it.petId == "xiaohui" })
+        assertTrue(peeking.any { it is SocialCommand.PeekFromEdge && it.petId == "xiaomi" })
+        val peekScene = coordinator.activeScene as SocialScene.PeekPlay
+        assertEquals(SocialScene.PeekPlayPhase.PEEKING, peekScene.phase)
+        assertEquals(1_800L, peekScene.recallAtMs - nowMs)
+
+        // After ~1.8s -> hidden cat playfully recalls out onto screen!
+        nowMs = 7_900L
+        val recalled = coordinator.tick(
+            listOf(hiddenLeft.copy(hideStage = HideStage.PEEKING), watcher.copy(x = scene.watchX)),
+            lowDisturbanceMode = false,
+        )
+        assertTrue(recalled.any { it is SocialCommand.RecallFromHide && it.petId == "xiaomi" })
+        assertTrue(recalled.any { it is SocialCommand.CancelSocial && it.petId == "xiaohui" && it.resumeAutonomous })
+        assertNull(coordinator.activeScene)
+        val cooldown = coordinator.cooldownUntilMs - nowMs
+        assertTrue("Cooldown $cooldown should be in 20..45s", cooldown in 20_000L..45_000L)
+    }
+
+    @Test
+    fun edgeHideEasingPeekTiltAndEdgePeekRecommendedPoseMath() {
+        // easeOutCubic
+        assertEquals(0f, EdgeHideController.easeOutCubic(-0.2f), 0.0001f)
+        assertEquals(0f, EdgeHideController.easeOutCubic(0f), 0.0001f)
+        assertEquals(0.875f, EdgeHideController.easeOutCubic(0.5f), 0.0001f)
+        assertEquals(1f, EdgeHideController.easeOutCubic(1f), 0.0001f)
+        assertEquals(1f, EdgeHideController.easeOutCubic(1.5f), 0.0001f)
+
+        // easeInOutCubic
+        assertEquals(0f, EdgeHideController.easeInOutCubic(0f), 0.0001f)
+        assertEquals(0.5f, EdgeHideController.easeInOutCubic(0.5f), 0.0001f)
+        assertEquals(1f, EdgeHideController.easeInOutCubic(1f), 0.0001f)
+        assertEquals(
+            1f,
+            EdgeHideController.easeInOutCubic(0.25f) + EdgeHideController.easeInOutCubic(0.75f),
+            0.0001f,
+        )
+
+        // peekTiltDegrees: ±4.5f toward screen center
+        assertEquals(0f, EdgeHideController.peekTiltDegrees(HideAnchor.LEFT_EDGE, 0f), 0.0001f)
+        assertEquals(0f, EdgeHideController.peekTiltDegrees(HideAnchor.RIGHT_EDGE, 0f), 0.0001f)
+        assertEquals(4.5f, EdgeHideController.peekTiltDegrees(HideAnchor.LEFT_EDGE, 1f), 0.0001f)
+        assertEquals(-4.5f, EdgeHideController.peekTiltDegrees(HideAnchor.RIGHT_EDGE, 1f), 0.0001f)
+        assertEquals(4.5f * 0.875f, EdgeHideController.peekTiltDegrees(HideAnchor.LEFT_EDGE, 0.5f), 0.001f)
+        assertEquals(-4.5f * 0.875f, EdgeHideController.peekTiltDegrees(HideAnchor.RIGHT_EDGE, 0.5f), 0.001f)
+
+        // Recommended poses for LEFT_EDGE / RIGHT_EDGE with and without edge_peek sprites
+        val withPeeks = setOf("stand", "sleep", "edge_peek_left", "edge_peek_right")
+        val withoutPeeks = setOf("stand", "sleep")
+        assertEquals("edge_peek_right", EdgeHideController.recommendedPoseState(HideAnchor.LEFT_EDGE, withPeeks))
+        assertEquals("edge_peek_left", EdgeHideController.recommendedPoseState(HideAnchor.RIGHT_EDGE, withPeeks))
+        assertEquals("stand", EdgeHideController.recommendedPoseState(HideAnchor.LEFT_EDGE, withoutPeeks))
+        assertEquals("stand", EdgeHideController.recommendedPoseState(HideAnchor.RIGHT_EDGE, withoutPeeks))
+        assertEquals("sleep", EdgeHideController.recommendedPoseState(HideAnchor.BOTTOM_LEFT_CORNER, withPeeks))
+
+        val safe = ScreenBounds(0, 80, 1080, 2200)
+        val leftLayout = EdgeHideController.computeLayout(
+            anchor = HideAnchor.LEFT_EDGE,
+            stage = HideStage.PEEKING,
+            fullWidth = 220,
+            fullHeight = 220,
+            currentY = 1000,
+            safeBounds = safe,
+            minExposedPx = 48,
+            availableStates = withPeeks,
+        )
+        assertEquals("edge_peek_right", leftLayout.poseState)
+
+        val rightLayout = EdgeHideController.computeLayout(
+            anchor = HideAnchor.RIGHT_EDGE,
+            stage = HideStage.PEEKING,
+            fullWidth = 220,
+            fullHeight = 220,
+            currentY = 1000,
+            safeBounds = safe,
+            minExposedPx = 48,
+            availableStates = withPeeks,
+        )
+        assertEquals("edge_peek_left", rightLayout.poseState)
     }
 }

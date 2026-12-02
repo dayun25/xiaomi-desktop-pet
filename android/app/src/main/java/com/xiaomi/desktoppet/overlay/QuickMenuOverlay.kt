@@ -102,8 +102,9 @@ class QuickMenuOverlay(
         card.addView(
             actionRow(
                 listOf(
-                    "🐟 喂小鱼干" to { dismiss(); callbacks.onFeed(targetId, "fish") },
-                    "🍡 喂猫条" to { dismiss(); callbacks.onFeed(targetId, "treat") },
+                    "🐟 小鱼干" to { dismiss(); callbacks.onFeed(targetId, "fish") },
+                    "🍡 猫条" to { dismiss(); callbacks.onFeed(targetId, "treat") },
+                    "🥒 黄瓜粒" to { dismiss(); callbacks.onFeed(targetId, "cucumber") },
                     "🐾 追指尖" to { dismiss(); callbacks.onStartTouchChase(targetId) },
                 ),
                 primary = true,
@@ -119,6 +120,11 @@ class QuickMenuOverlay(
             "生闷气" to "sulk",
         )
         val posesRow2 = listOf(
+            "守嘴" to "beg",
+            "舔毛" to "groom",
+            "打闹" to "play_fight",
+        )
+        val posesRow3 = listOf(
             "枕小枕头" to "easter_pillow",
             "大字趴" to "easter_sploot",
             "翻肚皮" to "easter_belly",
@@ -128,6 +134,10 @@ class QuickMenuOverlay(
             callbacks.onSelectPose(targetId, key)
         })
         card.addView(chipRow(posesRow2, pet.currentState) { key ->
+            dismiss()
+            callbacks.onSelectPose(targetId, key)
+        })
+        card.addView(chipRow(posesRow3, pet.currentState) { key ->
             dismiss()
             callbacks.onSelectPose(targetId, key)
         })

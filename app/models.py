@@ -23,6 +23,10 @@ STATE_FALLBACK_CHAINS: dict[str, tuple[str, ...]] = {
     "easter_sploot": ("easter_sploot", "sleep", "stand"),
     "easter_belly": ("easter_belly", "sleep", "stand"),
     "easter_pillow": ("easter_pillow", "sleep", "stand"),
+    "edge_hide_left": ("edge_hide_left", "edge_hide_right", "stand", "sleep"),
+    "edge_hide_right": ("edge_hide_right", "edge_hide_left", "stand", "sleep"),
+    "edge_peek_left": ("edge_peek_left", "edge_peek_right", "stand", "sleep"),
+    "edge_peek_right": ("edge_peek_right", "edge_peek_left", "stand", "sleep"),
 }
 
 EASTER_STATE_NAMES: tuple[str, ...] = (
@@ -46,12 +50,41 @@ class StateSpec:
 
     name: str
     label: str
-    frames: tuple[Path, ...]
+    frames: tuple[Path, ...] = ()
     fps: float = 4.0
     loop: bool = True
     repeat: int = 1
     anchor_offset: tuple[int, int] = (0, 0)
     move_vx: float = 0.0
+    clip: Path | None = None
+    frame_count: int = 0
+    mirror_of: str | None = None
+    face_anchor: tuple[float, float] | None = None
+
+    def __post_init__(self) -> None:
+        if self.frame_count <= 0 and self.frames:
+            object.__setattr__(self, "frame_count", len(self.frames))
+
+
+@dataclass(frozen=True)
+class TransitionSpec:
+    """Directed transition clip specification resolved from manifest.json v2."""
+
+    key: str
+    from_state: str
+    to_state: str
+    clip: Path | None = None
+    frames: tuple[Path, ...] = ()
+    fps: float = 24.0
+    frame_count: int = 0
+    reverse_of: str | None = None
+    mirror_of: str | None = None
+    interruptible: bool = True
+    weight: float = 1.0
+
+    def __post_init__(self) -> None:
+        if self.frame_count <= 0 and self.frames:
+            object.__setattr__(self, "frame_count", len(self.frames))
 
 
 @dataclass(frozen=True)
@@ -65,12 +98,31 @@ class PetManifest:
     icon: Path | None
     states: dict[str, StateSpec]
     assets_dir: Path
+    transitions: tuple[TransitionSpec, ...] = ()
 
     def has_state(self, state_name: str) -> bool:
         return state_name in self.states
 
     def available_easter_states(self) -> list[str]:
         return [name for name in EASTER_STATE_NAMES if name in self.states]
+
+    def transition_by_key(self, key: str) -> TransitionSpec | None:
+        for spec in self.transitions:
+            if spec.key == key:
+                return spec
+        return None
+
+    def get_transition(self, from_state: str, to_state: str) -> TransitionSpec | None:
+        for spec in self.transitions:
+            if spec.from_state == from_state and spec.to_state == to_state:
+                return spec
+        return None
+
+    def transition_map(self) -> dict[tuple[str, str], TransitionSpec]:
+        result: dict[tuple[str, str], TransitionSpec] = {}
+        for spec in self.transitions:
+            result.setdefault((spec.from_state, spec.to_state), spec)
+        return result
 
     def resolve_state(self, state_name: str) -> StateSpec:
         """Resolve a state name with graceful fallback; never raises if manifest is valid."""
@@ -96,7 +148,13 @@ def _resolve_posix_asset(assets_dir: Path, raw_rel: Any) -> Path | None:
     return assets_dir.joinpath(*posix_path.parts)
 
 
-def _parse_int_pair(value: Any, default: tuple[int, int]) -> tuple[int, int]:
+def _parse_optional_str(value: Any) -> str | None:
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _parse_int_pair_or_none(value: Any) -> tuple[int, int] | None:
     if isinstance(value, (list, tuple)) and len(value) == 2:
         a, b = value
         if (
@@ -108,16 +166,32 @@ def _parse_int_pair(value: Any, default: tuple[int, int]) -> tuple[int, int]:
             and math.isfinite(float(b))
         ):
             return (int(a), int(b))
-    return default
+    return None
+
+
+def _parse_int_pair(value: Any, default: tuple[int, int]) -> tuple[int, int]:
+    parsed = _parse_int_pair_or_none(value)
+    return parsed if parsed is not None else default
+
+
+def _parse_positive_int_or_none(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value > 0 else None
+
+
+def _parse_positive_float_or_none(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    result = float(value)
+    if not math.isfinite(result) or result <= 0:
+        return None
+    return result
 
 
 def _parse_positive_float(value: Any, default: float) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return default
-    result = float(value)
-    if not math.isfinite(result) or result <= 0:
-        return default
-    return result
+    parsed = _parse_positive_float_or_none(value)
+    return parsed if parsed is not None else default
 
 
 def _parse_float(value: Any, default: float) -> float:
@@ -129,8 +203,303 @@ def _parse_float(value: Any, default: float) -> float:
     return result
 
 
+def _parse_face_anchor(value: Any) -> tuple[float, float] | None:
+    if isinstance(value, (list, tuple)) and len(value) == 2:
+        x, y = value
+        if (
+            not isinstance(x, bool)
+            and not isinstance(y, bool)
+            and isinstance(x, (int, float))
+            and isinstance(y, (int, float))
+        ):
+            fx, fy = float(x), float(y)
+            if math.isfinite(fx) and math.isfinite(fy) and 0.0 <= fx <= 1.0 and 0.0 <= fy <= 1.0:
+                return (fx, fy)
+    return None
+
+
+def _parse_existing_frames(assets_dir: Path, raw_frames: Any) -> tuple[Path, ...]:
+    if not isinstance(raw_frames, list):
+        return ()
+    frame_paths: list[Path] = []
+    for item in raw_frames:
+        resolved = _resolve_posix_asset(assets_dir, item)
+        if resolved is not None and resolved.is_file():
+            frame_paths.append(resolved)
+    return tuple(frame_paths)
+
+
+def _parse_existing_clip(assets_dir: Path, raw_clip: Any) -> Path | None:
+    resolved = _resolve_posix_asset(assets_dir, raw_clip)
+    if resolved is not None and resolved.is_file():
+        return resolved
+    return None
+
+
 class ManifestLoader:
-    """Loader for assets/manifest.json following PLAN.md section 4 contract."""
+    """Loader for assets/manifest.json supporting v1 PNG sequences and v2 WebP clips."""
+
+    @classmethod
+    def _parse_states(
+        cls,
+        raw_states: dict[str, Any],
+        assets_dir: Path,
+    ) -> dict[str, StateSpec]:
+        raw_entries: dict[str, dict[str, Any]] = {
+            state_name: entry
+            for state_name, entry in raw_states.items()
+            if isinstance(state_name, str) and state_name.strip() and isinstance(entry, dict)
+        }
+        resolved_cache: dict[str, StateSpec | None] = {}
+        visiting: set[str] = set()
+
+        def resolve_one(state_name: str) -> StateSpec | None:
+            if state_name in resolved_cache:
+                return resolved_cache[state_name]
+            if state_name in visiting:
+                return None
+            entry = raw_entries.get(state_name)
+            if entry is None:
+                return None
+
+            visiting.add(state_name)
+            try:
+                frame_paths = _parse_existing_frames(assets_dir, entry.get("frames"))
+                clip_path = _parse_existing_clip(assets_dir, entry.get("clip"))
+                mirror_of = _parse_optional_str(entry.get("mirror_of"))
+
+                source_spec: StateSpec | None = None
+                if mirror_of is not None:
+                    if mirror_of == state_name:
+                        resolved_cache[state_name] = None
+                        return None
+                    source_spec = resolve_one(mirror_of)
+                    if source_spec is None:
+                        resolved_cache[state_name] = None
+                        return None
+                elif not frame_paths and clip_path is None:
+                    resolved_cache[state_name] = None
+                    return None
+
+                label = _parse_optional_str(entry.get("label")) or state_name
+
+                explicit_fps = _parse_positive_float_or_none(entry.get("fps"))
+                if explicit_fps is not None:
+                    fps = explicit_fps
+                elif source_spec is not None:
+                    fps = source_spec.fps
+                else:
+                    fps = 4.0
+
+                loop_raw = entry.get("loop")
+                if isinstance(loop_raw, bool):
+                    loop = loop_raw
+                elif source_spec is not None:
+                    loop = source_spec.loop
+                else:
+                    loop = True
+
+                explicit_repeat = _parse_positive_int_or_none(entry.get("repeat"))
+                if explicit_repeat is not None:
+                    repeat = explicit_repeat
+                elif source_spec is not None:
+                    repeat = source_spec.repeat
+                else:
+                    repeat = 1
+
+                explicit_anchor = _parse_int_pair_or_none(entry.get("anchor_offset"))
+                if explicit_anchor is not None:
+                    anchor_offset = explicit_anchor
+                elif source_spec is not None:
+                    anchor_offset = source_spec.anchor_offset
+                else:
+                    anchor_offset = (0, 0)
+
+                move_vx = _parse_float(entry.get("move_vx"), 0.0)
+
+                explicit_fc = _parse_positive_int_or_none(entry.get("frame_count"))
+                if explicit_fc is not None:
+                    frame_count = explicit_fc
+                elif frame_paths:
+                    frame_count = len(frame_paths)
+                elif source_spec is not None:
+                    frame_count = source_spec.frame_count
+                else:
+                    frame_count = 0
+
+                if "face_anchor" in entry:
+                    face_anchor = _parse_face_anchor(entry.get("face_anchor"))
+                elif source_spec is not None:
+                    face_anchor = source_spec.face_anchor
+                else:
+                    face_anchor = None
+
+                spec = StateSpec(
+                    name=state_name,
+                    label=label,
+                    frames=frame_paths,
+                    fps=fps,
+                    loop=loop,
+                    repeat=repeat,
+                    anchor_offset=anchor_offset,
+                    move_vx=move_vx,
+                    clip=clip_path,
+                    frame_count=frame_count,
+                    mirror_of=mirror_of,
+                    face_anchor=face_anchor,
+                )
+                resolved_cache[state_name] = spec
+                return spec
+            finally:
+                visiting.discard(state_name)
+
+        parsed_states: dict[str, StateSpec] = {}
+        for state_name in raw_entries:
+            spec = resolve_one(state_name)
+            if spec is not None:
+                parsed_states[state_name] = spec
+        return parsed_states
+
+    @classmethod
+    def _parse_transitions(
+        cls,
+        raw_transitions: Any,
+        assets_dir: Path,
+    ) -> tuple[TransitionSpec, ...]:
+        raw_entries: dict[str, tuple[str, str, dict[str, Any]]] = {}
+
+        def _extract_endpoints(
+            entry: dict[str, Any],
+            key_hint: str | None = None,
+        ) -> tuple[str | None, str | None, str | None]:
+            from_state = _parse_optional_str(entry.get("from_state")) or _parse_optional_str(
+                entry.get("from")
+            )
+            to_state = _parse_optional_str(entry.get("to_state")) or _parse_optional_str(
+                entry.get("to")
+            )
+            key = _parse_optional_str(entry.get("key")) or _parse_optional_str(key_hint)
+            if (from_state is None or to_state is None) and key is not None and "->" in key:
+                lhs, rhs = key.split("->", 1)
+                from_state = from_state or _parse_optional_str(lhs)
+                to_state = to_state or _parse_optional_str(rhs)
+            if key is None and from_state is not None and to_state is not None:
+                key = f"{from_state}->{to_state}"
+            return key, from_state, to_state
+
+        if isinstance(raw_transitions, dict):
+            for raw_key, entry in raw_transitions.items():
+                if not isinstance(raw_key, str) or not isinstance(entry, dict):
+                    continue
+                key, from_state, to_state = _extract_endpoints(entry, key_hint=raw_key)
+                if key and from_state and to_state:
+                    raw_entries[key] = (from_state, to_state, entry)
+        elif isinstance(raw_transitions, list):
+            for entry in raw_transitions:
+                if not isinstance(entry, dict):
+                    continue
+                key, from_state, to_state = _extract_endpoints(entry)
+                if key and from_state and to_state:
+                    raw_entries[key] = (from_state, to_state, entry)
+        else:
+            return ()
+
+        resolved_cache: dict[str, TransitionSpec | None] = {}
+        visiting: set[str] = set()
+
+        def resolve_one(trans_key: str) -> TransitionSpec | None:
+            if trans_key in resolved_cache:
+                return resolved_cache[trans_key]
+            if trans_key in visiting:
+                return None
+            record = raw_entries.get(trans_key)
+            if record is None:
+                return None
+
+            from_state, to_state, entry = record
+            visiting.add(trans_key)
+            try:
+                frame_paths = _parse_existing_frames(assets_dir, entry.get("frames"))
+                clip_path = _parse_existing_clip(assets_dir, entry.get("clip"))
+                reverse_of = _parse_optional_str(entry.get("reverse_of"))
+                mirror_of = _parse_optional_str(entry.get("mirror_of"))
+
+                if reverse_of is not None and mirror_of is not None and reverse_of != mirror_of:
+                    resolved_cache[trans_key] = None
+                    return None
+
+                parent_key = reverse_of if reverse_of is not None else mirror_of
+                source_spec: TransitionSpec | None = None
+                if parent_key is not None:
+                    if parent_key == trans_key:
+                        resolved_cache[trans_key] = None
+                        return None
+                    source_spec = resolve_one(parent_key)
+                    if source_spec is None:
+                        resolved_cache[trans_key] = None
+                        return None
+                elif not frame_paths and clip_path is None:
+                    resolved_cache[trans_key] = None
+                    return None
+
+                explicit_fps = _parse_positive_float_or_none(entry.get("fps"))
+                if explicit_fps is not None:
+                    fps = explicit_fps
+                elif source_spec is not None:
+                    fps = source_spec.fps
+                else:
+                    fps = 24.0
+
+                explicit_fc = _parse_positive_int_or_none(entry.get("frame_count"))
+                if explicit_fc is not None:
+                    frame_count = explicit_fc
+                elif frame_paths:
+                    frame_count = len(frame_paths)
+                elif source_spec is not None:
+                    frame_count = source_spec.frame_count
+                else:
+                    frame_count = 0
+
+                interruptible_raw = entry.get("interruptible")
+                if isinstance(interruptible_raw, bool):
+                    interruptible = interruptible_raw
+                elif source_spec is not None:
+                    interruptible = source_spec.interruptible
+                else:
+                    interruptible = True
+
+                explicit_weight = _parse_positive_float_or_none(entry.get("weight"))
+                if explicit_weight is not None:
+                    weight = explicit_weight
+                elif source_spec is not None:
+                    weight = source_spec.weight
+                else:
+                    weight = 1.0
+
+                spec = TransitionSpec(
+                    key=trans_key,
+                    from_state=from_state,
+                    to_state=to_state,
+                    clip=clip_path,
+                    frames=frame_paths,
+                    fps=fps,
+                    frame_count=frame_count,
+                    reverse_of=reverse_of,
+                    mirror_of=mirror_of,
+                    interruptible=interruptible,
+                    weight=weight,
+                )
+                resolved_cache[trans_key] = spec
+                return spec
+            finally:
+                visiting.discard(trans_key)
+
+        parsed_transitions: list[TransitionSpec] = []
+        for trans_key in raw_entries:
+            spec = resolve_one(trans_key)
+            if spec is not None:
+                parsed_transitions.append(spec)
+        return tuple(parsed_transitions)
 
     @classmethod
     def load(cls, manifest_path: Path | str) -> PetManifest:
@@ -155,7 +524,12 @@ class ManifestLoader:
             raise ManifestError(f"小咪素材清单格式无效（根节点必须为对象）：{path}")
 
         assets_dir = path.parent.resolve()
-        version = int(data.get("version", 1)) if isinstance(data.get("version"), int) else 1
+        version_raw = data.get("version", 1)
+        version = (
+            int(version_raw)
+            if not isinstance(version_raw, bool) and isinstance(version_raw, int)
+            else 1
+        )
         pet_name_raw = data.get("pet_name")
         pet_name = (
             pet_name_raw.strip()
@@ -173,56 +547,14 @@ class ManifestLoader:
         if not isinstance(raw_states, dict) or not raw_states:
             raise ManifestError(f"小咪素材清单缺少有效的 states 定义：{path}")
 
-        parsed_states: dict[str, StateSpec] = {}
-        for state_name, entry in raw_states.items():
-            if not isinstance(state_name, str) or not isinstance(entry, dict):
-                continue
-            raw_frames = entry.get("frames")
-            if not isinstance(raw_frames, list):
-                continue
-
-            frame_paths: list[Path] = []
-            for item in raw_frames:
-                resolved = _resolve_posix_asset(assets_dir, item)
-                if resolved is not None and resolved.is_file():
-                    frame_paths.append(resolved)
-
-            if not frame_paths:
-                continue
-
-            label_raw = entry.get("label")
-            label = (
-                label_raw.strip()
-                if isinstance(label_raw, str) and label_raw.strip()
-                else state_name
-            )
-            fps = _parse_positive_float(entry.get("fps"), 4.0)
-            loop = entry.get("loop") if isinstance(entry.get("loop"), bool) else True
-            repeat_raw = entry.get("repeat", 1)
-            repeat = (
-                max(1, int(repeat_raw))
-                if not isinstance(repeat_raw, bool) and isinstance(repeat_raw, int)
-                else 1
-            )
-            anchor_offset = _parse_int_pair(entry.get("anchor_offset"), (0, 0))
-            move_vx = _parse_float(entry.get("move_vx"), 0.0)
-
-            parsed_states[state_name] = StateSpec(
-                name=state_name,
-                label=label,
-                frames=tuple(frame_paths),
-                fps=fps,
-                loop=loop,
-                repeat=repeat,
-                anchor_offset=anchor_offset,
-                move_vx=move_vx,
-            )
-
+        parsed_states = cls._parse_states(raw_states, assets_dir)
         if not parsed_states:
             raise ManifestError(
-                f"素材清单中没有任何可用的 PNG 序列帧：{path}\n"
-                "请确认 assets/sprites/ 下的帧文件已生成。"
+                f"素材清单中没有任何可用的序列帧或动画 WebP 素材：{path}\n"
+                "请确认 assets/sprites/ 或 clips/ 下的素材文件已生成。"
             )
+
+        parsed_transitions = cls._parse_transitions(data.get("transitions"), assets_dir)
 
         return PetManifest(
             version=version,
@@ -232,6 +564,7 @@ class ManifestLoader:
             icon=icon_path,
             states=parsed_states,
             assets_dir=assets_dir,
+            transitions=parsed_transitions,
         )
 
     @classmethod

@@ -12,6 +12,7 @@ from typing import Any
 from PyQt6.QtCore import QObject, QPoint, pyqtSignal
 
 from app.config import AppPaths, UserConfig, scale_to_pct
+from app.duo_window import DuoManifest, DuoSceneWindow, load_duo_manifest
 from app.edge_hide import (
     ANCHOR_LEFT_EDGE,
     ANCHOR_RIGHT_EDGE,
@@ -21,6 +22,7 @@ from app.edge_hide import (
 from app.models import ManifestError, ManifestLoader, PetManifest, PetState
 from app.pet_window import PetWindow
 from app.social import SocialCoordinator
+from app.social_anchors import can_trigger_duo_easter, duo_average_scale
 
 logger = logging.getLogger("xiaomi_pet")
 
@@ -327,6 +329,16 @@ class PetManager(QObject):
         self.primary_manifest_only = primary_manifest_only
         self.descriptors: dict[str, PetDescriptor] = {}
         self.windows: dict[str, PetWindow] = {}
+        self.duo_manifest: DuoManifest | None = load_duo_manifest(self.paths.assets_dir)
+        self.duo_window: DuoSceneWindow | None = None
+        self._active_duo_pair: tuple[str, str] | None = None
+        self._active_duo_center_x: float = 0.0
+        if self.duo_manifest is not None:
+            self.duo_window = DuoSceneWindow(
+                self.duo_manifest,
+                always_on_top=self.config.always_on_top,
+            )
+            self.duo_window.scene_finished.connect(self._on_duo_window_finished)
         self.social = SocialCoordinator(self, config=self.config, parent=self)
 
     def _state_path_for(self, desc: PetDescriptor) -> Path:
@@ -540,6 +552,8 @@ class PetManager(QObject):
         win = self.windows.get(pet_id)
         if win is None:
             return False
+        if self._active_duo_pair is not None:
+            self.stop_duo_easter_scene("visibility_changed")
         target = bool(visible)
         win.set_pet_visible(target, persist=True)
         if target and self.config.low_disturbance_mode and win.scale_pct > 0 and win.isVisible():
@@ -562,6 +576,8 @@ class PetManager(QObject):
 
     def set_pet_scale_pct(self, pet_id: str, pct: int) -> int:
         """Unified single entry point for setting a pet's integer scale percentage (0..200)."""
+        if self._active_duo_pair is not None:
+            self.stop_duo_easter_scene("scale_changed")
         win = self.windows.get(pet_id)
         if win is None:
             clamped = self.config.set_pet_scale_pct(pet_id, pct)
@@ -587,7 +603,142 @@ class PetManager(QObject):
         self.config.always_on_top = bool(enabled)
         for win in self.windows.values():
             win.set_always_on_top(enabled)
+        if self.duo_window is not None:
+            self.duo_window.set_always_on_top(enabled)
         self.save_config()
+
+    # ------------------------------------------------------------------
+    # Plan 2: Combined Duo Easter Overlay Lifecycle
+    # ------------------------------------------------------------------
+
+    def start_duo_easter_scene(
+        self,
+        scene_key: str,
+        primary_id: str,
+        partner_id: str,
+        duration_sec: float = 4.0,
+    ) -> bool:
+        """Launch Plan 2 DuoSceneWindow if scale ratio passes strict 0.85..1.15 guard."""
+        if self.config.low_disturbance_mode:
+            return False
+        if self.duo_manifest is None or self.duo_window is None:
+            return False
+        if not self.duo_manifest.has_scene(scene_key):
+            return False
+        if primary_id == partner_id:
+            return False
+
+        win_a = self.windows.get(primary_id)
+        win_b = self.windows.get(partner_id)
+        if win_a is None or win_b is None:
+            return False
+        if not self.is_effectively_visible(primary_id) or not self.is_effectively_visible(partner_id):
+            return False
+        if (
+            win_a.is_dragging
+            or win_b.is_dragging
+            or win_a.is_edge_hidden
+            or win_b.is_edge_hidden
+            or win_a.is_corner_hidden
+            or win_b.is_corner_hidden
+            or win_a.is_in_mouse_game
+            or win_b.is_in_mouse_game
+        ):
+            return False
+        if win_a.screen_key() != win_b.screen_key():
+            return False
+
+        scale_pct_a = self.get_pet_scale_pct(primary_id)
+        scale_pct_b = self.get_pet_scale_pct(partner_id)
+        if not can_trigger_duo_easter(
+            scale_pct_a,
+            scale_pct_b,
+            min_ratio=self.duo_manifest.min_scale_ratio,
+            max_ratio=self.duo_manifest.max_scale_ratio,
+        ):
+            return False
+
+        if self._active_duo_pair is not None:
+            self.stop_duo_easter_scene("restarted")
+
+        a_left, _, a_right, a_bottom = win_a.visible_body_bounds()
+        b_left, _, b_right, b_bottom = win_b.visible_body_bounds()
+        center_x = 0.5 * (0.5 * (a_left + a_right) + 0.5 * (b_left + b_right))
+        ground_y = round(max(a_bottom, b_bottom))
+        avg_scale = duo_average_scale(scale_pct_a, scale_pct_b)
+        avail = win_a._current_screen_geometry()
+
+        ok = self.duo_window.start_scene(
+            scene_key,
+            center_x=center_x,
+            ground_y=ground_y,
+            scale=avg_scale,
+            avail_rect=avail,
+            duration_sec=duration_sec,
+        )
+        if not ok:
+            return False
+
+        self._active_duo_pair = (primary_id, partner_id)
+        self._active_duo_center_x = center_x
+        win_a.set_duo_hidden(True)
+        win_b.set_duo_hidden(True)
+        return True
+
+    def stop_duo_easter_scene(self, reason: str = "completed") -> None:
+        """Stop active DuoSceneWindow immediately and restore both solo windows."""
+        if self.duo_window is not None and self.duo_window.is_active:
+            self.duo_window.stop_scene(reason)
+            return
+        if self._active_duo_pair is not None:
+            self._on_duo_window_finished(reason)
+
+    def _on_duo_window_finished(self, reason: str) -> None:
+        pair = self._active_duo_pair
+        center_x = self._active_duo_center_x
+        self._active_duo_pair = None
+        if pair is not None:
+            id_a, id_b = pair
+            win_a = self.windows.get(id_a)
+            win_b = self.windows.get(id_b)
+            if win_a is not None and win_b is not None:
+                if win_a.x() <= win_b.x():
+                    left_id, left_win, right_id, right_win = id_a, win_a, id_b, win_b
+                else:
+                    left_id, left_win, right_id, right_win = id_b, win_b, id_a, win_a
+                avail = left_win._current_screen_geometry()
+                gap_px = 10.0
+                left_raw_x = round(center_x - left_win.width() - gap_px * 0.5)
+                right_raw_x = round(center_x + gap_px * 0.5)
+                for pid, win, raw_x in (
+                    (left_id, left_win, left_raw_x),
+                    (right_id, right_win, right_raw_x),
+                ):
+                    win.set_social_facing_flip(False)
+                    if self.is_pet_visible(pid) and win.scale_pct > 0:
+                        cx, cy = win._clamp_pos_to_rect(raw_x, win._ground_y_for(avail), avail)
+                        win._set_position(cx, cy)
+                        win.set_state("stand")
+                    win.set_duo_hidden(False)
+            else:
+                for pid, win in ((id_a, win_a), (id_b, win_b)):
+                    if win is not None:
+                        win.set_social_facing_flip(False)
+                        if self.is_pet_visible(pid) and win.scale_pct > 0:
+                            win.set_state("stand")
+                        win.set_duo_hidden(False)
+
+        self.social.on_duo_scene_finished(reason)
+
+    def trigger_manual_duo_interaction(self, pet_id: str | None = None) -> bool:
+        """Manually trigger a dual-cat interaction (Duo Easter if scales match, else Plan 1)."""
+        target_id = pet_id
+        if target_id is None or target_id not in self.windows:
+            visible = [pid for pid in self.windows if self.is_effectively_visible(pid)]
+            if len(visible) < 2:
+                return False
+            target_id = visible[0]
+        return self.social.trigger_manual_duo_interaction(target_id)
 
     def _occupied_anchors_on_same_screen(self, target_pet_id: str) -> set[str]:
         target_win = self.windows.get(target_pet_id)
@@ -651,6 +802,8 @@ class PetManager(QObject):
         animate: bool = True,
     ) -> str | None:
         """Tuck a visible cat onto an unoccupied, unblocked screen edge."""
+        if self._active_duo_pair is not None:
+            self.stop_duo_easter_scene("hide_edge")
         win = self.windows.get(pet_id)
         if win is None or not self.is_effectively_visible(pet_id):
             return None
@@ -666,6 +819,8 @@ class PetManager(QObject):
 
     def hide_pet_at_corner(self, pet_id: str, *, animate: bool = True) -> str | None:
         """Settle a visible cat into the nearest unoccupied bottom corner."""
+        if self._active_duo_pair is not None:
+            self.stop_duo_easter_scene("hide_corner")
         win = self.windows.get(pet_id)
         if win is None or not self.is_effectively_visible(pet_id):
             return None
@@ -748,6 +903,8 @@ class PetManager(QObject):
     def set_low_disturbance_mode(self, enabled: bool) -> None:
         """Toggle device-wide low-disturbance mode, persist config, and settle visible cats."""
         flag = bool(enabled)
+        if flag and self._active_duo_pair is not None:
+            self.stop_duo_easter_scene("low_disturbance")
         self.config.low_disturbance_mode = flag
         self.save_config()
         self._apply_low_disturbance_to_windows(flag)
@@ -757,6 +914,8 @@ class PetManager(QObject):
         """Start mouse-chase mini-game for a cat, enforcing DND guard and social priority."""
         if self.config.low_disturbance_mode:
             return (False, "低打扰模式已开启，请先关闭低打扰模式再玩追鼠标小游戏。")
+        if self._active_duo_pair is not None:
+            self.stop_duo_easter_scene("mouse_game_started")
         win = self.windows.get(pet_id)
         if win is None:
             return (False, "未找到对应的猫咪窗口。")
@@ -807,7 +966,8 @@ class PetManager(QObject):
             self.pet_visibility_changed.emit(pid, True)
 
     def stop_all_interactions(self) -> None:
-        """Immediately stop social coordinator and release all mouse-chase cursor holds."""
+        """Immediately stop social coordinator, active duo overlay, and mouse-chase cursor holds."""
+        self.stop_duo_easter_scene("stopped")
         self.social.stop()
         for win in self.windows.values():
             win.mouse_chase.handle_window_closed()
@@ -826,6 +986,8 @@ class PetManager(QObject):
 
     def cleanup(self) -> None:
         self.stop_all_interactions()
+        if self.duo_window is not None:
+            self.duo_window.close()
         for win in self.windows.values():
             win.bubble.close()
             win.close()

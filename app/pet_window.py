@@ -399,6 +399,8 @@ class PetWindow(QWidget):
         self._social_override_target_x: float | None = None
         self._social_pending_grounded_stop: bool = False
         self._social_pending_resume_autonomous: bool = False
+        self._social_facing_flip: bool = False
+        self._duo_temporarily_hidden: bool = False
 
         # Block 06 edge/corner hide state & smooth transition animation
         self._hide_anchor: str | None = None
@@ -552,6 +554,44 @@ class PetWindow(QWidget):
     @property
     def autonomous_expiry_at(self) -> float:
         return self._autonomous_expiry_at
+
+    @property
+    def social_facing_flip(self) -> bool:
+        return self._social_facing_flip
+
+    def set_social_facing_flip(self, flip_x: bool) -> None:
+        """Mirror the drawn cat sprite horizontally for Plan 1 face-to-face social scenes."""
+        flag = bool(flip_x)
+        if self._social_facing_flip != flag:
+            self._social_facing_flip = flag
+            self.update()
+
+    @property
+    def is_duo_hidden(self) -> bool:
+        return self._duo_temporarily_hidden
+
+    def set_duo_hidden(self, hidden: bool) -> None:
+        """Temporarily hide or restore this solo window for a Plan 2 combined Duo Easter scene.
+
+        Does NOT modify `config.is_pet_visible(pet_id)` and does NOT emit `visibility_changed`.
+        """
+        flag = bool(hidden)
+        if flag:
+            self._duo_temporarily_hidden = True
+            self._dragging = False
+            self._left_pressed = False
+            self._social_facing_flip = False
+            self.pause_autonomous_behavior()
+            if self.bubble.isVisible():
+                self.bubble.hide()
+            self.hide()
+        else:
+            self._duo_temporarily_hidden = False
+            if self.config.is_pet_visible(self.pet_id, default=True) and self._scale_pct > 0:
+                self.show()
+                if not self._low_disturbance:
+                    self.resume_autonomous_behavior()
+                self._sync_motion_timer()
 
     def _apply_window_flags(self) -> None:
         flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint
@@ -776,6 +816,7 @@ class PetWindow(QWidget):
     def set_pet_visible(self, visible: bool, *, persist: bool = True) -> None:
         """Show or hide this pet window and optionally persist visibility."""
         target = bool(visible)
+        self._duo_temporarily_hidden = False
         if persist:
             self.config.set_pet_visible(self.pet_id, target)
             self.save_config()
@@ -792,6 +833,7 @@ class PetWindow(QWidget):
         else:
             self._dragging = False
             self._left_pressed = False
+            self._social_facing_flip = False
             self._cancel_hide_transition()
             self.mouse_chase.handle_hidden()
             self.clear_social_override(wait_grounded_frame=False, resume_autonomous=False)
@@ -843,6 +885,8 @@ class PetWindow(QWidget):
         self._scaled_cache.clear()
 
         if clamped_pct == 0:
+            self._duo_temporarily_hidden = False
+            self._social_facing_flip = False
             self.mouse_chase.handle_scale_changed(0.0)
             self.clear_social_override(wait_grounded_frame=False, resume_autonomous=False)
             self._dragging = False
@@ -889,6 +933,7 @@ class PetWindow(QWidget):
     def _is_autonomous_blocked(self) -> bool:
         return (
             self._autonomous_paused
+            or self._duo_temporarily_hidden
             or self._scale_pct <= 0
             or self._dragging
             or self._current_state_name in ("drag", "fall", "patpat", "feed", "sulk")
@@ -962,6 +1007,9 @@ class PetWindow(QWidget):
         resume_autonomous: bool = True,
     ) -> None:
         """Stop social walk override immediately or after at most 1 grounded walk frame (~91ms)."""
+        if self._social_facing_flip:
+            self._social_facing_flip = False
+            self.update()
         if (
             wait_grounded_frame
             and self._social_override_active
@@ -1469,6 +1517,7 @@ class PetWindow(QWidget):
         flag = bool(enabled)
         self._low_disturbance = flag
         if flag:
+            self._social_facing_flip = False
             self.mouse_chase.handle_low_disturbance_changed(True)
             self.clear_social_override(wait_grounded_frame=False, resume_autonomous=False)
             self._cancel_hide_transition()
@@ -2128,6 +2177,7 @@ class PetWindow(QWidget):
             global_pos = event.globalPosition().toPoint()
             self._left_pressed = True
             self._dragging = False
+            self.set_social_facing_flip(False)
             self._press_global_pos = global_pos
             self._drag_offset = global_pos - self.frameGeometry().topLeft()
             event.accept()
@@ -2264,13 +2314,20 @@ class PetWindow(QWidget):
             if not pixmap.isNull():
                 draw_x, draw_y, draw_w, draw_h = self._draw_rect_for_spec(self._current_spec)
                 tilt_deg = self.current_peek_tilt_degrees()
-                if abs(tilt_deg) > 1e-3:
+                flip_cat = self._social_facing_flip and not self._current_state_name.startswith(
+                    ("edge_peek_", "walk_")
+                )
+                if flip_cat or abs(tilt_deg) > 1e-3:
                     painter.save()
-                    cx = draw_x + draw_w * 0.5
-                    cy = draw_y + draw_h * 0.5
-                    painter.translate(cx, cy)
-                    painter.rotate(tilt_deg)
-                    painter.translate(-cx, -cy)
+                    if flip_cat:
+                        painter.translate(float(self.width()), 0.0)
+                        painter.scale(-1.0, 1.0)
+                    if abs(tilt_deg) > 1e-3:
+                        cx = draw_x + draw_w * 0.5
+                        cy = draw_y + draw_h * 0.5
+                        painter.translate(cx, cy)
+                        painter.rotate(tilt_deg)
+                        painter.translate(-cx, -cy)
                     painter.drawPixmap(draw_x, draw_y, pixmap)
                     painter.restore()
                 else:

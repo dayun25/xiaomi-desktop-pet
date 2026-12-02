@@ -68,6 +68,12 @@ jobs:
             done
           fi
 
+          if [ -d assets/duo ]; then
+            mkdir -p build/staged_assets/duo
+            cp -R assets/duo/. build/staged_assets/duo/
+            rm -f build/staged_assets/duo/contact_sheet.png
+          fi
+
           # Use PyQt6 6.10.0 for broad macOS 12+ compatibility on both arm64 & x86_64
           uv run --python 3.12 --no-project --with "PyQt6==6.10.0" --with pyinstaller pyinstaller \
             --noconfirm --clean --windowed --onedir \

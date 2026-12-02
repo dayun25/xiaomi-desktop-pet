@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "canvas_size": [
+    384,
+    256
+  ],
+  "min_scale_ratio": 0.85,
+  "max_scale_ratio": 1.15,
+  "scenes": {
+    "duo_meal": {
+      "label": "双猫并排干饭",
+      "frames": [
+        "duo_meal/duo_meal_0.png",
+        "duo_meal/duo_meal_1.png",
+        "duo_meal/duo_meal_2.png",
+        "duo_meal/duo_meal_3.png",
+        "duo_meal/duo_meal_4.png",
+        "duo_meal/duo_meal_5.png"
+      ],
+      "fps": 4.0,
+      "loop": true,
+      "display_scale": 1.0
+    },
+    "duo_groom": {
+      "label": "双猫互相舔毛",
+      "frames": [
+        "duo_groom/duo_groom_0.png",
+        "duo_groom/duo_groom_1.png",
+        "duo_groom/duo_groom_2.png",
+        "duo_groom/duo_groom_3.png",
+        "duo_groom/duo_groom_4.png",
+        "duo_groom/duo_groom_5.png",
+        "duo_groom/duo_groom_6.png",
+        "duo_groom/duo_groom_7.png"
+      ],
+      "fps": 5.0,
+      "loop": true,
+      "display_scale": 1.0
+    },
+    "duo_wrestle": {
+      "label": "双猫抱团打闹",
+      "frames": [
+        "duo_wrestle/duo_wrestle_0.png",
+        "duo_wrestle/duo_wrestle_1.png",
+        "duo_wrestle/duo_wrestle_2.png",
+        "duo_wrestle/duo_wrestle_3.png",
+        "duo_wrestle/duo_wrestle_4.png",
+        "duo_wrestle/duo_wrestle_5.png",
+        "duo_wrestle/duo_wrestle_6.png",
+        "duo_wrestle/duo_wrestle_7.png"
+      ],
+      "fps": 6.5,
+      "loop": true,
+      "display_scale": 1.0
+    }
+  }
+}

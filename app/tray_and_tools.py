@@ -407,6 +407,7 @@ class TrayAndMenuController(QObject):
         self._per_pet_size_actions: dict[str, QAction] = {}
         self._play_menu: QMenu
         self._mouse_chase_action: QAction
+        self._duo_easter_action: QAction | None = None
         self._edge_hide_action: QAction
         self._corner_hide_action: QAction
         self._low_disturbance_action: QAction
@@ -469,10 +470,13 @@ class TrayAndMenuController(QObject):
         feed_cucumber = feed_menu.addAction("喂黄瓜粒")
         feed_cucumber.triggered.connect(lambda: self._target_window().feed("cucumber"))
 
-        # 2. 陪它玩 (Block 03)
+        # 2. 陪它玩 (Block 03 & v1.3.0 Duo Easter)
         self._play_menu = self.menu.addMenu("陪它玩")
         self._mouse_chase_action = self._play_menu.addAction("追鼠标")
         self._mouse_chase_action.triggered.connect(self._toggle_mouse_chase)
+        if self.pet_manager is not None:
+            self._duo_easter_action = self._play_menu.addAction("💕 双猫互动彩蛋")
+            self._duo_easter_action.triggered.connect(self._trigger_duo_easter)
 
         # 3. 切换姿势
         pose_menu = self.menu.addMenu("切换姿势")
@@ -592,6 +596,20 @@ class TrayAndMenuController(QObject):
             self._size_dialog.panel.set_pct(scale_pct)
         self.update_tooltip()
 
+    def _sync_duo_easter_action(self) -> None:
+        if self._duo_easter_action is None or self.pet_manager is None:
+            return
+        visible_count = sum(
+            1
+            for pid in self.pet_manager.windows
+            if self.pet_manager.is_effectively_visible(pid)
+        )
+        has_two = visible_count >= 2
+        self._duo_easter_action.setVisible(has_two)
+        self._duo_easter_action.setEnabled(
+            has_two and not bool(self.pet_manager.config.low_disturbance_mode)
+        )
+
     def _sync_multi_pet_menu(self) -> None:
         if self.pet_manager is None or self._pets_toggle_menu is None:
             return
@@ -608,6 +626,7 @@ class TrayAndMenuController(QObject):
         show_all.triggered.connect(self.pet_manager.show_all_pets)
         hide_all = self._pets_toggle_menu.addAction("全部隐藏")
         hide_all.triggered.connect(self.pet_manager.hide_all_pets)
+        self._sync_duo_easter_action()
 
     def _sync_per_pet_size_menu(self) -> None:
         if self.pet_manager is None or self._per_pet_size_menu is None:
@@ -650,6 +669,7 @@ class TrayAndMenuController(QObject):
         self._low_disturbance_action.blockSignals(True)
         self._low_disturbance_action.setChecked(bool(enabled))
         self._low_disturbance_action.blockSignals(False)
+        self._sync_duo_easter_action()
 
     def _sync_active_pet_actions(self) -> None:
         target = self._target_window()
@@ -662,6 +682,7 @@ class TrayAndMenuController(QObject):
             "结束追鼠标" if target.is_in_mouse_game else "追鼠标"
         )
         self._size_panel.set_pet_info(target.manifest.pet_name, target.scale_pct)
+        self._sync_duo_easter_action()
 
         for state_key, action in self._pose_actions.items():
             if state_key in target.manifest.states and state_key.startswith("easter_"):
@@ -698,6 +719,12 @@ class TrayAndMenuController(QObject):
             self.pet_window.config.low_disturbance_mode = bool(enabled)
             self.pet_window.save_config()
             self.pet_window.set_low_disturbance_mode(enabled)
+
+    def _trigger_duo_easter(self) -> None:
+        if self.pet_manager is None:
+            return
+        target = self._target_window()
+        self.pet_manager.trigger_manual_duo_interaction(target.pet_id)
 
     def _toggle_mouse_chase(self) -> None:
         target = self._target_window()

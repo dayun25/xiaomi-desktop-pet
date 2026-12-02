@@ -52,6 +52,7 @@ class PetOverlayView(
     private var isEdgeClipped: Boolean = false
     private var tiltDegrees: Float = 0f
     private var hideClipProgress: Float = 0f
+    private var flipHorizontal: Boolean = false
     private var hearts: List<HeartParticle> = emptyList()
 
     private val handler = Handler(Looper.getMainLooper())
@@ -89,6 +90,7 @@ class PetOverlayView(
         edgeClipped: Boolean = false,
         tiltDegrees: Float = 0f,
         hideClipProgress: Float = if (edgeClipped) 1f else 0f,
+        flipHorizontal: Boolean = false,
     ) {
         currentBitmap = bitmap
         anchorOffsetX = anchorOffsetXPx
@@ -100,6 +102,7 @@ class PetOverlayView(
         isEdgeClipped = edgeClipped
         this.tiltDegrees = if (tiltDegrees.isFinite()) tiltDegrees else 0f
         this.hideClipProgress = hideClipProgress.coerceIn(0f, 1f)
+        this.flipHorizontal = flipHorizontal
         hearts = heartParticles
         invalidate()
     }
@@ -140,9 +143,15 @@ class PetOverlayView(
 
             srcRect.set(0, 0, bmp.width, bmp.height)
             dstRect.set(left, top, left + drawW, top + drawH)
-            if (abs(tiltDegrees) > 0.01f) {
+            val needsTransform = flipHorizontal || abs(tiltDegrees) > 0.01f
+            if (needsTransform) {
                 canvas.save()
-                canvas.rotate(tiltDegrees, dstRect.centerX(), dstRect.centerY())
+                if (flipHorizontal) {
+                    canvas.scale(-1f, 1f, width * 0.5f, height * 0.5f)
+                }
+                if (abs(tiltDegrees) > 0.01f) {
+                    canvas.rotate(tiltDegrees, dstRect.centerX(), dstRect.centerY())
+                }
                 canvas.drawBitmap(bmp, srcRect, dstRect, bitmapPaint)
                 canvas.restore()
             } else {

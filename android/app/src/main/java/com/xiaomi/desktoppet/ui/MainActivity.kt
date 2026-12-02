@@ -15,6 +15,7 @@ import android.text.InputType
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.ImageView
@@ -49,6 +50,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvOverviewSummary: TextView
     private lateinit var btnTogglePet: TextView
     private lateinit var btnRecallAll: TextView
+    private lateinit var btnDuoInteract: TextView
     private lateinit var switchLowDisturbance: SwitchMaterial
 
     private lateinit var petCardsContainer: LinearLayout
@@ -164,6 +166,8 @@ class MainActivity : AppCompatActivity() {
         tvOverviewSummary = findViewById(R.id.tvOverviewSummary)
         btnTogglePet = findViewById(R.id.btnTogglePet)
         btnRecallAll = findViewById(R.id.btnRecallAll)
+        btnDuoInteract = findViewById(R.id.btnDuoInteract)
+        btnDuoInteract.visibility = if (discoveredManifests.size >= 2) View.VISIBLE else View.GONE
         switchLowDisturbance = findViewById(R.id.switchLowDisturbance)
 
         petCardsContainer = findViewById(R.id.petCardsContainer)
@@ -523,6 +527,12 @@ class MainActivity : AppCompatActivity() {
         btnRecallAll.setOnClickListener {
             requireRunningThen {
                 PetOverlayService.sendCommand(this, PetOverlayService.ACTION_RECALL_ALL)
+            }
+        }
+
+        btnDuoInteract.setOnClickListener {
+            requireRunningThen {
+                PetOverlayService.sendCommand(this, PetOverlayService.ACTION_TRIGGER_DUO_INTERACTION)
             }
         }
 

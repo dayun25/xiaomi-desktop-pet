@@ -7,7 +7,7 @@ import kotlin.random.Random
 data class CatSocialSnapshot(
     val petId: String,
     val visible: Boolean,
-    val scalePercent: Int,
+    val scalePercent: Int = 72,
     val state: String,
     val x: Float,
     val y: Float,
@@ -141,6 +141,33 @@ sealed interface SocialScene {
         val startedAtMs: Long,
         val recallAtMs: Long = 0L,
     ) : SocialScene
+
+    enum class PlayFightPhase {
+        APPROACHING,
+        FIGHTING,
+    }
+
+    data class PlayFight(
+        val approacherId: String,
+        val partnerId: String,
+        val stopX: Float,
+        val phase: PlayFightPhase,
+        val startedAtMs: Long,
+        val fightEndMs: Long = 0L,
+        val lastFrontSwapMs: Long = 0L,
+        val approacherInFront: Boolean = true,
+    ) : SocialScene
+
+    data class DuoEaster(
+        val sceneKey: String,
+        val primaryId: String,
+        val partnerId: String,
+        val centerX: Float,
+        val groundY: Float,
+        val avgScale: Float,
+        val startedAtMs: Long,
+        val endsAtMs: Long,
+    ) : SocialScene
 }
 
 sealed interface SocialCommand {
@@ -174,6 +201,29 @@ sealed interface SocialCommand {
     data class RecallFromHide(
         val petId: String,
     ) : SocialCommand
+
+    data class SetFacingFlip(
+        val petId: String,
+        val flipHorizontal: Boolean,
+    ) : SocialCommand
+
+    data class BringToFront(
+        val petId: String,
+    ) : SocialCommand
+
+    data class StartDuoEaster(
+        val sceneKey: String,
+        val primaryId: String,
+        val partnerId: String,
+        val centerX: Float,
+        val groundY: Float,
+        val avgScale: Float,
+        val durationSec: Float,
+    ) : SocialCommand
+
+    data class EndDuoEaster(
+        val reason: String,
+    ) : SocialCommand
 }
 
 class SocialCoordinator(
@@ -182,6 +232,10 @@ class SocialCoordinator(
     cooldownMinMs: Long = COOLDOWN_MIN_MS,
     cooldownMaxMs: Long = COOLDOWN_MAX_MS,
     private val feedStealLickChance: Float = FEED_STEAL_LICK_CHANCE,
+    private var availableDuoScenes: Set<String> = emptySet(),
+    private val duoEasterProbability: Float = DEFAULT_DUO_EASTER_PROBABILITY,
+    private var duoMinScaleRatio: Float = DEFAULT_DUO_MIN_SCALE_RATIO,
+    private var duoMaxScaleRatio: Float = DEFAULT_DUO_MAX_SCALE_RATIO,
 ) {
     private val effectiveCooldownMinMs: Long = cooldownMinMs.coerceAtLeast(0L)
     private val effectiveCooldownMaxMs: Long = cooldownMaxMs.coerceAtLeast(effectiveCooldownMinMs)
@@ -195,6 +249,16 @@ class SocialCoordinator(
     private var lastScanMs: Long = Long.MIN_VALUE
     private val patHistory = LinkedHashMap<String, ArrayDeque<Long>>()
 
+    fun configureDuoAssets(
+        sceneKeys: Set<String>,
+        minScaleRatio: Float = DEFAULT_DUO_MIN_SCALE_RATIO,
+        maxScaleRatio: Float = DEFAULT_DUO_MAX_SCALE_RATIO,
+    ) {
+        availableDuoScenes = sceneKeys
+        duoMinScaleRatio = minOf(minScaleRatio, maxScaleRatio).coerceAtLeast(0.01f)
+        duoMaxScaleRatio = maxOf(minScaleRatio, maxScaleRatio).coerceAtLeast(duoMinScaleRatio)
+    }
+
     fun isParticipant(petId: String): Boolean = when (val scene = activeScene) {
         is SocialScene.FollowWalk -> scene.leaderId == petId || scene.followerId == petId
         is SocialScene.FeedingSpectate -> scene.fedPetId == petId || scene.spectatorId == petId
@@ -203,6 +267,8 @@ class SocialCoordinator(
         is SocialScene.Jealousy -> scene.favoredId == petId || scene.sulkerId == petId
         is SocialScene.PlayChase -> scene.runnerId == petId || scene.chaserId == petId
         is SocialScene.PeekPlay -> scene.hiddenPetId == petId || scene.watcherId == petId
+        is SocialScene.PlayFight -> scene.approacherId == petId || scene.partnerId == petId
+        is SocialScene.DuoEaster -> scene.primaryId == petId || scene.partnerId == petId
         null -> false
     }
 
@@ -214,10 +280,15 @@ class SocialCoordinator(
         is SocialScene.Jealousy -> scene.sulkerId == petId
         is SocialScene.PlayChase -> scene.runnerId == petId || scene.chaserId == petId
         is SocialScene.PeekPlay -> scene.watcherId == petId
+        is SocialScene.PlayFight -> scene.approacherId == petId || scene.partnerId == petId
+        is SocialScene.DuoEaster -> scene.primaryId == petId || scene.partnerId == petId
         null -> false
     }
 
-    fun cancelAll(applyCooldown: Boolean = false): List<SocialCommand> {
+    fun cancelAll(
+        applyCooldown: Boolean = false,
+        endReason: String = "cancelled",
+    ): List<SocialCommand> {
         val scene = activeScene ?: return emptyList()
         activeScene = null
         if (applyCooldown) {
@@ -225,29 +296,69 @@ class SocialCoordinator(
         }
         return when (scene) {
             is SocialScene.FollowWalk -> listOf(
+                SocialCommand.SetFacingFlip(scene.leaderId, false),
+                SocialCommand.SetFacingFlip(scene.followerId, false),
                 SocialCommand.CancelSocial(scene.followerId, resumeAutonomous = true),
             )
             is SocialScene.FeedingSpectate -> listOf(
+                SocialCommand.SetFacingFlip(scene.fedPetId, false),
+                SocialCommand.SetFacingFlip(scene.spectatorId, false),
                 SocialCommand.CancelSocial(scene.spectatorId, resumeAutonomous = true),
             )
             is SocialScene.Nuzzle -> listOf(
+                SocialCommand.SetFacingFlip(scene.approacherId, false),
+                SocialCommand.SetFacingFlip(scene.partnerId, false),
                 SocialCommand.CancelSocial(scene.approacherId, resumeAutonomous = true),
                 SocialCommand.CancelSocial(scene.partnerId, resumeAutonomous = true),
             )
             is SocialScene.GroupNap -> listOf(
+                SocialCommand.SetFacingFlip(scene.sleeperId, false),
+                SocialCommand.SetFacingFlip(scene.partnerId, false),
                 SocialCommand.CancelSocial(scene.partnerId, resumeAutonomous = true),
             )
             is SocialScene.Jealousy -> listOf(
+                SocialCommand.SetFacingFlip(scene.favoredId, false),
+                SocialCommand.SetFacingFlip(scene.sulkerId, false),
                 SocialCommand.CancelSocial(scene.sulkerId, resumeAutonomous = true),
             )
             is SocialScene.PlayChase -> listOf(
+                SocialCommand.SetFacingFlip(scene.runnerId, false),
+                SocialCommand.SetFacingFlip(scene.chaserId, false),
                 SocialCommand.CancelSocial(scene.runnerId, resumeAutonomous = true),
                 SocialCommand.CancelSocial(scene.chaserId, resumeAutonomous = true),
             )
             is SocialScene.PeekPlay -> listOf(
+                SocialCommand.SetFacingFlip(scene.hiddenPetId, false),
+                SocialCommand.SetFacingFlip(scene.watcherId, false),
                 SocialCommand.CancelSocial(scene.watcherId, resumeAutonomous = true),
             )
+            is SocialScene.PlayFight -> listOf(
+                SocialCommand.SetFacingFlip(scene.approacherId, false),
+                SocialCommand.SetFacingFlip(scene.partnerId, false),
+                SocialCommand.CancelSocial(scene.approacherId, resumeAutonomous = true),
+                SocialCommand.CancelSocial(scene.partnerId, resumeAutonomous = true),
+            )
+            is SocialScene.DuoEaster -> listOf(
+                SocialCommand.EndDuoEaster(endReason),
+                SocialCommand.SetFacingFlip(scene.primaryId, false),
+                SocialCommand.SetFacingFlip(scene.partnerId, false),
+                SocialCommand.CancelSocial(scene.primaryId, resumeAutonomous = true),
+                SocialCommand.CancelSocial(scene.partnerId, resumeAutonomous = true),
+            )
         }
+    }
+
+    fun onDuoEasterInterrupted(reason: String = "touch"): List<SocialCommand> {
+        val scene = activeScene as? SocialScene.DuoEaster ?: return emptyList()
+        activeScene = null
+        scheduleCooldown()
+        return listOf(
+            SocialCommand.EndDuoEaster(reason),
+            SocialCommand.SetFacingFlip(scene.primaryId, false),
+            SocialCommand.SetFacingFlip(scene.partnerId, false),
+            SocialCommand.CancelSocial(scene.primaryId, resumeAutonomous = true),
+            SocialCommand.CancelSocial(scene.partnerId, resumeAutonomous = true),
+        )
     }
 
     fun onUserInterrupt(petId: String): List<SocialCommand> {
@@ -257,21 +368,27 @@ class SocialCoordinator(
                 if (petId != scene.leaderId && petId != scene.followerId) return emptyList()
                 activeScene = null
                 scheduleCooldown()
-                if (petId == scene.followerId) {
-                    listOf(SocialCommand.CancelSocial(scene.followerId, resumeAutonomous = false))
-                } else {
-                    listOf(SocialCommand.CancelSocial(scene.followerId, resumeAutonomous = true))
-                }
+                listOf(
+                    SocialCommand.SetFacingFlip(scene.leaderId, false),
+                    SocialCommand.SetFacingFlip(scene.followerId, false),
+                    SocialCommand.CancelSocial(
+                        scene.followerId,
+                        resumeAutonomous = petId != scene.followerId,
+                    ),
+                )
             }
 
             is SocialScene.FeedingSpectate -> {
                 if (petId != scene.fedPetId && petId != scene.spectatorId) return emptyList()
                 activeScene = null
-                if (petId == scene.spectatorId) {
-                    listOf(SocialCommand.CancelSocial(scene.spectatorId, resumeAutonomous = false))
-                } else {
-                    listOf(SocialCommand.CancelSocial(scene.spectatorId, resumeAutonomous = true))
-                }
+                listOf(
+                    SocialCommand.SetFacingFlip(scene.fedPetId, false),
+                    SocialCommand.SetFacingFlip(scene.spectatorId, false),
+                    SocialCommand.CancelSocial(
+                        scene.spectatorId,
+                        resumeAutonomous = petId != scene.spectatorId,
+                    ),
+                )
             }
 
             is SocialScene.Nuzzle -> {
@@ -280,6 +397,8 @@ class SocialCoordinator(
                 scheduleCooldown()
                 val otherId = if (petId == scene.approacherId) scene.partnerId else scene.approacherId
                 listOf(
+                    SocialCommand.SetFacingFlip(scene.approacherId, false),
+                    SocialCommand.SetFacingFlip(scene.partnerId, false),
                     SocialCommand.CancelSocial(petId, resumeAutonomous = false),
                     SocialCommand.CancelSocial(otherId, resumeAutonomous = true),
                 )
@@ -289,22 +408,28 @@ class SocialCoordinator(
                 if (petId != scene.sleeperId && petId != scene.partnerId) return emptyList()
                 activeScene = null
                 scheduleCooldown()
-                if (petId == scene.partnerId) {
-                    listOf(SocialCommand.CancelSocial(scene.partnerId, resumeAutonomous = false))
-                } else {
-                    listOf(SocialCommand.CancelSocial(scene.partnerId, resumeAutonomous = true))
-                }
+                listOf(
+                    SocialCommand.SetFacingFlip(scene.sleeperId, false),
+                    SocialCommand.SetFacingFlip(scene.partnerId, false),
+                    SocialCommand.CancelSocial(
+                        scene.partnerId,
+                        resumeAutonomous = petId != scene.partnerId,
+                    ),
+                )
             }
 
             is SocialScene.Jealousy -> {
                 if (petId != scene.favoredId && petId != scene.sulkerId) return emptyList()
                 activeScene = null
                 scheduleCooldown()
-                if (petId == scene.sulkerId) {
-                    listOf(SocialCommand.CancelSocial(scene.sulkerId, resumeAutonomous = false))
-                } else {
-                    listOf(SocialCommand.CancelSocial(scene.sulkerId, resumeAutonomous = true))
-                }
+                listOf(
+                    SocialCommand.SetFacingFlip(scene.favoredId, false),
+                    SocialCommand.SetFacingFlip(scene.sulkerId, false),
+                    SocialCommand.CancelSocial(
+                        scene.sulkerId,
+                        resumeAutonomous = petId != scene.sulkerId,
+                    ),
+                )
             }
 
             is SocialScene.PlayChase -> {
@@ -313,6 +438,8 @@ class SocialCoordinator(
                 scheduleCooldown()
                 val otherId = if (petId == scene.runnerId) scene.chaserId else scene.runnerId
                 listOf(
+                    SocialCommand.SetFacingFlip(scene.runnerId, false),
+                    SocialCommand.SetFacingFlip(scene.chaserId, false),
                     SocialCommand.CancelSocial(petId, resumeAutonomous = false),
                     SocialCommand.CancelSocial(otherId, resumeAutonomous = true),
                 )
@@ -322,11 +449,41 @@ class SocialCoordinator(
                 if (petId != scene.hiddenPetId && petId != scene.watcherId) return emptyList()
                 activeScene = null
                 scheduleCooldown()
-                if (petId == scene.watcherId) {
-                    listOf(SocialCommand.CancelSocial(scene.watcherId, resumeAutonomous = false))
-                } else {
-                    listOf(SocialCommand.CancelSocial(scene.watcherId, resumeAutonomous = true))
-                }
+                listOf(
+                    SocialCommand.SetFacingFlip(scene.hiddenPetId, false),
+                    SocialCommand.SetFacingFlip(scene.watcherId, false),
+                    SocialCommand.CancelSocial(
+                        scene.watcherId,
+                        resumeAutonomous = petId != scene.watcherId,
+                    ),
+                )
+            }
+
+            is SocialScene.PlayFight -> {
+                if (petId != scene.approacherId && petId != scene.partnerId) return emptyList()
+                activeScene = null
+                scheduleCooldown()
+                val otherId = if (petId == scene.approacherId) scene.partnerId else scene.approacherId
+                listOf(
+                    SocialCommand.SetFacingFlip(scene.approacherId, false),
+                    SocialCommand.SetFacingFlip(scene.partnerId, false),
+                    SocialCommand.CancelSocial(petId, resumeAutonomous = false),
+                    SocialCommand.CancelSocial(otherId, resumeAutonomous = true),
+                )
+            }
+
+            is SocialScene.DuoEaster -> {
+                if (petId != scene.primaryId && petId != scene.partnerId) return emptyList()
+                activeScene = null
+                scheduleCooldown()
+                val otherId = if (petId == scene.primaryId) scene.partnerId else scene.primaryId
+                listOf(
+                    SocialCommand.EndDuoEaster("user_interrupt"),
+                    SocialCommand.SetFacingFlip(scene.primaryId, false),
+                    SocialCommand.SetFacingFlip(scene.partnerId, false),
+                    SocialCommand.CancelSocial(petId, resumeAutonomous = false),
+                    SocialCommand.CancelSocial(otherId, resumeAutonomous = true),
+                )
             }
         }
     }
@@ -364,7 +521,7 @@ class SocialCoordinator(
                 isSameGroundBand(fed, partner)
         } ?: return commands
 
-        val stopX = computeSideSpotX(fed, candidate, SPECTATE_GAP_HEAD_RATIO) ?: return commands
+        val stopX = computeContactSpotX(fed, candidate, FEED_SPECTATE_OVERLAP_FRAC) ?: return commands
         val distance = abs(candidate.x - stopX)
         if (distance <= STOP_TOLERANCE_PX) {
             commands.addAll(enterSpectateWatching(fed, candidate, stopX, now))
@@ -397,7 +554,7 @@ class SocialCoordinator(
         val now = nowMsOverride ?: nowMs()
         if (lowDisturbanceMode) {
             patHistory.clear()
-            return cancelAll(applyCooldown = false)
+            return cancelAll(applyCooldown = false, endReason = "dnd")
         }
 
         val current = activeScene
@@ -481,12 +638,62 @@ class SocialCoordinator(
         return startGroupNap(effectiveSleeper, partner, now)
     }
 
+    fun triggerManualDuoInteraction(
+        snapshots: List<CatSocialSnapshot>,
+        bounds: ScreenBounds,
+        density: Float,
+        nowMs: Long = this.nowMs(),
+    ): List<SocialCommand> {
+        val active = snapshots.filter { it.isOnScreenActive }
+        if (active.size < 2) return emptyList()
+
+        val commands = mutableListOf<SocialCommand>()
+        if (activeScene != null) {
+            commands.addAll(cancelAll(applyCooldown = false, endReason = "manual_override"))
+        }
+
+        val effDensity = density.coerceAtLeast(1f)
+        val catA = active[0].copy(
+            screenLeft = bounds.left.toFloat(),
+            screenRight = bounds.right.toFloat(),
+            density = effDensity,
+        )
+        val catB = active[1].copy(
+            screenLeft = bounds.left.toFloat(),
+            screenRight = bounds.right.toFloat(),
+            density = effDensity,
+        )
+
+        if (
+            canTriggerDuoEaster(catA.scalePercent, catB.scalePercent, duoMinScaleRatio, duoMaxScaleRatio) &&
+            availableDuoScenes.isNotEmpty()
+        ) {
+            val preferred = listOf("duo_groom", "duo_wrestle", "duo_meal").filter { it in availableDuoScenes }
+            val pool = if (preferred.isNotEmpty()) preferred else availableDuoScenes.toList().sorted()
+            val chosenScene = pool[rng.nextInt(pool.size)]
+            commands.addAll(startDuoEaster(chosenScene, catA, catB, nowMs))
+            return commands
+        }
+
+        val hasPlayFight = "play_fight" in catA.availableStates || "play_fight" in catB.availableStates
+        val preferPlayFight = hasPlayFight && rng.nextBoolean()
+        val plan1Commands = if (preferPlayFight) {
+            startPlayFight(catA, catB, nowMs, allowDuoEaster = false)
+                .ifEmpty { startNuzzle(catA, catB, nowMs, allowDuoEaster = false) }
+        } else {
+            startNuzzle(catA, catB, nowMs, allowDuoEaster = false)
+                .ifEmpty { startPlayFight(catA, catB, nowMs, allowDuoEaster = false) }
+        }
+        commands.addAll(plan1Commands)
+        return commands
+    }
+
     fun tick(
         cats: List<CatSocialSnapshot>,
         lowDisturbanceMode: Boolean,
     ): List<SocialCommand> {
         if (lowDisturbanceMode) {
-            return cancelAll(applyCooldown = false)
+            return cancelAll(applyCooldown = false, endReason = "dnd")
         }
 
         val now = nowMs()
@@ -500,6 +707,8 @@ class SocialCoordinator(
             is SocialScene.Jealousy -> return tickJealousy(scene, byId, now)
             is SocialScene.PlayChase -> return tickPlayChase(scene, byId, now)
             is SocialScene.PeekPlay -> return tickPeekPlay(scene, byId, now)
+            is SocialScene.PlayFight -> return tickPlayFight(scene, byId, now)
+            is SocialScene.DuoEaster -> return tickDuoEaster(scene, byId, now)
             null -> Unit
         }
 
@@ -678,11 +887,26 @@ class SocialCoordinator(
         stopX: Float,
         now: Long,
     ): List<SocialCommand> {
+        if (
+            canTriggerDuoEaster(fed.scalePercent, spectator.scalePercent, duoMinScaleRatio, duoMaxScaleRatio) &&
+            "duo_meal" in availableDuoScenes &&
+            rng.nextFloat() < (duoEasterProbability * 0.6f).coerceIn(0f, 1f)
+        ) {
+            return startDuoEaster("duo_meal", fed, spectator, now)
+        }
+
         val shouldLick = fed.state == "feed" &&
             "feed" in spectator.availableStates &&
             rng.nextFloat() < feedStealLickChance.coerceIn(0f, 1f)
         val watchEnd = now + SPECTATE_WATCH_MS
         val lickEnd = if (shouldLick) minOf(watchEnd, now + FEED_STEAL_LICK_MS) else 0L
+        val watchPose = when {
+            shouldLick -> "feed"
+            "beg" in spectator.availableStates -> "beg"
+            else -> "stand"
+        }
+        val spectatorCenterX = stopX + spectator.widthPx * 0.5f
+        val flipTowardFeeder = shouldFlipToFace(spectatorCenterX, fed.bodyCenterX)
         activeScene = SocialScene.FeedingSpectate(
             fedPetId = fed.petId,
             spectatorId = spectator.petId,
@@ -693,9 +917,10 @@ class SocialCoordinator(
             lickEndMs = lickEnd,
         )
         return listOf(
+            SocialCommand.SetFacingFlip(spectator.petId, flipTowardFeeder),
             SocialCommand.StopAndPose(
                 petId = spectator.petId,
-                poseState = if (shouldLick) "feed" else "stand",
+                poseState = watchPose,
             ),
         )
     }
@@ -737,10 +962,14 @@ class SocialCoordinator(
             SocialScene.SpectatePhase.WATCHING -> {
                 if (now >= scene.watchEndMs) {
                     activeScene = null
-                    listOf(SocialCommand.CancelSocial(spectator.petId, resumeAutonomous = true))
+                    listOf(
+                        SocialCommand.SetFacingFlip(spectator.petId, false),
+                        SocialCommand.CancelSocial(spectator.petId, resumeAutonomous = true),
+                    )
                 } else if (scene.didStealLick && scene.lickEndMs > 0L && now >= scene.lickEndMs) {
                     activeScene = scene.copy(lickEndMs = 0L)
-                    listOf(SocialCommand.StopAndPose(spectator.petId, "stand"))
+                    val restPose = if ("beg" in spectator.availableStates) "beg" else "stand"
+                    listOf(SocialCommand.StopAndPose(spectator.petId, restPose))
                 } else {
                     emptyList()
                 }
@@ -761,10 +990,10 @@ class SocialCoordinator(
                 val effDensity = maxOf(a.density, b.density, 1.0f)
                 val maxDistPx = NUZZLE_MAX_DISTANCE_DP * effDensity
                 if (abs(a.bodyCenterX - b.bodyCenterX) <= maxDistPx) {
-                    if (computeSideSpotX(b, a, NUZZLE_GAP_HEAD_RATIO) != null) {
+                    if (computeContactSpotX(b, a, NUZZLE_OVERLAP_FRAC) != null) {
                         return a to b
                     }
-                    if (computeSideSpotX(a, b, NUZZLE_GAP_HEAD_RATIO) != null) {
+                    if (computeContactSpotX(a, b, NUZZLE_OVERLAP_FRAC) != null) {
                         return b to a
                     }
                 }
@@ -777,11 +1006,12 @@ class SocialCoordinator(
         approacher: CatSocialSnapshot,
         partner: CatSocialSnapshot,
         now: Long,
+        allowDuoEaster: Boolean = true,
     ): List<SocialCommand> {
-        val stopX = computeSideSpotX(partner, approacher, NUZZLE_GAP_HEAD_RATIO) ?: return emptyList()
+        val stopX = computeContactSpotX(partner, approacher, NUZZLE_OVERLAP_FRAC) ?: return emptyList()
         val dist = abs(approacher.x - stopX)
         return if (dist <= STOP_TOLERANCE_PX) {
-            beginNuzzling(approacher, partner, stopX, now)
+            beginNuzzling(approacher, partner, stopX, now, allowDuoEaster = allowDuoEaster)
         } else {
             val walkState = if (stopX < approacher.x) "walk_left" else "walk_right"
             activeScene = SocialScene.Nuzzle(
@@ -808,8 +1038,23 @@ class SocialCoordinator(
         partner: CatSocialSnapshot,
         stopX: Float,
         now: Long,
+        allowDuoEaster: Boolean = true,
     ): List<SocialCommand> {
+        if (
+            allowDuoEaster &&
+            canTriggerDuoEaster(approacher.scalePercent, partner.scalePercent, duoMinScaleRatio, duoMaxScaleRatio) &&
+            "duo_groom" in availableDuoScenes &&
+            rng.nextFloat() < duoEasterProbability.coerceIn(0f, 1f)
+        ) {
+            return startDuoEaster("duo_groom", approacher, partner, now)
+        }
+
         val durationSec = NUZZLE_DURATION_MS / 1000f
+        val approacherCenterX = stopX + approacher.widthPx * 0.5f
+        val partnerCenterX = partner.bodyCenterX
+        val approacherFlip = shouldFlipToFace(approacherCenterX, partnerCenterX)
+        val partnerFlip = shouldFlipToFace(partnerCenterX, approacherCenterX)
+        val approacherPose = if ("groom" in approacher.availableStates) "groom" else "patpat"
         activeScene = SocialScene.Nuzzle(
             approacherId = approacher.petId,
             partnerId = partner.petId,
@@ -819,7 +1064,10 @@ class SocialCoordinator(
             nuzzleEndMs = now + NUZZLE_DURATION_MS,
         )
         return listOf(
-            SocialCommand.StopAndPose(approacher.petId, "patpat", durationSec = durationSec),
+            SocialCommand.SetFacingFlip(approacher.petId, approacherFlip),
+            SocialCommand.SetFacingFlip(partner.petId, partnerFlip),
+            SocialCommand.BringToFront(approacher.petId),
+            SocialCommand.StopAndPose(approacher.petId, approacherPose, durationSec = durationSec),
             SocialCommand.StopAndPose(partner.petId, "patpat", durationSec = durationSec),
             SocialCommand.SpawnHearts(approacher.petId, count = 3),
             SocialCommand.SpawnHearts(partner.petId, count = 3),
@@ -869,6 +1117,8 @@ class SocialCoordinator(
                     activeScene = null
                     scheduleCooldown(now)
                     listOf(
+                        SocialCommand.SetFacingFlip(approacher.petId, false),
+                        SocialCommand.SetFacingFlip(partner.petId, false),
                         SocialCommand.CancelSocial(approacher.petId, resumeAutonomous = true),
                         SocialCommand.CancelSocial(partner.petId, resumeAutonomous = true),
                     )
@@ -903,13 +1153,14 @@ class SocialCoordinator(
         partner: CatSocialSnapshot,
         now: Long,
     ): List<SocialCommand> {
-        val stopX = computeSideSpotX(sleeper, partner, GROUP_NAP_GAP_HEAD_RATIO) ?: return emptyList()
+        val stopX = computeContactSpotX(sleeper, partner, GROUP_NAP_OVERLAP_FRAC) ?: return emptyList()
         val napPose = chooseNapPose(sleeper.state, partner.availableStates)
         val span = (GROUP_NAP_MAX_MS - GROUP_NAP_MIN_MS).coerceAtLeast(1L)
         val napDurationMs = GROUP_NAP_MIN_MS + rng.nextLong(span + 1L)
         val dist = abs(partner.x - stopX)
 
         return if (dist <= STOP_TOLERANCE_PX) {
+            val smallerId = if (partner.scalePercent <= sleeper.scalePercent) partner.petId else sleeper.petId
             activeScene = SocialScene.GroupNap(
                 sleeperId = sleeper.petId,
                 partnerId = partner.petId,
@@ -921,6 +1172,7 @@ class SocialCoordinator(
                 napEndMs = now + napDurationMs,
             )
             listOf(
+                SocialCommand.BringToFront(smallerId),
                 SocialCommand.StopAndPose(
                     petId = partner.petId,
                     poseState = napPose,
@@ -972,11 +1224,13 @@ class SocialCoordinator(
                 }
                 val dist = abs(partner.x - scene.stopX)
                 if (dist <= STOP_TOLERANCE_PX) {
+                    val smallerId = if (partner.scalePercent <= sleeper.scalePercent) partner.petId else sleeper.petId
                     activeScene = scene.copy(
                         phase = SocialScene.GroupNapPhase.NAPPING,
                         napEndMs = now + scene.napDurationMs,
                     )
                     listOf(
+                        SocialCommand.BringToFront(smallerId),
                         SocialCommand.StopAndPose(
                             petId = partner.petId,
                             poseState = scene.napPose,
@@ -1001,7 +1255,10 @@ class SocialCoordinator(
                 if (now >= scene.napEndMs) {
                     activeScene = null
                     scheduleCooldown(now)
-                    listOf(SocialCommand.CancelSocial(partner.petId, resumeAutonomous = true))
+                    listOf(
+                        SocialCommand.SetFacingFlip(partner.petId, false),
+                        SocialCommand.CancelSocial(partner.petId, resumeAutonomous = true),
+                    )
                 } else {
                     emptyList()
                 }
@@ -1053,6 +1310,19 @@ class SocialCoordinator(
         b: CatSocialSnapshot,
         now: Long,
     ): List<SocialCommand> {
+        if (
+            canTriggerDuoEaster(a.scalePercent, b.scalePercent, duoMinScaleRatio, duoMaxScaleRatio) &&
+            "duo_wrestle" in availableDuoScenes &&
+            rng.nextFloat() < duoEasterProbability.coerceIn(0f, 1f)
+        ) {
+            return startDuoEaster("duo_wrestle", a, b, now)
+        }
+
+        if ("play_fight" in a.availableStates || "play_fight" in b.availableStates) {
+            val fightCmds = startPlayFight(a, b, now, allowDuoEaster = false)
+            if (fightCmds.isNotEmpty()) return fightCmds
+        }
+
         val midX = (a.bodyCenterX + b.bodyCenterX) * 0.5f
         val screenMid = (a.screenLeft + a.screenRight) * 0.5f
         val dir = if (midX <= screenMid) 1 else -1
@@ -1268,6 +1538,222 @@ class SocialCoordinator(
         }
     }
 
+    // ---- Scene 8: PLAY_FIGHT (Plan 1 face-to-face + alternating Z-order) ----
+
+    private fun startPlayFight(
+        approacher: CatSocialSnapshot,
+        partner: CatSocialSnapshot,
+        now: Long,
+        allowDuoEaster: Boolean = true,
+    ): List<SocialCommand> {
+        val stopX = computeContactSpotX(partner, approacher, PLAY_FIGHT_OVERLAP_FRAC) ?: return emptyList()
+        val dist = abs(approacher.x - stopX)
+        return if (dist <= STOP_TOLERANCE_PX) {
+            beginPlayFighting(approacher, partner, stopX, now, allowDuoEaster = allowDuoEaster)
+        } else {
+            val walkState = if (stopX < approacher.x) "walk_left" else "walk_right"
+            activeScene = SocialScene.PlayFight(
+                approacherId = approacher.petId,
+                partnerId = partner.petId,
+                stopX = stopX,
+                phase = SocialScene.PlayFightPhase.APPROACHING,
+                startedAtMs = now,
+            )
+            listOf(
+                SocialCommand.StopAndPose(partner.petId, "stand"),
+                SocialCommand.WalkTo(
+                    petId = approacher.petId,
+                    walkState = walkState,
+                    targetX = stopX,
+                    speedFactor = computeApproachSpeedFactor(dist, avgHeadWidth(approacher, partner)),
+                ),
+            )
+        }
+    }
+
+    private fun beginPlayFighting(
+        approacher: CatSocialSnapshot,
+        partner: CatSocialSnapshot,
+        stopX: Float,
+        now: Long,
+        allowDuoEaster: Boolean = true,
+    ): List<SocialCommand> {
+        if (
+            allowDuoEaster &&
+            canTriggerDuoEaster(approacher.scalePercent, partner.scalePercent, duoMinScaleRatio, duoMaxScaleRatio) &&
+            "duo_wrestle" in availableDuoScenes &&
+            rng.nextFloat() < duoEasterProbability.coerceIn(0f, 1f)
+        ) {
+            return startDuoEaster("duo_wrestle", approacher, partner, now)
+        }
+
+        val durationSec = PLAY_FIGHT_DURATION_MS / 1000f
+        val approacherCenterX = stopX + approacher.widthPx * 0.5f
+        val partnerCenterX = partner.bodyCenterX
+        val approacherFlip = shouldFlipToFace(approacherCenterX, partnerCenterX)
+        val partnerFlip = shouldFlipToFace(partnerCenterX, approacherCenterX)
+        val approacherPose = if ("play_fight" in approacher.availableStates) "play_fight" else "patpat"
+        val partnerPose = if ("play_fight" in partner.availableStates) "play_fight" else "patpat"
+
+        activeScene = SocialScene.PlayFight(
+            approacherId = approacher.petId,
+            partnerId = partner.petId,
+            stopX = stopX,
+            phase = SocialScene.PlayFightPhase.FIGHTING,
+            startedAtMs = now,
+            fightEndMs = now + PLAY_FIGHT_DURATION_MS,
+            lastFrontSwapMs = now,
+            approacherInFront = true,
+        )
+        return listOf(
+            SocialCommand.SetFacingFlip(approacher.petId, approacherFlip),
+            SocialCommand.SetFacingFlip(partner.petId, partnerFlip),
+            SocialCommand.BringToFront(approacher.petId),
+            SocialCommand.StopAndPose(approacher.petId, approacherPose, durationSec = durationSec),
+            SocialCommand.StopAndPose(partner.petId, partnerPose, durationSec = durationSec),
+        )
+    }
+
+    private fun tickPlayFight(
+        scene: SocialScene.PlayFight,
+        byId: Map<String, CatSocialSnapshot>,
+        now: Long,
+    ): List<SocialCommand> {
+        val approacher = byId[scene.approacherId]
+        val partner = byId[scene.partnerId]
+
+        if (
+            approacher == null || partner == null ||
+            !approacher.isOnScreenActive || !partner.isOnScreenActive ||
+            !isSameGroundBand(approacher, partner)
+        ) {
+            return cancelAll(applyCooldown = true)
+        }
+
+        return when (scene.phase) {
+            SocialScene.PlayFightPhase.APPROACHING -> {
+                if (now - scene.startedAtMs >= PLAY_FIGHT_APPROACH_TIMEOUT_MS) {
+                    return cancelAll(applyCooldown = true)
+                }
+                val dist = abs(approacher.x - scene.stopX)
+                if (dist <= STOP_TOLERANCE_PX) {
+                    beginPlayFighting(approacher, partner, scene.stopX, now)
+                } else {
+                    val walkState = if (scene.stopX < approacher.x) "walk_left" else "walk_right"
+                    val speedFactor = computeApproachSpeedFactor(dist, avgHeadWidth(approacher, partner))
+                    listOf(
+                        SocialCommand.WalkTo(
+                            petId = approacher.petId,
+                            walkState = walkState,
+                            targetX = scene.stopX,
+                            speedFactor = speedFactor,
+                        ),
+                    )
+                }
+            }
+
+            SocialScene.PlayFightPhase.FIGHTING -> {
+                if (now >= scene.fightEndMs) {
+                    activeScene = null
+                    scheduleCooldown(now)
+                    listOf(
+                        SocialCommand.SetFacingFlip(approacher.petId, false),
+                        SocialCommand.SetFacingFlip(partner.petId, false),
+                        SocialCommand.CancelSocial(approacher.petId, resumeAutonomous = true),
+                        SocialCommand.CancelSocial(partner.petId, resumeAutonomous = true),
+                    )
+                } else if (now - scene.lastFrontSwapMs >= PLAY_FIGHT_Z_SWAP_MS) {
+                    val nextApproacherInFront = !scene.approacherInFront
+                    val frontId = if (nextApproacherInFront) approacher.petId else partner.petId
+                    activeScene = scene.copy(
+                        lastFrontSwapMs = now,
+                        approacherInFront = nextApproacherInFront,
+                    )
+                    listOf(SocialCommand.BringToFront(frontId))
+                } else {
+                    emptyList()
+                }
+            }
+        }
+    }
+
+    // ---- Scene 9: DUO_EASTER (Plan 2 combined overlay with ratio guard) ----
+
+    private fun startDuoEaster(
+        sceneKey: String,
+        primary: CatSocialSnapshot,
+        partner: CatSocialSnapshot,
+        now: Long,
+        durationMs: Long = DUO_EASTER_DURATION_MS,
+    ): List<SocialCommand> {
+        val avgScale = duoAverageScale(primary.scalePercent, partner.scalePercent)
+        val minX = maxOf(primary.screenLeft, partner.screenLeft)
+        val maxX = minOf(primary.screenRight, partner.screenRight).coerceAtLeast(minX)
+        val centerX = ((primary.bodyCenterX + partner.bodyCenterX) * 0.5f).coerceIn(minX, maxX)
+        val floorY = maxOf(primary.groundY + primary.heightPx, partner.groundY + partner.heightPx)
+        val durationSec = durationMs / 1000f
+
+        activeScene = SocialScene.DuoEaster(
+            sceneKey = sceneKey,
+            primaryId = primary.petId,
+            partnerId = partner.petId,
+            centerX = centerX,
+            groundY = floorY,
+            avgScale = avgScale,
+            startedAtMs = now,
+            endsAtMs = now + durationMs,
+        )
+        return listOf(
+            SocialCommand.SetFacingFlip(primary.petId, false),
+            SocialCommand.SetFacingFlip(partner.petId, false),
+            SocialCommand.StartDuoEaster(
+                sceneKey = sceneKey,
+                primaryId = primary.petId,
+                partnerId = partner.petId,
+                centerX = centerX,
+                groundY = floorY,
+                avgScale = avgScale,
+                durationSec = durationSec,
+            ),
+        )
+    }
+
+    private fun tickDuoEaster(
+        scene: SocialScene.DuoEaster,
+        byId: Map<String, CatSocialSnapshot>,
+        now: Long,
+    ): List<SocialCommand> {
+        val primary = byId[scene.primaryId]
+        val partner = byId[scene.partnerId]
+
+        val abortReason = when {
+            primary == null || partner == null -> "missing"
+            primary.isDragging || partner.isDragging -> "drag"
+            !primary.visible || !partner.visible || primary.isHiddenAtEdge || partner.isHiddenAtEdge -> "hidden"
+            primary.scalePercent <= 0 || partner.scalePercent <= 0 -> "zero_scale"
+            !canTriggerDuoEaster(primary.scalePercent, partner.scalePercent, duoMinScaleRatio, duoMaxScaleRatio) ->
+                "scale_mismatch"
+            !primary.isOnScreenActive || !partner.isOnScreenActive -> "unavailable"
+            else -> null
+        }
+        if (abortReason != null) {
+            return cancelAll(applyCooldown = true, endReason = abortReason)
+        }
+
+        if (now >= scene.endsAtMs) {
+            activeScene = null
+            scheduleCooldown(now)
+            return listOf(
+                SocialCommand.EndDuoEaster("timeout"),
+                SocialCommand.SetFacingFlip(scene.primaryId, false),
+                SocialCommand.SetFacingFlip(scene.partnerId, false),
+                SocialCommand.CancelSocial(scene.primaryId, resumeAutonomous = true),
+                SocialCommand.CancelSocial(scene.partnerId, resumeAutonomous = true),
+            )
+        }
+        return emptyList()
+    }
+
     // ---- Helpers ----
 
     private fun recordPatTimestamp(petId: String, now: Long): Int {
@@ -1320,28 +1806,24 @@ class SocialCoordinator(
         return desiredX.coerceIn(follower.screenLeft, maxLeft)
     }
 
-    private fun computeSideSpotX(
+    private fun shouldFlipToFace(selfCenterX: Float, targetCenterX: Float): Boolean =
+        targetCenterX < selfCenterX
+
+    private fun computeContactSpotX(
         anchorCat: CatSocialSnapshot,
         approacher: CatSocialSnapshot,
-        gapHeadRatio: Float,
+        overlapFrac: Float,
     ): Float? {
-        val gap = avgHeadWidth(anchorCat, approacher) * gapHeadRatio
-        val leftCandidateX = anchorCat.bodyLeftX - gap - approacher.widthPx * approacher.bodyRightRatio
-        val rightCandidateX = anchorCat.bodyRightX + gap - approacher.widthPx * approacher.bodyLeftRatio
-
-        val leftFits = leftCandidateX >= approacher.screenLeft &&
-            (leftCandidateX + approacher.widthPx) <= approacher.screenRight
-        val rightFits = rightCandidateX >= approacher.screenLeft &&
-            (rightCandidateX + approacher.widthPx) <= approacher.screenRight
-
-        val preferLeft = approacher.bodyCenterX <= anchorCat.bodyCenterX
-        return when {
-            preferLeft && leftFits -> leftCandidateX
-            !preferLeft && rightFits -> rightCandidateX
-            leftFits -> leftCandidateX
-            rightFits -> rightCandidateX
-            else -> null
-        }
+        val placeOnLeft = approacher.bodyCenterX <= anchorCat.bodyCenterX
+        return computeContactAlignedX(
+            moverWidthPx = approacher.widthPx,
+            anchorX = anchorCat.x,
+            anchorWidthPx = anchorCat.widthPx,
+            placeOnLeft = placeOnLeft,
+            overlapFrac = overlapFrac,
+            minX = approacher.screenLeft,
+            maxX = approacher.screenRight,
+        )
     }
 
     private fun computePeekWatchX(
@@ -1394,13 +1876,17 @@ class SocialCoordinator(
 
         const val NUZZLE_MAX_DISTANCE_DP = 220f
         const val NUZZLE_GAP_HEAD_RATIO = 0.25f
+        const val NUZZLE_OVERLAP_FRAC = 0.12f
         const val NUZZLE_DURATION_MS = 3_000L
         const val NUZZLE_APPROACH_TIMEOUT_MS = 10_000L
 
         const val GROUP_NAP_GAP_HEAD_RATIO = 0.45f
+        const val GROUP_NAP_OVERLAP_FRAC = 0.14f
         const val GROUP_NAP_MIN_MS = 20_000L
         const val GROUP_NAP_MAX_MS = 35_000L
         const val GROUP_NAP_APPROACH_TIMEOUT_MS = 12_000L
+
+        const val FEED_SPECTATE_OVERLAP_FRAC = 0.04f
 
         const val JEALOUSY_PAT_WINDOW_MS = 8_000L
         const val JEALOUSY_PAT_THRESHOLD = 3
@@ -1411,10 +1897,61 @@ class SocialCoordinator(
         const val PLAY_CHASE_MAX_MS = 6_000L
         const val PLAY_CHASE_SPEED_FACTOR = 1.4f
 
+        const val PLAY_FIGHT_OVERLAP_FRAC = 0.10f
+        const val PLAY_FIGHT_DURATION_MS = 3_600L
+        const val PLAY_FIGHT_Z_SWAP_MS = 800L
+        const val PLAY_FIGHT_APPROACH_TIMEOUT_MS = 10_000L
+
+        const val DUO_EASTER_DURATION_MS = 4_500L
+        const val DEFAULT_DUO_EASTER_PROBABILITY = 0.35f
+        const val DEFAULT_DUO_MIN_SCALE_RATIO = 0.85f
+        const val DEFAULT_DUO_MAX_SCALE_RATIO = 1.15f
+
         const val PEEK_PLAY_HOLD_MS = 1_800L
         const val PEEK_PLAY_APPROACH_TIMEOUT_MS = 12_000L
 
         const val STOP_TOLERANCE_PX = 10f
+
+        fun canTriggerDuoEaster(
+            scalePctA: Int,
+            scalePctB: Int,
+            minRatio: Float = DEFAULT_DUO_MIN_SCALE_RATIO,
+            maxRatio: Float = DEFAULT_DUO_MAX_SCALE_RATIO,
+        ): Boolean {
+            if (scalePctA <= 0 || scalePctB <= 0) return false
+            val ratio = scalePctA.toFloat() / scalePctB.toFloat()
+            return ratio in minRatio..maxRatio
+        }
+
+        fun duoAverageScale(scalePctA: Int, scalePctB: Int): Float =
+            ((scalePctA + scalePctB) * 0.5f) / 100f
+
+        fun computeContactAlignedX(
+            moverWidthPx: Float,
+            anchorX: Float,
+            anchorWidthPx: Float,
+            placeOnLeft: Boolean,
+            overlapFrac: Float,
+            minX: Float,
+            maxX: Float,
+        ): Float? {
+            if (moverWidthPx <= 0f || anchorWidthPx <= 0f) return null
+            if ((maxX - minX) < moverWidthPx) return null
+            val overlap = minOf(moverWidthPx, anchorWidthPx) * overlapFrac.coerceIn(0f, 0.35f)
+            val leftCandidate = anchorX - moverWidthPx + overlap
+            val rightCandidate = anchorX + anchorWidthPx - overlap
+
+            val leftFits = leftCandidate >= minX && (leftCandidate + moverWidthPx) <= maxX
+            val rightFits = rightCandidate >= minX && (rightCandidate + moverWidthPx) <= maxX
+
+            return when {
+                placeOnLeft && leftFits -> leftCandidate
+                !placeOnLeft && rightFits -> rightCandidate
+                leftFits -> leftCandidate
+                rightFits -> rightCandidate
+                else -> null
+            }
+        }
 
         val BUSY_SOCIAL_STATES: Set<String> = setOf(
             "sleep",

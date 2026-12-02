@@ -98,6 +98,8 @@ class FakePetWindow:
         self.autonomous_paused = False
         self.direct_move_calls = 0
         self.pending_grounded_stop = False
+        self.social_facing_flip = False
+        self.raise_count = 0
 
     def isVisible(self) -> bool:
         return self._visible
@@ -211,6 +213,12 @@ class FakePetWindow:
 
     def resume_autonomous_behavior(self) -> None:
         self.autonomous_paused = False
+
+    def set_social_facing_flip(self, flip_x: bool) -> None:
+        self.social_facing_flip = bool(flip_x)
+
+    def raise_(self) -> None:
+        self.raise_count += 1
 
     def spawn_hearts(self, count: int = 3) -> None:
         self.hearts_spawned += max(1, int(count))
@@ -815,15 +823,19 @@ def test_feed_spectate_full_lifecycle_symmetric(
     assert partner.active_override is None
     assert abs(partner._pos_x - scene.approach_x) <= FEED_SPECTATE_ARRIVE_TOLERANCE_PX + 1.0
 
-    # Verify partner stopped OUTSIDE feeder's visible body silhouette (~0.6-1.0 head width)
+    # Verify partner stopped in cozy shoulder-to-shoulder contact proximity (~4% body overlap)
+    # and faces the feeder.
     f_left, _, f_right, _ = feeder.visible_body_bounds()
     p_left, _, p_right, _ = partner.visible_body_bounds()
-    avg_head = 0.5 * (feeder.estimated_head_width_px() + partner.estimated_head_width_px())
+    min_body_w = min(f_right - f_left, p_right - p_left)
     if expected_approach_dir == "walk_right":
-        gap = f_left - p_right
+        overlap = p_right - f_left
+        assert partner.social_facing_flip is False
     else:
-        gap = p_left - f_right
-    assert 0.5 * avg_head <= gap <= 1.2 * avg_head
+        overlap = f_right - p_left
+        assert partner.social_facing_flip is True
+    expected_overlap = min_body_w * 0.04
+    assert abs(overlap - expected_overlap) <= FEED_SPECTATE_ARRIVE_TOLERANCE_PX + 1.5
 
     # Still watching at +3.0s
     now = _advance(coord, mgr, start_now=now, steps=12, dt=0.25)
@@ -1358,6 +1370,7 @@ def test_play_chase_high_mood_sprint_flop_and_guards(qapp: QApplication) -> None
         rng=random.Random(71),
         play_chase_probability=1.0,
         play_chase_duration_range=(4.0, 4.0),
+        play_chase_spar_probability=0.0,
     )
     coord.tick(0.25, now=1.0)
     scene = coord.active_scene

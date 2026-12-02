@@ -11,6 +11,7 @@ on:
       - "assets/manifest.json"
       - "assets/sprites/**"
       - "assets/pets/**"
+      - "assets/duo/**"
       - ".github/workflows/build-android.yml"
 
 jobs:
@@ -56,6 +57,7 @@ jobs:
           unzip -l "$APK_SRC" | grep -q "assets/sprites/stand/stand_0.png"
           unzip -l "$APK_SRC" | grep -q "assets/pets/xiaohui/manifest.json"
           unzip -l "$APK_SRC" | grep -q "assets/pets/xiaohui/sprites/stand/stand_0.png"
+          unzip -l "$APK_SRC" | grep -q "assets/duo/manifest.json"
           if unzip -l "$APK_SRC" | grep -q "contact_sheet.png"; then
             echo "ERROR: contact_sheet.png should not be packaged into APK!"
             exit 1

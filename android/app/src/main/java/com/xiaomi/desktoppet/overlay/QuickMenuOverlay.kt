@@ -36,6 +36,7 @@ class QuickMenuOverlay(
         fun onRecallPet(petId: String)
         fun onToggleLowDisturbance()
         fun onStartTouchChase(petId: String)
+        fun onTriggerDuoInteraction()
         fun onSetPetVisible(petId: String, visible: Boolean)
         fun onOpenSettings()
         fun onStopService()
@@ -110,6 +111,16 @@ class QuickMenuOverlay(
                 primary = true,
             ),
         )
+        if (snapshot.pets.size >= 2) {
+            card.addView(
+                actionRow(
+                    listOf(
+                        "💕 双猫互动" to { dismiss(); callbacks.onTriggerDuoInteraction() },
+                    ),
+                    primary = true,
+                ),
+            )
+        }
 
         // Pose grid
         card.addView(sectionLabel("切换姿势"))

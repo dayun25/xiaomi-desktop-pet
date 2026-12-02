@@ -111,6 +111,14 @@ def copy_runtime_assets(dest_assets: Path) -> None:
                 ignore=shutil.ignore_patterns("contact_sheet.png"),
             )
 
+    duo_src = ASSETS_DIR / "duo"
+    if (duo_src / "manifest.json").is_file():
+        shutil.copytree(
+            duo_src,
+            dest_assets / "duo",
+            ignore=shutil.ignore_patterns("contact_sheet.png"),
+        )
+
 
 def build_windows_bundle(ico_path: Path) -> tuple[Path, Path]:
     """Build standalone Windows app using PyInstaller (--onedir --windowed) + zip."""
@@ -172,7 +180,7 @@ def build_windows_bundle(ico_path: Path) -> tuple[Path, Path]:
     shutil.copytree(built_dir, out_dir)
 
     readme = (
-        "「小咪」多猫桌面宠物 v1.2.0 — Windows 独立版使用说明\n"
+        "「小咪」多猫桌面宠物 v1.3.0 — Windows 独立版使用说明\n"
         "==================================================\n\n"
         "1. 启动方式（无需安装 Python 或任何环境）：\n"
         "   • 解压整个压缩包后，直接双击「小咪.exe」即可同时召唤小咪与小灰。\n"
@@ -180,11 +188,10 @@ def build_windows_bundle(ico_path: Path) -> tuple[Path, Path]:
         "     如需放桌面，请右键「小咪.exe」→「发送到」→「桌面快捷方式」。\n\n"
         "2. 如果 Windows Defender 弹出“Windows 已保护你的电脑”：\n"
         "   • 这是未签名个人软件的常规提示，点击「更多信息」→「仍要运行」即可。\n\n"
-        "3. 基本玩法与 v1.2.0 新功能：\n"
-        "   • 7 种双猫日常互动：结伴散步、喂食围观/蹭饭、贴贴互相舔毛、挨着一起睡、吃醋生闷气、高心情追跑玩耍、捉迷藏找伙伴\n"
-        "   • 新增 5 组实拍风专属动作：左右「扒边探头」、守嘴讨吃、舔毛洗脸、打闹扑腾；喂食新增「喂黄瓜粒」\n"
-        "   • 平滑躲藏动画：走到屏边缓动滑入、歪头探头偷看、平滑走出召回\n"
-        "   • 追鼠标小游戏、每猫 0%–200%（步长 1%）体型调整与一键低打扰模式\n"
+        "3. 基本玩法与 v1.3.0 新功能：\n"
+        "   • 方案一（全比例接触互动）：任意 1%–200% 独立体型组合下支持接触锚点对齐、面对面镜像翻转与前后层级轻度交叠（舔毛、打闹、挨着窝睡、并排干饭）\n"
+        "   • 方案二（合体双猫互动彩蛋）：当双猫体型比例接近（0.85–1.15）时可触发合体彩蛋层，点击/改体型/开低打扰瞬切回独立双猫；右键「陪它玩」→「💕 双猫互动彩蛋」可手动召唤\n"
+        "   • 平滑躲藏动画、追鼠标小游戏、每猫 0%–200%（步长 1%）体型调整与一键低打扰模式\n"
     )
     (out_dir / "使用说明.txt").write_text(readme, encoding="utf-8")
 
@@ -221,9 +228,9 @@ def build_macos_bundle(icns_path: Path) -> tuple[Path, Path]:
     <key>CFBundleIdentifier</key>
     <string>com.xiaomi.desktoppet</string>
     <key>CFBundleVersion</key>
-    <string>1.2.0</string>
+    <string>1.3.0</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.2.0</string>
+    <string>1.3.0</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleExecutable</key>

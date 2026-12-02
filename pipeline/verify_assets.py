@@ -8,12 +8,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from pipeline import (
     BOTTOM_MARGIN,
     CANVAS_SIZE,
     CONTACT_SHEET_REL_PATH,
+    MANIFEST_V2_VERSION,
     MANIFEST_VERSION,
     NON_GROUNDED_STATES,
     STATE_ORDER,
@@ -34,6 +35,7 @@ class VerificationResult:
     warnings: list[str] = field(default_factory=list)
     checked_states: int = 0
     checked_frames: int = 0
+    checked_transitions: int = 0
     contact_sheet: Path | None = None
 
 
@@ -131,13 +133,106 @@ def build_contact_sheet(
     return target
 
 
+def _validate_rgba_frame(
+    im: Image.Image,
+    label: str,
+    expected_size: tuple[int, int],
+    *,
+    grounded: bool,
+    errors: list[str],
+) -> bool:
+    if im.mode != "RGBA":
+        errors.append(f"Frame '{label}' must be RGBA, got {im.mode}.")
+        return False
+    if im.size != expected_size:
+        errors.append(f"Frame '{label}' size must be {expected_size}, got {im.size}.")
+        return False
+
+    alpha = im.getchannel("A")
+    bbox = alpha.getbbox()
+    if bbox is None:
+        errors.append(f"Frame '{label}' is completely transparent.")
+        return False
+
+    if grounded:
+        bottom_gap = expected_size[1] - bbox[3]
+        if bottom_gap > MAX_GROUNDED_BOTTOM_GAP:
+            errors.append(
+                f"Grounded frame '{label}' is floating: bottom gap {bottom_gap}px "
+                f"> {MAX_GROUNDED_BOTTOM_GAP}px."
+            )
+        bottom_row = alpha.crop((0, expected_size[1] - 1, expected_size[0], expected_size[1]))
+        _, max_bottom_alpha = bottom_row.getextrema()
+        if max_bottom_alpha > MAX_BOTTOM_EDGE_ALPHA:
+            errors.append(
+                f"Grounded frame '{label}' is clipped at bottom edge "
+                f"(bottom row max alpha={max_bottom_alpha})."
+            )
+    return True
+
+
+def _verify_clip_file(
+    assets_dir: Path,
+    clip_rel: Any,
+    owner_label: str,
+    expected_size: tuple[int, int],
+    *,
+    expected_frame_count: Any = None,
+    grounded: bool = False,
+    errors: list[str],
+) -> tuple[int, Image.Image | None]:
+    if not _is_posix_relative(clip_rel):
+        errors.append(f"{owner_label} 'clip' must be a POSIX relative path, got {clip_rel!r}.")
+        return 0, None
+    clip_file = assets_dir / clip_rel
+    if not clip_file.is_file():
+        errors.append(f"Missing clip file for {owner_label}: {clip_file}")
+        return 0, None
+
+    first_frame: Image.Image | None = None
+    count = 0
+    try:
+        with Image.open(clip_file) as im:
+            n_frames = max(1, int(getattr(im, "n_frames", 1)))
+            if expected_frame_count is not None:
+                if (
+                    isinstance(expected_frame_count, bool)
+                    or not isinstance(expected_frame_count, int)
+                    or expected_frame_count <= 0
+                ):
+                    errors.append(
+                        f"{owner_label} 'frame_count' must be a positive int, got {expected_frame_count!r}."
+                    )
+                elif expected_frame_count != n_frames:
+                    errors.append(
+                        f"{owner_label} 'frame_count' mismatch for '{clip_rel}': "
+                        f"manifest={expected_frame_count}, actual={n_frames}."
+                    )
+            for idx in range(n_frames):
+                im.seek(idx)
+                im.load()
+                count += 1
+                valid = _validate_rgba_frame(
+                    im,
+                    f"{clip_rel}#{idx}",
+                    expected_size,
+                    grounded=grounded,
+                    errors=errors,
+                )
+                if valid and first_frame is None:
+                    first_frame = im.copy()
+    except Exception as exc:
+        errors.append(f"Failed to read clip '{clip_rel}' for {owner_label}: {exc}")
+    return count, first_frame
+
+
 def verify_manifest(
     manifest_path: str | Path,
     *,
     contact_sheet_path: str | Path | None = None,
     generate_contact_sheet: bool = True,
 ) -> VerificationResult:
-    """Validate manifest.json, all frames, icon, grounding, and build contact_sheet.png."""
+    """Validate manifest.json (v1 PNG or v2 WebP + transitions), icon, grounding, and build contact_sheet.png."""
     mpath = Path(manifest_path)
     errors: list[str] = []
     warnings: list[str] = []
@@ -156,8 +251,12 @@ def verify_manifest(
     assets_dir = mpath.parent
 
     # Top-level contract validation
-    if data.get("version") != MANIFEST_VERSION:
-        errors.append(f"Expected version == {MANIFEST_VERSION}, got {data.get('version')!r}.")
+    version = data.get("version")
+    if isinstance(version, bool) or version not in (MANIFEST_VERSION, MANIFEST_V2_VERSION):
+        errors.append(
+            f"Expected version in ({MANIFEST_VERSION}, {MANIFEST_V2_VERSION}), got {version!r}."
+        )
+    is_v2 = version == MANIFEST_V2_VERSION
 
     pet_name = data.get("pet_name")
     if not isinstance(pet_name, str) or not pet_name.strip():
@@ -212,15 +311,36 @@ def verify_manifest(
 
     checked_states = 0
     checked_frames = 0
-    sheet_rows: list[tuple[str, str, Image.Image | None, bool]] = []
+    checked_transitions = 0
+    sheet_rows_meta: list[tuple[str, str, Image.Image | None, bool, str | None]] = []
+    state_first_frames: dict[str, Image.Image] = {}
 
     ordered_names = [s for s in STATE_ORDER if s in states] + [s for s in states if s not in STATE_ORDER]
+
+    def _has_state_mirror_cycle(start_name: str) -> bool:
+        visited: set[str] = {start_name}
+        cur = start_name
+        while True:
+            entry = states.get(cur)
+            if not isinstance(entry, dict):
+                return False
+            nxt = entry.get("mirror_of")
+            if not isinstance(nxt, str) or not nxt.strip():
+                return False
+            nxt = nxt.strip()
+            if nxt in visited:
+                return True
+            if nxt not in states:
+                return False
+            visited.add(nxt)
+            cur = nxt
 
     for state_name in ordered_names:
         cfg = states[state_name]
         checked_states += 1
         state_errors_before = len(errors)
         first_frame_img: Image.Image | None = None
+        mirror_target: str | None = None
 
         if not isinstance(cfg, dict):
             errors.append(f"State '{state_name}' must be an object.")
@@ -229,92 +349,269 @@ def verify_manifest(
         if not isinstance(cfg.get("label"), str) or not cfg["label"].strip():
             errors.append(f"State '{state_name}' missing valid 'label'.")
 
+        mirror_of = cfg.get("mirror_of") if is_v2 else None
+        is_mirror = isinstance(mirror_of, str) and bool(mirror_of.strip())
+
         fps = cfg.get("fps")
-        if not isinstance(fps, (int, float)) or isinstance(fps, bool) or fps <= 0:
-            errors.append(f"State '{state_name}' must have positive numeric 'fps', got {fps!r}.")
+        if fps is not None or not is_mirror:
+            if not isinstance(fps, (int, float)) or isinstance(fps, bool) or fps <= 0:
+                errors.append(f"State '{state_name}' must have positive numeric 'fps', got {fps!r}.")
 
         loop = cfg.get("loop")
-        if not isinstance(loop, bool):
-            errors.append(f"State '{state_name}' must have boolean 'loop', got {loop!r}.")
-        elif not loop and "repeat" in cfg:
-            rep = cfg["repeat"]
-            if not isinstance(rep, int) or isinstance(rep, bool) or rep < 1:
-                errors.append(f"State '{state_name}' must have positive integer 'repeat', got {rep!r}.")
+        if loop is not None or not is_mirror:
+            if not isinstance(loop, bool):
+                errors.append(f"State '{state_name}' must have boolean 'loop', got {loop!r}.")
+            elif not loop and "repeat" in cfg:
+                rep = cfg["repeat"]
+                if not isinstance(rep, int) or isinstance(rep, bool) or rep < 1:
+                    errors.append(f"State '{state_name}' must have positive integer 'repeat', got {rep!r}.")
 
         anchor = cfg.get("anchor_offset")
-        if (
-            not isinstance(anchor, list)
-            or len(anchor) != 2
-            or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in anchor)
-        ):
-            errors.append(f"State '{state_name}' must have 2-number 'anchor_offset', got {anchor!r}.")
+        if anchor is not None or not is_mirror:
+            if (
+                not isinstance(anchor, list)
+                or len(anchor) != 2
+                or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in anchor)
+            ):
+                errors.append(f"State '{state_name}' must have 2-number 'anchor_offset', got {anchor!r}.")
 
         move_vx = cfg.get("move_vx")
-        if not isinstance(move_vx, (int, float)) or isinstance(move_vx, bool):
-            errors.append(f"State '{state_name}' must have numeric 'move_vx', got {move_vx!r}.")
-
-        frames = cfg.get("frames")
-        if not isinstance(frames, list) or not frames:
-            errors.append(f"State '{state_name}' must have a non-empty 'frames' list.")
-            continue
+        if move_vx is not None or not is_mirror:
+            if not isinstance(move_vx, (int, float)) or isinstance(move_vx, bool):
+                errors.append(f"State '{state_name}' must have numeric 'move_vx', got {move_vx!r}.")
 
         grounded = state_name not in NON_GROUNDED_STATES
-        for idx, frame_rel in enumerate(frames):
-            checked_frames += 1
-            if not _is_posix_relative(frame_rel):
-                errors.append(f"State '{state_name}' frame #{idx} path must be POSIX relative: {frame_rel!r}")
+        frame_summary = "0"
+
+        if is_v2 and "mirror_of" in cfg:
+            if not isinstance(mirror_of, str) or not mirror_of.strip():
+                errors.append(f"State '{state_name}' has invalid 'mirror_of': {mirror_of!r}.")
+            else:
+                target_name = mirror_of.strip()
+                mirror_target = target_name
+                if target_name == state_name:
+                    errors.append(f"State '{state_name}' cannot mirror itself.")
+                elif target_name not in states:
+                    errors.append(f"State '{state_name}' mirror_of target '{target_name}' does not exist.")
+                elif _has_state_mirror_cycle(state_name):
+                    errors.append(f"State '{state_name}' has cyclic 'mirror_of' reference.")
+                frame_summary = f"mirror->{target_name}"
+        elif is_v2 and "clip" in cfg and cfg["clip"] is not None:
+            clip_count, first_frame_img = _verify_clip_file(
+                assets_dir,
+                cfg.get("clip"),
+                f"State '{state_name}'",
+                expected_size,
+                expected_frame_count=cfg.get("frame_count"),
+                grounded=grounded,
+                errors=errors,
+            )
+            checked_frames += clip_count
+            frame_summary = f"{clip_count} (webp)"
+        else:
+            frames = cfg.get("frames")
+            if not isinstance(frames, list) or not frames:
+                if is_v2:
+                    errors.append(
+                        f"State '{state_name}' must have a non-empty 'frames' list, 'clip', or 'mirror_of'."
+                    )
+                else:
+                    errors.append(f"State '{state_name}' must have a non-empty 'frames' list.")
                 continue
-            frame_file = assets_dir / frame_rel
-            if not frame_file.is_file():
-                errors.append(f"Missing frame file for '{state_name}' #{idx}: {frame_file}")
-                continue
-            try:
-                with Image.open(frame_file) as im:
-                    im.load()
-                    if im.mode != "RGBA":
-                        errors.append(f"Frame '{frame_rel}' must be RGBA, got {im.mode}.")
-                        continue
-                    if im.size != expected_size:
-                        errors.append(
-                            f"Frame '{frame_rel}' size must be {expected_size}, got {im.size}."
+
+            frame_summary = str(len(frames))
+            for idx, frame_rel in enumerate(frames):
+                checked_frames += 1
+                if not _is_posix_relative(frame_rel):
+                    errors.append(f"State '{state_name}' frame #{idx} path must be POSIX relative: {frame_rel!r}")
+                    continue
+                frame_file = assets_dir / frame_rel
+                if not frame_file.is_file():
+                    errors.append(f"Missing frame file for '{state_name}' #{idx}: {frame_file}")
+                    continue
+                try:
+                    with Image.open(frame_file) as im:
+                        im.load()
+                        valid = _validate_rgba_frame(
+                            im,
+                            frame_rel,
+                            expected_size,
+                            grounded=grounded,
+                            errors=errors,
                         )
-                        continue
+                        if valid and first_frame_img is None:
+                            first_frame_img = im.copy()
+                except Exception as exc:
+                    errors.append(f"Failed to read frame '{frame_rel}': {exc}")
 
-                    alpha = im.getchannel("A")
-                    bbox = alpha.getbbox()
-                    if bbox is None:
-                        errors.append(f"Frame '{frame_rel}' is completely transparent.")
-                        continue
-
-                    if first_frame_img is None:
-                        first_frame_img = im.copy()
-
-                    if grounded:
-                        bottom_gap = expected_size[1] - bbox[3]
-                        if bottom_gap > MAX_GROUNDED_BOTTOM_GAP:
-                            errors.append(
-                                f"Grounded frame '{frame_rel}' is floating: bottom gap {bottom_gap}px "
-                                f"> {MAX_GROUNDED_BOTTOM_GAP}px."
-                            )
-                        # Check for hard bottom clipping / out-of-bounds on the very last pixel row
-                        bottom_row = alpha.crop((0, expected_size[1] - 1, expected_size[0], expected_size[1]))
-                        _, max_bottom_alpha = bottom_row.getextrema()
-                        if max_bottom_alpha > MAX_BOTTOM_EDGE_ALPHA:
-                            errors.append(
-                                f"Grounded frame '{frame_rel}' is clipped at bottom edge "
-                                f"(bottom row max alpha={max_bottom_alpha})."
-                            )
-            except Exception as exc:
-                errors.append(f"Failed to read frame '{frame_rel}': {exc}")
+        if first_frame_img is not None:
+            state_first_frames[state_name] = first_frame_img
 
         status_tag = "OK" if len(errors) == state_errors_before else "ERR"
         subtitle = (
-            f"frames: {len(frames)}\n"
+            f"frames: {frame_summary}\n"
             f"fps: {fps}\n"
             f"mode: {'grounded' if grounded else 'airborne'}\n"
             f"status: {status_tag}"
         )
-        sheet_rows.append((state_name, subtitle, first_frame_img, grounded))
+        sheet_rows_meta.append((state_name, subtitle, first_frame_img, grounded, mirror_target))
+
+    # v2 Transitions validation
+    if is_v2 and "transitions" in data and data["transitions"] is not None:
+        raw_transitions = data["transitions"]
+        trans_entries: dict[str, tuple[str | None, str | None, dict[str, Any]]] = {}
+
+        def _extract_trans_endpoints(
+            entry: dict[str, Any],
+            key_hint: str | None = None,
+        ) -> tuple[str | None, str | None, str | None]:
+            fs = entry.get("from_state") if isinstance(entry.get("from_state"), str) else entry.get("from")
+            ts = entry.get("to_state") if isinstance(entry.get("to_state"), str) else entry.get("to")
+            fs = fs.strip() if isinstance(fs, str) and fs.strip() else None
+            ts = ts.strip() if isinstance(ts, str) and ts.strip() else None
+            k = entry.get("key") if isinstance(entry.get("key"), str) and entry.get("key").strip() else key_hint
+            k = k.strip() if isinstance(k, str) and k.strip() else None
+            if (fs is None or ts is None) and k is not None and "->" in k:
+                lhs, rhs = k.split("->", 1)
+                fs = fs or (lhs.strip() or None)
+                ts = ts or (rhs.strip() or None)
+            if k is None and fs and ts:
+                k = f"{fs}->{ts}"
+            return k, fs, ts
+
+        if isinstance(raw_transitions, dict):
+            for raw_k, entry in raw_transitions.items():
+                if not isinstance(raw_k, str) or not isinstance(entry, dict):
+                    errors.append(f"Transition entry '{raw_k!r}' must be a JSON object.")
+                    continue
+                tk, fs, ts = _extract_trans_endpoints(entry, key_hint=raw_k)
+                if not tk:
+                    errors.append(f"Transition entry '{raw_k!r}' has empty key.")
+                    continue
+                trans_entries[tk] = (fs, ts, entry)
+        elif isinstance(raw_transitions, list):
+            for idx, entry in enumerate(raw_transitions):
+                if not isinstance(entry, dict):
+                    errors.append(f"Transition list item #{idx} must be a JSON object.")
+                    continue
+                tk, fs, ts = _extract_trans_endpoints(entry)
+                if not tk:
+                    errors.append(f"Transition list item #{idx} missing valid endpoints/key.")
+                    continue
+                trans_entries[tk] = (fs, ts, entry)
+        else:
+            errors.append("Manifest 'transitions' must be an object or list.")
+
+        def _has_trans_cycle(start_key: str) -> bool:
+            visited: set[str] = {start_key}
+            cur = start_key
+            while True:
+                rec = trans_entries.get(cur)
+                if rec is None:
+                    return False
+                ent = rec[2]
+                rev_k = ent.get("reverse_of")
+                mir_k = ent.get("mirror_of")
+                nxt = rev_k if isinstance(rev_k, str) and rev_k.strip() else (
+                    mir_k if isinstance(mir_k, str) and mir_k.strip() else None
+                )
+                if nxt is None:
+                    return False
+                nxt = nxt.strip()
+                if nxt in visited:
+                    return True
+                if nxt not in trans_entries:
+                    return False
+                visited.add(nxt)
+                cur = nxt
+
+        for t_key, (fs, ts, t_cfg) in trans_entries.items():
+            checked_transitions += 1
+            if not fs or not ts:
+                errors.append(f"Transition '{t_key}' must specify valid 'from_state' and 'to_state'.")
+            t_fps = t_cfg.get("fps")
+            if t_fps is not None and (
+                isinstance(t_fps, bool) or not isinstance(t_fps, (int, float)) or t_fps <= 0
+            ):
+                errors.append(f"Transition '{t_key}' must have positive numeric 'fps', got {t_fps!r}.")
+            t_weight = t_cfg.get("weight")
+            if t_weight is not None and (
+                isinstance(t_weight, bool) or not isinstance(t_weight, (int, float)) or t_weight <= 0
+            ):
+                errors.append(f"Transition '{t_key}' must have positive numeric 'weight', got {t_weight!r}.")
+            t_int = t_cfg.get("interruptible")
+            if t_int is not None and not isinstance(t_int, bool):
+                errors.append(f"Transition '{t_key}' must have boolean 'interruptible', got {t_int!r}.")
+
+            rev_of = t_cfg.get("reverse_of")
+            mir_of = t_cfg.get("mirror_of")
+            has_rev = rev_of is not None
+            has_mir = mir_of is not None
+
+            if has_rev or has_mir:
+                if has_rev and has_mir and rev_of != mir_of:
+                    errors.append(
+                        f"Transition '{t_key}' cannot specify conflicting 'reverse_of' and 'mirror_of'."
+                    )
+                    continue
+                ref_key = rev_of if has_rev else mir_of
+                if not isinstance(ref_key, str) or not ref_key.strip():
+                    errors.append(f"Transition '{t_key}' has invalid alias reference: {ref_key!r}.")
+                    continue
+                ref_key = ref_key.strip()
+                if ref_key == t_key:
+                    errors.append(f"Transition '{t_key}' cannot reference itself.")
+                elif ref_key not in trans_entries:
+                    errors.append(f"Transition '{t_key}' references missing transition '{ref_key}'.")
+                elif _has_trans_cycle(t_key):
+                    errors.append(f"Transition '{t_key}' has cyclic alias reference.")
+            elif "clip" in t_cfg and t_cfg["clip"] is not None:
+                clip_count, _ = _verify_clip_file(
+                    assets_dir,
+                    t_cfg.get("clip"),
+                    f"Transition '{t_key}'",
+                    expected_size,
+                    expected_frame_count=t_cfg.get("frame_count"),
+                    grounded=False,
+                    errors=errors,
+                )
+                checked_frames += clip_count
+            elif isinstance(t_cfg.get("frames"), list) and t_cfg["frames"]:
+                for idx, frame_rel in enumerate(t_cfg["frames"]):
+                    checked_frames += 1
+                    if not _is_posix_relative(frame_rel):
+                        errors.append(
+                            f"Transition '{t_key}' frame #{idx} path must be POSIX relative: {frame_rel!r}"
+                        )
+                        continue
+                    frame_file = assets_dir / frame_rel
+                    if not frame_file.is_file():
+                        errors.append(f"Missing frame file for transition '{t_key}' #{idx}: {frame_file}")
+                        continue
+                    try:
+                        with Image.open(frame_file) as im:
+                            im.load()
+                            _validate_rgba_frame(
+                                im,
+                                frame_rel,
+                                expected_size,
+                                grounded=False,
+                                errors=errors,
+                            )
+                    except Exception as exc:
+                        errors.append(f"Failed to read transition frame '{frame_rel}': {exc}")
+            else:
+                errors.append(
+                    f"Transition '{t_key}' must specify 'clip', 'frames', 'reverse_of', or 'mirror_of'."
+                )
+
+    sheet_rows: list[tuple[str, str, Image.Image | None, bool]] = []
+    for s_name, subtitle, preview, grounded, mirror_target in sheet_rows_meta:
+        if preview is None and mirror_target is not None:
+            target_preview = state_first_frames.get(mirror_target)
+            if target_preview is not None:
+                preview = ImageOps.mirror(target_preview)
+        sheet_rows.append((s_name, subtitle, preview, grounded))
 
     if icon_img is not None:
         sheet_rows.append(
@@ -337,6 +634,7 @@ def verify_manifest(
         warnings=warnings,
         checked_states=checked_states,
         checked_frames=checked_frames,
+        checked_transitions=checked_transitions,
         contact_sheet=out_sheet,
     )
 
@@ -369,8 +667,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         generate_contact_sheet=not args.no_contact_sheet,
     )
     if result.ok:
+        trans_note = (
+            f", {result.checked_transitions} transitions"
+            if result.checked_transitions > 0
+            else ""
+        )
         print(
-            f"[verify_assets] OK: {result.checked_states} states, {result.checked_frames} frames verified."
+            f"[verify_assets] OK: {result.checked_states} states, {result.checked_frames} frames{trans_note} verified."
         )
         if result.contact_sheet:
             print(f"[verify_assets] Contact sheet saved to: {result.contact_sheet}")

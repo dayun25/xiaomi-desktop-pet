@@ -6,19 +6,23 @@ import base64
 import concurrent.futures
 import io
 import json
+import math
 import os
 import sys
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 
-from PIL import Image
+from PIL import Image, ImageOps
+
+from app.motion_graph import MULTI_HUB_TRANSITION_EDGES
 
 DEFAULT_MODEL = "wan3.0-prime"
 DEFAULT_DURATION = 3
 DEFAULT_RESOLUTION = "720p"
+STUDIO_GREY_RGB: tuple[int, int, int] = (136, 136, 136)
 
 DEFAULT_APPEARANCE_DESC = (
     "Keep the exact brown mackerel-tabby and white cat markings strictly consistent "
@@ -35,6 +39,11 @@ STUDIO_LOOP_SUFFIX = (
     " Crisp photorealistic studio pet photography, seamless loop returning cleanly to the exact starting frame. "
 )
 
+STUDIO_TRANSITION_SUFFIX = (
+    " Crisp photorealistic studio pet photography, smooth natural continuous posture transition from "
+    "the exact starting pose in the first frame to the exact target pose in the final frame. "
+)
+
 
 def build_studio_prefix(appearance_desc: str | None = None) -> str:
     desc = (
@@ -45,7 +54,99 @@ def build_studio_prefix(appearance_desc: str | None = None) -> str:
     return STUDIO_LOCK_PREFIX + desc + STUDIO_LOOP_SUFFIX
 
 
+def build_transition_prefix(appearance_desc: str | None = None) -> str:
+    desc = (
+        appearance_desc.strip()
+        if isinstance(appearance_desc, str) and appearance_desc.strip()
+        else DEFAULT_APPEARANCE_DESC
+    )
+    return STUDIO_LOCK_PREFIX + desc + STUDIO_TRANSITION_SUFFIX
+
+
 BASE_STUDIO_PREFIX = build_studio_prefix()
+
+STAR_TRANSITION_EDGES: tuple[tuple[str, str], ...] = (
+    ("stand", "walk_right"),
+    ("stand", "sleep"),
+    ("stand", "easter_sploot"),
+    ("stand", "easter_belly"),
+    ("stand", "easter_pillow"),
+    ("walk_left", "walk_right"),
+)
+
+TRANSITION_PRESETS: dict[str, tuple[tuple[str, str], ...]] = {
+    "star": STAR_TRANSITION_EDGES,
+    "multi-hub": tuple((edge.from_state, edge.to_state) for edge in MULTI_HUB_TRANSITION_EDGES),
+}
+
+TRANSITION_MOTION_PROMPTS: dict[str, str] = {
+    "stand->walk_right": (
+        "Starting seated calmly on the flat studio floor, the cat smoothly shifts its weight forward, "
+        "rises gracefully onto all four legs, turns its body to face right, and takes a fluid first "
+        "walking stride into the right-facing walk pose on the solid #888888 grey backdrop."
+    ),
+    "stand->sleep": (
+        "Starting seated upright on the flat floor, the cat smoothly lowers its chest and shoulders, "
+        "tucks its front and hind paws underneath, curls its tail neatly around its body, lowers its "
+        "head, and gently closes its eyes into the curled sleeping pose."
+    ),
+    "stand->easter_sploot": (
+        "Starting seated upright on the flat floor, the cat leans forward gently, stretches its front "
+        "paws out ahead, slides its belly flat onto the ground, and extends its hind legs backward "
+        "into a relaxed full-body sploot pose."
+    ),
+    "stand->easter_belly": (
+        "Starting seated calmly on the flat floor, the cat lowers its shoulder softly, flops over onto "
+        "its side, and playfully rolls onto its back with paws curled upward to expose its fluffy belly "
+        "in the final belly-up pose."
+    ),
+    "stand->easter_pillow": (
+        "Starting seated upright on the flat floor, the cat folds its front legs softly, lowers its "
+        "body down comfortably, rests its chin down in cozy relaxation, and narrows its eyes into "
+        "the content pillow-chill pose."
+    ),
+    "walk_left->walk_right": (
+        "Starting in a left-facing standing walk stance on the flat floor, the cat performs a natural "
+        "in-place 180-degree turnaround by stepping smoothly with its front and hind paws and curving "
+        "its spine and tail until it stands facing cleanly right."
+    ),
+    "easter_sploot->sleep": (
+        "Starting stretched flat in a relaxed sploot on the floor, the cat softly draws its outstretched "
+        "paws inward, curls its torso and tail snugly into a warm ball, lowers its head, and shuts its "
+        "eyes peacefully into the sleeping pose."
+    ),
+    "easter_sploot->easter_belly": (
+        "Starting lying flat on its stomach in a sploot pose, the cat lazily twists its shoulders and "
+        "hips to roll sideways onto its back, relaxing all four paws upward to show its soft belly in "
+        "the belly-up pose."
+    ),
+    "easter_sploot->easter_pillow": (
+        "Starting lying flat on the floor in a sploot pose, the cat tucks its front paws closer, shifts "
+        "into a cozy loaf-like rest, settles its chin comfortably forward, and half-closes its eyes "
+        "into the pillow-chill pose."
+    ),
+    "easter_sploot->walk_right": (
+        "Starting stretched flat on the floor in a sploot pose, the cat pulls its paws under its chest, "
+        "pushes smoothly up onto all four legs, turns to face right, and steps cleanly into the "
+        "right-facing walk stance."
+    ),
+    "stand->drag": (
+        "Starting seated on the flat floor with strictly NO human hands or strings visible, the cat is "
+        "gently lifted upward off the ground into a suspended mid-air dangle pose with wide curious eyes "
+        "and softly hanging paws."
+    ),
+    "fall->stand": (
+        "Starting suspended mid-air preparing to land, the cat smoothly descends onto the flat studio "
+        "floor, touches down lightly on its paws with a soft cushioning bend, gathers its hind legs, "
+        "and settles neatly into the upright seated pose."
+    ),
+}
+
+RAW_EASTER_FALLBACK_STEMS: dict[str, str] = {
+    "easter_sploot": "01_sploot_front",
+    "easter_belly": "03_desk_belly_up",
+    "easter_pillow": "05_desk_pillow_chill",
+}
 
 STATE_MOTION_PROMPTS: dict[str, str] = {
     "walk": (
@@ -107,15 +208,174 @@ def load_env(env_path: Path) -> dict[str, str]:
     return env
 
 
-def image_to_data_uri(img_path: Path, max_side: int = 1024) -> str:
-    with Image.open(img_path) as im:
-        im = im.convert("RGB")
-        if max(im.size) > max_side:
-            im.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
-        buf = io.BytesIO()
-        im.save(buf, format="JPEG", quality=92)
+def pil_image_to_data_uri(im: Image.Image, max_side: int = 1024) -> str:
+    rgb = im.convert("RGB")
+    if max(rgb.size) > max_side:
+        rgb = rgb.copy()
+        rgb.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    rgb.save(buf, format="JPEG", quality=92)
     b64 = base64.b64encode(buf.getvalue()).decode("ascii")
     return f"data:image/jpeg;base64,{b64}"
+
+
+def image_to_data_uri(img_path: Path, max_side: int = 1024) -> str:
+    with Image.open(img_path) as im:
+        im.load()
+        oriented = ImageOps.exif_transpose(im)
+        return pil_image_to_data_uri(oriented, max_side=max_side)
+
+
+def _has_meaningful_alpha(img: Image.Image) -> bool:
+    if img.mode != "RGBA":
+        return False
+    min_alpha, _ = img.getchannel("A").getextrema()
+    return min_alpha < 250
+
+
+def is_studio_grey_background(
+    img: Image.Image,
+    *,
+    tolerance: float = 18.0,
+    max_std: float = 10.0,
+) -> bool:
+    """Detect whether all 4 corners already match a uniform #888888 studio backdrop."""
+    if _has_meaningful_alpha(img):
+        return False
+    rgb = img.convert("RGB")
+    w, h = rgb.size
+    patch = max(2, min(16, min(w, h) // 16))
+    boxes = (
+        (0, 0, patch, patch),
+        (max(0, w - patch), 0, w, patch),
+        (0, max(0, h - patch), patch, h),
+        (max(0, w - patch), max(0, h - patch), w, h),
+    )
+    tr, tg, tb = STUDIO_GREY_RGB
+    for box in boxes:
+        crop = rgb.crop(box)
+        raw = crop.tobytes()
+        n = len(raw) // 3
+        if n <= 0:
+            return False
+        mr = sum(raw[0::3]) / float(n)
+        mg = sum(raw[1::3]) / float(n)
+        mb = sum(raw[2::3]) / float(n)
+        if max(abs(mr - tr), abs(mg - tg), abs(mb - tb)) > tolerance:
+            return False
+        var = (
+            sum(
+                (raw[i] - mr) ** 2 + (raw[i + 1] - mg) ** 2 + (raw[i + 2] - mb) ** 2
+                for i in range(0, len(raw), 3)
+            )
+            / (n * 3.0)
+        )
+        if math.sqrt(var) > max_std:
+            return False
+    return True
+
+
+def _import_rembg_lazy() -> Any:
+    import rembg  # type: ignore[import-untyped]
+
+    return rembg
+
+
+def prepare_studio_grey_frame(
+    img_path: Path | str | Image.Image,
+    *,
+    skip_rembg: bool = False,
+    session: Any = None,
+    mirror: bool = False,
+    canvas_size: int = 1024,
+    fill_ratio: float = 0.84,
+) -> Image.Image:
+    """Normalize any pose image (studio grey, RGBA cutout, or real photo) onto solid #888888."""
+    if isinstance(img_path, Image.Image):
+        im = img_path.copy()
+    else:
+        with Image.open(img_path) as opened:
+            opened.load()
+            im = ImageOps.exif_transpose(opened).copy()
+
+    if is_studio_grey_background(im):
+        rgb = im.convert("RGB")
+        if mirror:
+            rgb = ImageOps.mirror(rgb)
+        if max(rgb.size) > canvas_size:
+            rgb = rgb.copy()
+            rgb.thumbnail((canvas_size, canvas_size), Image.Resampling.LANCZOS)
+        return rgb
+
+    if _has_meaningful_alpha(im):
+        cutout = im.convert("RGBA")
+    elif not skip_rembg:
+        rembg_mod = _import_rembg_lazy()
+        active_session = session if session is not None else rembg_mod.new_session("birefnet-general")
+        cutout = rembg_mod.remove(im, session=active_session).convert("RGBA")
+    else:
+        cutout = im.convert("RGBA")
+
+    if mirror:
+        cutout = ImageOps.mirror(cutout)
+
+    alpha = cutout.getchannel("A")
+    clean_mask = alpha.point(lambda a: 255 if a > 12 else 0)
+    bbox = clean_mask.getbbox() or alpha.getbbox()
+    subject = cutout.crop(bbox) if bbox is not None else cutout
+
+    side = max(64, int(canvas_size))
+    max_inner = max(32, int(round(side * fill_ratio)))
+    scale = min(max_inner / max(1, subject.width), max_inner / max(1, subject.height))
+    new_w = max(1, int(round(subject.width * scale)))
+    new_h = max(1, int(round(subject.height * scale)))
+    resized = subject.resize((new_w, new_h), Image.Resampling.LANCZOS)
+
+    canvas = Image.new("RGB", (side, side), STUDIO_GREY_RGB)
+    px = (side - new_w) // 2
+    py = (side - new_h) // 2
+    canvas.paste(resized, (px, py), resized)
+    return canvas
+
+
+def find_transition_source_image(
+    generated_dir: Path,
+    state_name: str,
+    *,
+    raw_dir: Path | None = None,
+) -> tuple[Path | None, bool]:
+    """Locate source image for a transition endpoint and return (path, needs_mirror)."""
+
+    def _find_in(directory: Path, stem: str) -> Path | None:
+        if not directory.is_dir():
+            return None
+        for ext in (".jpg", ".png", ".jpeg"):
+            candidate = directory / f"{stem}{ext}"
+            if candidate.is_file():
+                return candidate
+        return None
+
+    if state_name == "walk_right":
+        found = _find_in(generated_dir, "walk_right") or _find_in(generated_dir, "walk")
+        return found, False
+
+    if state_name == "walk_left":
+        direct = _find_in(generated_dir, "walk_left")
+        if direct is not None:
+            return direct, False
+        walk_base = _find_in(generated_dir, "walk")
+        return walk_base, (walk_base is not None)
+
+    found = _find_in(generated_dir, state_name)
+    if found is not None:
+        return found, False
+
+    if raw_dir is not None and state_name in RAW_EASTER_FALLBACK_STEMS:
+        fallback = _find_in(raw_dir, RAW_EASTER_FALLBACK_STEMS[state_name])
+        if fallback is not None:
+            return fallback, False
+
+    return None, False
 
 
 def _http_json(
@@ -156,6 +416,51 @@ def _load_appearance_from_meta(base_dir: Path) -> str | None:
     except (OSError, json.JSONDecodeError, ValueError):
         return None
     return None
+
+
+def _submit_and_download_video(
+    label: str,
+    *,
+    base_url: str,
+    api_key: str,
+    payload: dict[str, Any],
+    out_path: Path,
+) -> tuple[str, bool, str]:
+    status, body = _http_json(f"{base_url}/api/v1/video/generate", api_key, payload)
+    if status != 200 or not body.get("success", True):
+        return label, False, f"submit failed http={status}: {json.dumps(body, ensure_ascii=False)[:300]}"
+
+    data = body.get("data") if isinstance(body.get("data"), dict) else body
+    task_id = data.get("taskId") or data.get("task_id")
+    if not task_id:
+        return label, False, f"missing taskId: {json.dumps(body, ensure_ascii=False)[:300]}"
+
+    print(f"[{label}] submitted task_id={task_id}", flush=True)
+
+    for attempt in range(1, 80):
+        time.sleep(5)
+        q_status, q_body = _http_json(f"{base_url}/api/v1/video/status/{task_id}", api_key, timeout=30)
+        q_data = q_body.get("data") if isinstance(q_body.get("data"), dict) else q_body
+        st = str(q_data.get("status") or q_data.get("state") or "").upper()
+        if attempt % 4 == 0 or st not in {"PENDING", "RUNNING", "PROCESSING", "QUEUED"}:
+            print(f"[{label}] poll #{attempt} http={q_status} state={st}", flush=True)
+        if st in {"COMPLETED", "SUCCESS", "SUCCEEDED"}:
+            video_url = (
+                (q_data.get("videoList") or [{}])[0].get("url")
+                or q_data.get("videoUrl")
+                or q_data.get("url")
+            )
+            if not video_url:
+                return label, False, f"completed without video url: {json.dumps(q_data, ensure_ascii=False)[:300]}"
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = out_path.with_suffix(".tmp.mp4")
+            urllib.request.urlretrieve(video_url, tmp_path)
+            tmp_path.replace(out_path)
+            return label, True, f"downloaded {out_path.stat().st_size} bytes (task={task_id})"
+        if st in {"FAILED", "CANCELLED", "ERROR"}:
+            return label, False, f"task failed: {json.dumps(q_body, ensure_ascii=False)[:300]}"
+
+    return label, False, f"timed out polling task={task_id}"
 
 
 def generate_one_state(
@@ -204,46 +509,88 @@ def generate_one_state(
         "userName": "xiaomi",
         "projectName": "xiaomi-desktop-pet",
     }
+    return _submit_and_download_video(
+        state,
+        base_url=base_url,
+        api_key=api_key,
+        payload=payload,
+        out_path=out_path,
+    )
 
-    status, body = _http_json(f"{base_url}/api/v1/video/generate", api_key, payload)
-    if status != 200 or not body.get("success", True):
-        return state, False, f"submit failed http={status}: {json.dumps(body, ensure_ascii=False)[:300]}"
 
-    data = body.get("data") if isinstance(body.get("data"), dict) else body
-    task_id = data.get("taskId") or data.get("task_id")
-    if not task_id:
-        return state, False, f"missing taskId: {json.dumps(body, ensure_ascii=False)[:300]}"
+def generate_one_transition(
+    from_state: str,
+    to_state: str,
+    *,
+    base_url: str,
+    api_key: str,
+    generated_dir: Path,
+    out_dir: Path,
+    raw_dir: Path | None = None,
+    model: str = DEFAULT_MODEL,
+    duration: int = DEFAULT_DURATION,
+    resolution: str = DEFAULT_RESOLUTION,
+    force: bool = False,
+    appearance_desc: str | None = None,
+    skip_rembg: bool = False,
+    session: Any = None,
+) -> tuple[str, bool, str]:
+    """Generate a single directed FLF2V transition video into out_dir/transitions/<from>__to__<to>.mp4."""
+    key = f"{from_state}->{to_state}"
+    out_path = out_dir / "transitions" / f"{from_state}__to__{to_state}.mp4"
+    if out_path.is_file() and not force:
+        return key, True, f"cached ({out_path.stat().st_size} bytes)"
 
-    print(f"[{state}] submitted task_id={task_id}", flush=True)
+    first_src, first_mirror = find_transition_source_image(generated_dir, from_state, raw_dir=raw_dir)
+    if first_src is None:
+        return key, False, f"source image for from_state '{from_state}' not found in {generated_dir}"
 
-    for attempt in range(1, 80):
-        time.sleep(5)
-        q_status, q_body = _http_json(f"{base_url}/api/v1/video/status/{task_id}", api_key, timeout=30)
-        q_data = q_body.get("data") if isinstance(q_body.get("data"), dict) else q_body
-        st = str(q_data.get("status") or q_data.get("state") or "").upper()
-        if attempt % 4 == 0 or st not in {"PENDING", "RUNNING", "PROCESSING", "QUEUED"}:
-            print(f"[{state}] poll #{attempt} http={q_status} state={st}", flush=True)
-        if st in {"COMPLETED", "SUCCESS", "SUCCEEDED"}:
-            video_url = (
-                (q_data.get("videoList") or [{}])[0].get("url")
-                or q_data.get("videoUrl")
-                or q_data.get("url")
-            )
-            if not video_url:
-                return state, False, f"completed without video url: {json.dumps(q_data, ensure_ascii=False)[:300]}"
-            out_dir.mkdir(parents=True, exist_ok=True)
-            tmp_path = out_dir / f"{state}.tmp.mp4"
-            urllib.request.urlretrieve(video_url, tmp_path)
-            tmp_path.replace(out_path)
-            return state, True, f"downloaded {out_path.stat().st_size} bytes (task={task_id})"
-        if st in {"FAILED", "CANCELLED", "ERROR"}:
-            return state, False, f"task failed: {json.dumps(q_body, ensure_ascii=False)[:300]}"
+    last_src, last_mirror = find_transition_source_image(generated_dir, to_state, raw_dir=raw_dir)
+    if last_src is None:
+        return key, False, f"source image for to_state '{to_state}' not found in {generated_dir}"
 
-    return state, False, f"timed out polling task={task_id}"
+    motion_prompt = TRANSITION_MOTION_PROMPTS.get(key)
+    if not motion_prompt:
+        return key, False, f"no transition prompt defined for '{key}'"
+    prompt = build_transition_prefix(appearance_desc) + motion_prompt
+
+    first_img = prepare_studio_grey_frame(
+        first_src,
+        skip_rembg=skip_rembg,
+        session=session,
+        mirror=first_mirror,
+    )
+    last_img = prepare_studio_grey_frame(
+        last_src,
+        skip_rembg=skip_rembg,
+        session=session,
+        mirror=last_mirror,
+    )
+    payload = {
+        "model": model,
+        "prompt": prompt,
+        "duration": duration,
+        "resolution": resolution,
+        "aspectRatio": "adaptive",
+        "generateAudio": False,
+        "watermark": False,
+        "firstFrameImageUrl": pil_image_to_data_uri(first_img),
+        "lastFrameImageUrl": pil_image_to_data_uri(last_img),
+        "userId": 1,
+        "userName": "xiaomi",
+        "projectName": "xiaomi-desktop-pet",
+    }
+    return _submit_and_download_video(
+        key,
+        base_url=base_url,
+        api_key=api_key,
+        payload=payload,
+        out_path=out_path,
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Generate seamless FLF2V loop videos for desktop pets.")
+    parser = argparse.ArgumentParser(description="Generate seamless FLF2V loop and transition videos for desktop pets.")
     parser.add_argument(
         "--pet-id",
         default="",
@@ -255,6 +602,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Comma-separated state names to generate",
     )
     parser.add_argument("--generated-dir", default=None)
+    parser.add_argument("--raw-dir", default=None)
     parser.add_argument("--out-dir", default=None)
     parser.add_argument("--appearance", default=None, help="Custom cat appearance prompt override")
     parser.add_argument("--env-file", default=".env")
@@ -263,6 +611,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--resolution", default=DEFAULT_RESOLUTION)
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--max-workers", type=int, default=6)
+    parser.add_argument(
+        "--transitions",
+        action="store_true",
+        help="Also generate FLF2V transition videos into <out-dir>/transitions/",
+    )
+    parser.add_argument(
+        "--transition-preset",
+        choices=tuple(TRANSITION_PRESETS.keys()),
+        default="multi-hub",
+        help="Transition preset edge set: 'multi-hub' (12 edges) or 'star' (6 edges)",
+    )
+    parser.add_argument(
+        "--transitions-only",
+        action="store_true",
+        help="Only generate transition videos without running base loop state videos",
+    )
+    parser.add_argument(
+        "--skip-rembg",
+        action="store_true",
+        help="Skip rembg during non-grey photo preprocessing",
+    )
     args = parser.parse_args(argv)
 
     env = load_env(Path(args.env_file))
@@ -276,20 +645,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     if pet_id and pet_id != "xiaomi":
         pet_base = Path("assets") / "pets" / pet_id
         gen_dir = Path(args.generated_dir) if args.generated_dir else (pet_base / "generated_raw")
+        raw_dir = Path(args.raw_dir) if args.raw_dir else (pet_base / "raw_photos")
         out_dir = Path(args.out_dir) if args.out_dir else (pet_base / "generated_videos")
         appearance_desc = args.appearance or _load_appearance_from_meta(pet_base)
     else:
         gen_dir = Path(args.generated_dir) if args.generated_dir else Path("assets/generated_raw")
+        raw_dir = Path(args.raw_dir) if args.raw_dir else Path("assets/raw_photos")
         out_dir = Path(args.out_dir) if args.out_dir else Path("assets/generated_videos")
         appearance_desc = args.appearance or _load_appearance_from_meta(gen_dir.parent)
 
-    states = [s.strip() for s in args.states.split(",") if s.strip()]
-    if not states:
-        print("No states specified.", file=sys.stderr)
+    run_transitions = bool(args.transitions or args.transitions_only)
+    states = [] if args.transitions_only else [s.strip() for s in args.states.split(",") if s.strip()]
+    transition_edges = list(TRANSITION_PRESETS[args.transition_preset]) if run_transitions else []
+
+    if not states and not transition_edges:
+        print("No states or transitions specified.", file=sys.stderr)
         return 1
 
     failures = 0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(args.max_workers, len(states))) as pool:
+    total_jobs = len(states) + len(transition_edges)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(args.max_workers, total_jobs))) as pool:
         futs = [
             pool.submit(
                 generate_one_state,
@@ -306,10 +681,29 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             for st in states
         ]
+        for from_state, to_state in transition_edges:
+            futs.append(
+                pool.submit(
+                    generate_one_transition,
+                    from_state,
+                    to_state,
+                    base_url=base_url,
+                    api_key=api_key,
+                    generated_dir=gen_dir,
+                    raw_dir=raw_dir,
+                    out_dir=out_dir,
+                    model=args.model,
+                    duration=args.duration,
+                    resolution=args.resolution,
+                    force=args.force,
+                    appearance_desc=appearance_desc,
+                    skip_rembg=args.skip_rembg,
+                )
+            )
         for fut in concurrent.futures.as_completed(futs):
-            st, ok, msg = fut.result()
+            label, ok, msg = fut.result()
             tag = "OK" if ok else "FAIL"
-            print(f"[{tag}] {st}: {msg}", flush=True)
+            print(f"[{tag}] {label}: {msg}", flush=True)
             if not ok:
                 failures += 1
 

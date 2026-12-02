@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
+from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QImage
 from PyQt6.QtWidgets import QApplication
 
@@ -200,6 +202,39 @@ def test_pet_center_window_and_tray_integration(qapp: QApplication, tmp_path: Pa
     tray.cleanup()
     center.close()
     manager.cleanup()
+
+
+def test_close_and_reopen_center_preserves_background_job(qapp: QApplication, tmp_path: Path) -> None:
+    _make_pet_manifest(tmp_path / "assets", "测试猫")
+    manager = PetManager(paths=resolve_paths(project_root=tmp_path), config=UserConfig())
+    manager.load_all()
+    center = PetCenterWindow(pet_manager=manager)
+    center.open_pipeline_tab()
+    page = center.pipeline_page
+    page.only_states_edit.setText("stand,sleep")
+    page._start_pipeline_command("本地测试", sys.executable, ["-c", "print(input(), flush=True)"])
+    proc = page._process
+    assert proc is not None and proc.waitForStarted(10000)
+    try:
+        pid = proc.processId()
+        center.close()
+        assert not center.isVisible()
+        if qapp.platformName() == "windows":
+            assert not center.testAttribute(Qt.WidgetAttribute.WA_WState_Created)
+        center.open_pipeline_tab()
+        assert center.isVisible() and page.only_states_edit.text() == "stand,sleep"
+        assert proc.processId() == pid
+        center.close()
+        proc.write(b"finished-while-hidden\n")
+        proc.closeWriteChannel()
+        assert proc.waitForFinished(10000) and proc.exitCode() == 0
+        center.open_pipeline_tab()
+        assert "finished-while-hidden" in page.log_console.toPlainText().splitlines()
+        assert "完成" in page.runner_status_label.text()
+    finally:
+        page._stop_process()
+        center.close()
+        manager.cleanup()
 
 
 def test_build_assets_reads_pet_meta_name_and_labels(tmp_path: Path) -> None:

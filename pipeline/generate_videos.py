@@ -9,11 +9,13 @@ import json
 import math
 import os
 import sys
+import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from PIL import Image, ImageOps
 
@@ -54,13 +56,20 @@ def build_studio_prefix(appearance_desc: str | None = None) -> str:
     return STUDIO_LOCK_PREFIX + desc + STUDIO_LOOP_SUFFIX
 
 
-def build_transition_prefix(appearance_desc: str | None = None) -> str:
+def build_transition_prefix(appearance_desc: str | None = None, *, pillow: bool = False) -> str:
     desc = (
         appearance_desc.strip()
         if isinstance(appearance_desc, str) and appearance_desc.strip()
         else DEFAULT_APPEARANCE_DESC
     )
-    return STUDIO_LOCK_PREFIX + desc + STUDIO_TRANSITION_SUFFIX
+    lock = STUDIO_LOCK_PREFIX
+    if pillow:
+        lock = lock.replace("no props", "only the exact chin support shown in the target reference")
+        lock += (
+            "Bring the reference support into view continuously before chin contact. "
+            "Keep it visible as the head settles; no last-frame cut or object pop-in. "
+        )
+    return lock + desc + STUDIO_TRANSITION_SUFFIX
 
 
 BASE_STUDIO_PREFIX = build_studio_prefix()
@@ -286,6 +295,7 @@ def prepare_studio_grey_frame(
     *,
     skip_rembg: bool = False,
     session: Any = None,
+    session_factory: Callable[[], Any] | None = None,
     mirror: bool = False,
     canvas_size: int = 1024,
     fill_ratio: float = 0.84,
@@ -311,7 +321,9 @@ def prepare_studio_grey_frame(
         cutout = im.convert("RGBA")
     elif not skip_rembg:
         rembg_mod = _import_rembg_lazy()
-        active_session = session if session is not None else rembg_mod.new_session("birefnet-general")
+        active_session = session if session is not None else (
+            session_factory() if session_factory else rembg_mod.new_session("birefnet-general")
+        )
         cutout = rembg_mod.remove(im, session=active_session).convert("RGBA")
     else:
         cutout = im.convert("RGBA")
@@ -336,6 +348,29 @@ def prepare_studio_grey_frame(
     py = (side - new_h) // 2
     canvas.paste(resized, (px, py), resized)
     return canvas
+
+
+def _transition_endpoint_loader(skip_rembg: bool, session: Any = None) -> Callable[[Path, bool], str]:
+    cache: dict[tuple[Path, bool], str] = {}
+    lock = threading.Lock()
+
+    def get_session() -> Any:
+        nonlocal session
+        if session is None:
+            session = _import_rembg_lazy().new_session("birefnet-general")
+        return session
+
+    def load(path: Path, mirror: bool) -> str:
+        key = (path, mirror)
+        with lock:
+            if key not in cache:
+                frame = prepare_studio_grey_frame(
+                    path, mirror=mirror, skip_rembg=skip_rembg, session_factory=get_session,
+                )
+                cache[key] = pil_image_to_data_uri(frame)
+            return cache[key]
+
+    return load
 
 
 def find_transition_source_image(
@@ -453,9 +488,12 @@ def _submit_and_download_video(
             if not video_url:
                 return label, False, f"completed without video url: {json.dumps(q_data, ensure_ascii=False)[:300]}"
             out_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_path = out_path.with_suffix(".tmp.mp4")
-            urllib.request.urlretrieve(video_url, tmp_path)
-            tmp_path.replace(out_path)
+            with tempfile.TemporaryDirectory(prefix=".download-", dir=out_path.parent) as tmp:
+                tmp_path = Path(tmp) / out_path.name
+                urllib.request.urlretrieve(video_url, tmp_path)
+                if not tmp_path.stat().st_size:
+                    return label, False, f"downloaded empty video (task={task_id})"
+                tmp_path.replace(out_path)
             return label, True, f"downloaded {out_path.stat().st_size} bytes (task={task_id})"
         if st in {"FAILED", "CANCELLED", "ERROR"}:
             return label, False, f"task failed: {json.dumps(q_body, ensure_ascii=False)[:300]}"
@@ -477,7 +515,7 @@ def generate_one_state(
     appearance_desc: str | None = None,
 ) -> tuple[str, bool, str]:
     out_path = out_dir / f"{state}.mp4"
-    if out_path.is_file() and not force:
+    if not force and out_path.is_file() and out_path.stat().st_size:
         return state, True, f"cached ({out_path.stat().st_size} bytes)"
 
     src_img = None
@@ -534,11 +572,12 @@ def generate_one_transition(
     appearance_desc: str | None = None,
     skip_rembg: bool = False,
     session: Any = None,
+    endpoint_uri: Callable[[Path, bool], str] | None = None,
 ) -> tuple[str, bool, str]:
     """Generate a single directed FLF2V transition video into out_dir/transitions/<from>__to__<to>.mp4."""
     key = f"{from_state}->{to_state}"
     out_path = out_dir / "transitions" / f"{from_state}__to__{to_state}.mp4"
-    if out_path.is_file() and not force:
+    if not force and out_path.is_file() and out_path.stat().st_size:
         return key, True, f"cached ({out_path.stat().st_size} bytes)"
 
     first_src, first_mirror = find_transition_source_image(generated_dir, from_state, raw_dir=raw_dir)
@@ -552,20 +591,10 @@ def generate_one_transition(
     motion_prompt = TRANSITION_MOTION_PROMPTS.get(key)
     if not motion_prompt:
         return key, False, f"no transition prompt defined for '{key}'"
-    prompt = build_transition_prefix(appearance_desc) + motion_prompt
+    prompt = build_transition_prefix(appearance_desc, pillow=to_state == "easter_pillow") + motion_prompt
 
-    first_img = prepare_studio_grey_frame(
-        first_src,
-        skip_rembg=skip_rembg,
-        session=session,
-        mirror=first_mirror,
-    )
-    last_img = prepare_studio_grey_frame(
-        last_src,
-        skip_rembg=skip_rembg,
-        session=session,
-        mirror=last_mirror,
-    )
+    if endpoint_uri is None:
+        endpoint_uri = _transition_endpoint_loader(skip_rembg, session)
     payload = {
         "model": model,
         "prompt": prompt,
@@ -574,8 +603,8 @@ def generate_one_transition(
         "aspectRatio": "adaptive",
         "generateAudio": False,
         "watermark": False,
-        "firstFrameImageUrl": pil_image_to_data_uri(first_img),
-        "lastFrameImageUrl": pil_image_to_data_uri(last_img),
+        "firstFrameImageUrl": endpoint_uri(first_src, first_mirror),
+        "lastFrameImageUrl": endpoint_uri(last_src, last_mirror),
         "userId": 1,
         "userName": "xiaomi",
         "projectName": "xiaomi-desktop-pet",
@@ -665,7 +694,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     failures = 0
     total_jobs = len(states) + len(transition_edges)
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(args.max_workers, total_jobs))) as pool:
-        futs = [
+        futs = {
             pool.submit(
                 generate_one_state,
                 st,
@@ -678,30 +707,33 @@ def main(argv: Sequence[str] | None = None) -> int:
                 resolution=args.resolution,
                 force=args.force,
                 appearance_desc=appearance_desc,
-            )
+            ): st
             for st in states
-        ]
+        }
+        endpoint_uri = _transition_endpoint_loader(args.skip_rembg)
         for from_state, to_state in transition_edges:
-            futs.append(
-                pool.submit(
-                    generate_one_transition,
-                    from_state,
-                    to_state,
-                    base_url=base_url,
-                    api_key=api_key,
-                    generated_dir=gen_dir,
-                    raw_dir=raw_dir,
-                    out_dir=out_dir,
-                    model=args.model,
-                    duration=args.duration,
-                    resolution=args.resolution,
-                    force=args.force,
-                    appearance_desc=appearance_desc,
-                    skip_rembg=args.skip_rembg,
-                )
+            future = pool.submit(
+                generate_one_transition,
+                from_state,
+                to_state,
+                base_url=base_url,
+                api_key=api_key,
+                generated_dir=gen_dir,
+                raw_dir=raw_dir,
+                out_dir=out_dir,
+                model=args.model,
+                duration=args.duration,
+                resolution=args.resolution,
+                force=args.force,
+                appearance_desc=appearance_desc,
+                endpoint_uri=endpoint_uri,
             )
+            futs[future] = f"{from_state}->{to_state}"
         for fut in concurrent.futures.as_completed(futs):
-            label, ok, msg = fut.result()
+            try:
+                label, ok, msg = fut.result()
+            except Exception as exc:
+                label, ok, msg = futs[fut], False, str(exc)
             tag = "OK" if ok else "FAIL"
             print(f"[{tag}] {label}: {msg}", flush=True)
             if not ok:

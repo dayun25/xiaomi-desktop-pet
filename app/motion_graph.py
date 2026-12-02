@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import heapq
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from app.models import PetManifest, TransitionSpec
@@ -47,6 +47,7 @@ MULTI_HUB_TRANSITION_EDGES: tuple[HubEdgeDefinition, ...] = (
 )
 
 SEATED_MICRO_STATES: frozenset[str] = frozenset({"stand", "patpat", "feed", "sulk"})
+DIRECTED_WALKS = frozenset({"walk_left", "walk_right"})
 
 SEATED_CROSSFADE_MS: int = 150
 FALLBACK_CROSSFADE_MS: int = 180
@@ -63,6 +64,16 @@ class TransitionStep:
     mirror: bool = False
     interruptible: bool = True
     weight: float = 1.0
+
+    @property
+    def starts_left(self) -> bool:
+        source = self.spec.to_state if self.reverse else self.spec.from_state
+        return (source == "walk_left") ^ self.mirror
+
+    @property
+    def ends_left(self) -> bool:
+        destination = self.spec.from_state if self.reverse else self.spec.to_state
+        return (destination == "walk_left") ^ self.mirror
 
 
 @dataclass(frozen=True)
@@ -244,7 +255,7 @@ class MotionGraph:
         """Return all direct outgoing transition steps from `state`."""
         return list(self._adjacency.get(state, ()))
 
-    def find_route(self, from_state: str, to_state: str) -> MotionRoute:
+    def find_route(self, from_state: str, to_state: str, *, facing_left: bool | None = None) -> MotionRoute:
         """Find minimum-weight, minimum-hop route within `max_hops`, or crossfade fallback."""
         if from_state == to_state:
             return MotionRoute(
@@ -289,7 +300,9 @@ class MotionGraph:
                 tuple[TransitionStep, ...],
             ]
         ] = [(0.0, 0, (from_state,), (), seq, from_state, ())]
-        settled: set[tuple[str, int]] = set()
+        if facing_left is None:
+            facing_left = from_state == "walk_left"
+        settled: set[tuple[str, bool, int]] = set()
 
         while heap:
             total_cost, hops, path_states, step_keys, _, current, steps = heapq.heappop(heap)
@@ -303,7 +316,8 @@ class MotionGraph:
                     total_cost=total_cost,
                 )
 
-            state_hops = (current, hops)
+            current_left = steps[-1].ends_left if steps else facing_left
+            state_hops = (current, current_left, hops)
             if state_hops in settled:
                 continue
             settled.add(state_hops)
@@ -313,10 +327,14 @@ class MotionGraph:
 
             for step in self._adjacency.get(current, ()):
                 nxt = step.to_state
-                if nxt in path_states:
-                    continue
+                if current_left != step.starts_left:
+                    # Resting poses can play their whole clip reflected. A walk has
+                    # a fixed direction and must use the matching alias or turn clip.
+                    if current in DIRECTED_WALKS or nxt in DIRECTED_WALKS:
+                        continue
+                    step = replace(step, mirror=not step.mirror)
                 next_hops = hops + 1
-                if (nxt, next_hops) in settled:
+                if (nxt, step.ends_left, next_hops) in settled:
                     continue
                 next_cost = total_cost + max(1e-6, float(step.weight))
                 seq += 1

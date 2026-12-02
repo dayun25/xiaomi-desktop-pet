@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "pet_name": "小灰",
   "canvas_size": [
     256,
@@ -10,19 +10,9 @@
   "states": {
     "stand": {
       "label": "发呆",
-      "frames": [
-        "sprites/stand/stand_0.png",
-        "sprites/stand/stand_1.png",
-        "sprites/stand/stand_2.png",
-        "sprites/stand/stand_3.png",
-        "sprites/stand/stand_4.png",
-        "sprites/stand/stand_5.png",
-        "sprites/stand/stand_6.png",
-        "sprites/stand/stand_7.png",
-        "sprites/stand/stand_8.png",
-        "sprites/stand/stand_9.png"
-      ],
-      "fps": 5.0,
+      "clip": "clips/stand.webp",
+      "frame_count": 72,
+      "fps": 24.0,
       "loop": true,
       "anchor_offset": [
         0,
@@ -32,23 +22,9 @@
     },
     "walk_left": {
       "label": "向左散步",
-      "frames": [
-        "sprites/walk_left/walk_left_0.png",
-        "sprites/walk_left/walk_left_1.png",
-        "sprites/walk_left/walk_left_2.png",
-        "sprites/walk_left/walk_left_3.png",
-        "sprites/walk_left/walk_left_4.png",
-        "sprites/walk_left/walk_left_5.png",
-        "sprites/walk_left/walk_left_6.png",
-        "sprites/walk_left/walk_left_7.png",
-        "sprites/walk_left/walk_left_8.png",
-        "sprites/walk_left/walk_left_9.png",
-        "sprites/walk_left/walk_left_10.png",
-        "sprites/walk_left/walk_left_11.png",
-        "sprites/walk_left/walk_left_12.png",
-        "sprites/walk_left/walk_left_13.png"
-      ],
-      "fps": 11.0,
+      "mirror_of": "walk_right",
+      "frame_count": 72,
+      "fps": 24.0,
       "loop": true,
       "anchor_offset": [
         0,
@@ -58,23 +34,9 @@
     },
     "walk_right": {
       "label": "向右散步",
-      "frames": [
-        "sprites/walk_right/walk_right_0.png",
-        "sprites/walk_right/walk_right_1.png",
-        "sprites/walk_right/walk_right_2.png",
-        "sprites/walk_right/walk_right_3.png",
-        "sprites/walk_right/walk_right_4.png",
-        "sprites/walk_right/walk_right_5.png",
-        "sprites/walk_right/walk_right_6.png",
-        "sprites/walk_right/walk_right_7.png",
-        "sprites/walk_right/walk_right_8.png",
-        "sprites/walk_right/walk_right_9.png",
-        "sprites/walk_right/walk_right_10.png",
-        "sprites/walk_right/walk_right_11.png",
-        "sprites/walk_right/walk_right_12.png",
-        "sprites/walk_right/walk_right_13.png"
-      ],
-      "fps": 11.0,
+      "clip": "clips/walk_right.webp",
+      "frame_count": 72,
+      "fps": 24.0,
       "loop": true,
       "anchor_offset": [
         0,
@@ -84,19 +46,9 @@
     },
     "patpat": {
       "label": "摸头享受",
-      "frames": [
-        "sprites/patpat/patpat_0.png",
-        "sprites/patpat/patpat_1.png",
-        "sprites/patpat/patpat_2.png",
-        "sprites/patpat/patpat_3.png",
-        "sprites/patpat/patpat_4.png",
-        "sprites/patpat/patpat_5.png",
-        "sprites/patpat/patpat_6.png",
-        "sprites/patpat/patpat_7.png",
-        "sprites/patpat/patpat_8.png",
-        "sprites/patpat/patpat_9.png"
-      ],
-      "fps": 7.5,
+      "clip": "clips/patpat.webp",
+      "frame_count": 72,
+      "fps": 24.0,
       "loop": false,
       "repeat": 1,
       "anchor_offset": [
@@ -107,17 +59,9 @@
     },
     "sleep": {
       "label": "打盹",
-      "frames": [
-        "sprites/sleep/sleep_0.png",
-        "sprites/sleep/sleep_1.png",
-        "sprites/sleep/sleep_2.png",
-        "sprites/sleep/sleep_3.png",
-        "sprites/sleep/sleep_4.png",
-        "sprites/sleep/sleep_5.png",
-        "sprites/sleep/sleep_6.png",
-        "sprites/sleep/sleep_7.png"
-      ],
-      "fps": 4.0,
+      "clip": "clips/sleep.webp",
+      "frame_count": 72,
+      "fps": 24.0,
       "loop": true,
       "anchor_offset": [
         0,
@@ -127,19 +71,9 @@
     },
     "drag": {
       "label": "被拎起",
-      "frames": [
-        "sprites/drag/drag_0.png",
-        "sprites/drag/drag_1.png",
-        "sprites/drag/drag_2.png",
-        "sprites/drag/drag_3.png",
-        "sprites/drag/drag_4.png",
-        "sprites/drag/drag_5.png",
-        "sprites/drag/drag_6.png",
-        "sprites/drag/drag_7.png",
-        "sprites/drag/drag_8.png",
-        "sprites/drag/drag_9.png"
-      ],
-      "fps": 8.0,
+      "clip": "clips/drag.webp",
+      "frame_count": 72,
+      "fps": 24.0,
       "loop": true,
       "anchor_offset": [
         0,
@@ -149,11 +83,9 @@
     },
     "fall": {
       "label": "下落",
-      "frames": [
-        "sprites/fall/fall_0.png",
-        "sprites/fall/fall_1.png"
-      ],
-      "fps": 6.0,
+      "clip": "clips/fall.webp",
+      "frame_count": 8,
+      "fps": 24.0,
       "loop": true,
       "anchor_offset": [
         0,
@@ -163,19 +95,9 @@
     },
     "feed": {
       "label": "干饭",
-      "frames": [
-        "sprites/feed/feed_0.png",
-        "sprites/feed/feed_1.png",
-        "sprites/feed/feed_2.png",
-        "sprites/feed/feed_3.png",
-        "sprites/feed/feed_4.png",
-        "sprites/feed/feed_5.png",
-        "sprites/feed/feed_6.png",
-        "sprites/feed/feed_7.png",
-        "sprites/feed/feed_8.png",
-        "sprites/feed/feed_9.png"
-      ],
-      "fps": 7.5,
+      "clip": "clips/feed.webp",
+      "frame_count": 72,
+      "fps": 24.0,
       "loop": false,
       "repeat": 1,
       "anchor_offset": [
@@ -186,11 +108,9 @@
     },
     "sulk": {
       "label": "小脾气",
-      "frames": [
-        "sprites/sulk/sulk_0.png",
-        "sprites/sulk/sulk_1.png"
-      ],
-      "fps": 3.0,
+      "clip": "clips/sulk.webp",
+      "frame_count": 16,
+      "fps": 24.0,
       "loop": false,
       "repeat": 2,
       "anchor_offset": [
@@ -201,15 +121,9 @@
     },
     "easter_sploot": {
       "label": "地板摊平",
-      "frames": [
-        "sprites/easter_sploot/easter_sploot_0.png",
-        "sprites/easter_sploot/easter_sploot_1.png",
-        "sprites/easter_sploot/easter_sploot_2.png",
-        "sprites/easter_sploot/easter_sploot_3.png",
-        "sprites/easter_sploot/easter_sploot_4.png",
-        "sprites/easter_sploot/easter_sploot_5.png"
-      ],
-      "fps": 3.0,
+      "clip": "clips/easter_sploot.webp",
+      "frame_count": 48,
+      "fps": 24.0,
       "loop": true,
       "anchor_offset": [
         0,
@@ -219,15 +133,9 @@
     },
     "easter_belly": {
       "label": "翻肚皮",
-      "frames": [
-        "sprites/easter_belly/easter_belly_0.png",
-        "sprites/easter_belly/easter_belly_1.png",
-        "sprites/easter_belly/easter_belly_2.png",
-        "sprites/easter_belly/easter_belly_3.png",
-        "sprites/easter_belly/easter_belly_4.png",
-        "sprites/easter_belly/easter_belly_5.png"
-      ],
-      "fps": 3.0,
+      "clip": "clips/easter_belly.webp",
+      "frame_count": 48,
+      "fps": 24.0,
       "loop": true,
       "anchor_offset": [
         0,
@@ -237,21 +145,251 @@
     },
     "easter_pillow": {
       "label": "枕棒球帽",
-      "frames": [
-        "sprites/easter_pillow/easter_pillow_0.png",
-        "sprites/easter_pillow/easter_pillow_1.png",
-        "sprites/easter_pillow/easter_pillow_2.png",
-        "sprites/easter_pillow/easter_pillow_3.png",
-        "sprites/easter_pillow/easter_pillow_4.png",
-        "sprites/easter_pillow/easter_pillow_5.png"
-      ],
-      "fps": 2.5,
+      "clip": "clips/easter_pillow.webp",
+      "frame_count": 58,
+      "fps": 24.0,
       "loop": true,
       "anchor_offset": [
         0,
         6
       ],
       "move_vx": 0.0
+    }
+  },
+  "transitions": {
+    "easter_sploot->easter_belly": {
+      "from_state": "easter_sploot",
+      "to_state": "easter_belly",
+      "clip": "clips/transitions/easter_sploot__to__easter_belly.webp",
+      "fps": 24.0,
+      "frame_count": 72,
+      "interruptible": true,
+      "weight": 1.0
+    },
+    "easter_sploot->easter_pillow": {
+      "from_state": "easter_sploot",
+      "to_state": "easter_pillow",
+      "clip": "clips/transitions/easter_sploot__to__easter_pillow.webp",
+      "fps": 24.0,
+      "frame_count": 72,
+      "interruptible": true,
+      "weight": 4.0
+    },
+    "easter_sploot->sleep": {
+      "from_state": "easter_sploot",
+      "to_state": "sleep",
+      "clip": "clips/transitions/easter_sploot__to__sleep.webp",
+      "fps": 24.0,
+      "frame_count": 72,
+      "interruptible": true,
+      "weight": 1.0
+    },
+    "easter_sploot->walk_right": {
+      "from_state": "easter_sploot",
+      "to_state": "walk_right",
+      "clip": "clips/transitions/easter_sploot__to__walk_right.webp",
+      "fps": 24.0,
+      "frame_count": 72,
+      "interruptible": true,
+      "weight": 1.0
+    },
+    "fall->stand": {
+      "from_state": "fall",
+      "to_state": "stand",
+      "clip": "clips/transitions/fall__to__stand.webp",
+      "fps": 24.0,
+      "frame_count": 72,
+      "interruptible": true,
+      "weight": 1.0
+    },
+    "stand->drag": {
+      "from_state": "stand",
+      "to_state": "drag",
+      "clip": "clips/transitions/stand__to__drag.webp",
+      "fps": 24.0,
+      "frame_count": 72,
+      "interruptible": true,
+      "weight": 1.0
+    },
+    "stand->easter_belly": {
+      "from_state": "stand",
+      "to_state": "easter_belly",
+      "clip": "clips/transitions/stand__to__easter_belly.webp",
+      "fps": 24.0,
+      "frame_count": 72,
+      "interruptible": true,
+      "weight": 1.0
+    },
+    "stand->easter_pillow": {
+      "from_state": "stand",
+      "to_state": "easter_pillow",
+      "clip": "clips/transitions/stand__to__easter_pillow.webp",
+      "fps": 24.0,
+      "frame_count": 72,
+      "interruptible": true,
+      "weight": 1.0
+    },
+    "stand->easter_sploot": {
+      "from_state": "stand",
+      "to_state": "easter_sploot",
+      "clip": "clips/transitions/stand__to__easter_sploot.webp",
+      "fps": 24.0,
+      "frame_count": 72,
+      "interruptible": true,
+      "weight": 1.0
+    },
+    "stand->sleep": {
+      "from_state": "stand",
+      "to_state": "sleep",
+      "clip": "clips/transitions/stand__to__sleep.webp",
+      "fps": 24.0,
+      "frame_count": 72,
+      "interruptible": true,
+      "weight": 1.0
+    },
+    "stand->walk_right": {
+      "from_state": "stand",
+      "to_state": "walk_right",
+      "clip": "clips/transitions/stand__to__walk_right.webp",
+      "fps": 24.0,
+      "frame_count": 72,
+      "interruptible": true,
+      "weight": 1.0
+    },
+    "walk_left->walk_right": {
+      "from_state": "walk_left",
+      "to_state": "walk_right",
+      "clip": "clips/transitions/walk_left__to__walk_right.webp",
+      "fps": 24.0,
+      "frame_count": 72,
+      "interruptible": true,
+      "weight": 1.0
+    },
+    "walk_right->stand": {
+      "from_state": "walk_right",
+      "to_state": "stand",
+      "reverse_of": "stand->walk_right",
+      "fps": 24.0,
+      "frame_count": 72,
+      "interruptible": true,
+      "weight": 1.0
+    },
+    "stand->walk_left": {
+      "from_state": "stand",
+      "to_state": "walk_left",
+      "mirror_of": "stand->walk_right",
+      "fps": 24.0,
+      "frame_count": 72,
+      "interruptible": true,
+      "weight": 1.0
+    },
+    "walk_left->stand": {
+      "from_state": "walk_left",
+      "to_state": "stand",
+      "reverse_of": "stand->walk_left",
+      "fps": 24.0,
+      "frame_count": 72,
+      "interruptible": true,
+      "weight": 1.0
+    },
+    "sleep->stand": {
+      "from_state": "sleep",
+      "to_state": "stand",
+      "reverse_of": "stand->sleep",
+      "fps": 24.0,
+      "frame_count": 72,
+      "interruptible": true,
+      "weight": 1.0
+    },
+    "easter_sploot->stand": {
+      "from_state": "easter_sploot",
+      "to_state": "stand",
+      "reverse_of": "stand->easter_sploot",
+      "fps": 24.0,
+      "frame_count": 72,
+      "interruptible": true,
+      "weight": 1.0
+    },
+    "easter_belly->stand": {
+      "from_state": "easter_belly",
+      "to_state": "stand",
+      "reverse_of": "stand->easter_belly",
+      "fps": 24.0,
+      "frame_count": 72,
+      "interruptible": true,
+      "weight": 1.0
+    },
+    "easter_pillow->stand": {
+      "from_state": "easter_pillow",
+      "to_state": "stand",
+      "reverse_of": "stand->easter_pillow",
+      "fps": 24.0,
+      "frame_count": 72,
+      "interruptible": true,
+      "weight": 1.0
+    },
+    "walk_right->walk_left": {
+      "from_state": "walk_right",
+      "to_state": "walk_left",
+      "reverse_of": "walk_left->walk_right",
+      "fps": 24.0,
+      "frame_count": 72,
+      "interruptible": true,
+      "weight": 1.0
+    },
+    "sleep->easter_sploot": {
+      "from_state": "sleep",
+      "to_state": "easter_sploot",
+      "reverse_of": "easter_sploot->sleep",
+      "fps": 24.0,
+      "frame_count": 72,
+      "interruptible": true,
+      "weight": 1.0
+    },
+    "easter_belly->easter_sploot": {
+      "from_state": "easter_belly",
+      "to_state": "easter_sploot",
+      "reverse_of": "easter_sploot->easter_belly",
+      "fps": 24.0,
+      "frame_count": 72,
+      "interruptible": true,
+      "weight": 1.0
+    },
+    "easter_pillow->easter_sploot": {
+      "from_state": "easter_pillow",
+      "to_state": "easter_sploot",
+      "reverse_of": "easter_sploot->easter_pillow",
+      "fps": 24.0,
+      "frame_count": 72,
+      "interruptible": true,
+      "weight": 4.0
+    },
+    "walk_right->easter_sploot": {
+      "from_state": "walk_right",
+      "to_state": "easter_sploot",
+      "reverse_of": "easter_sploot->walk_right",
+      "fps": 24.0,
+      "frame_count": 72,
+      "interruptible": true,
+      "weight": 1.0
+    },
+    "easter_sploot->walk_left": {
+      "from_state": "easter_sploot",
+      "to_state": "walk_left",
+      "mirror_of": "easter_sploot->walk_right",
+      "fps": 24.0,
+      "frame_count": 72,
+      "interruptible": true,
+      "weight": 1.0
+    },
+    "walk_left->easter_sploot": {
+      "from_state": "walk_left",
+      "to_state": "easter_sploot",
+      "reverse_of": "easter_sploot->walk_left",
+      "fps": 24.0,
+      "frame_count": 72,
+      "interruptible": true,
+      "weight": 1.0
     }
   }
 }

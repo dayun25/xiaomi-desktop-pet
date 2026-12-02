@@ -14,6 +14,7 @@ from PyQt6.QtCore import QObject, QPoint, pyqtSignal
 from app.config import AppPaths, UserConfig
 from app.models import ManifestError, ManifestLoader, PetManifest, PetState
 from app.pet_window import PetWindow
+from app.social import SocialCoordinator
 
 logger = logging.getLogger("xiaomi_pet")
 
@@ -318,6 +319,10 @@ class PetManager(QObject):
         self.primary_manifest_only = primary_manifest_only
         self.descriptors: dict[str, PetDescriptor] = {}
         self.windows: dict[str, PetWindow] = {}
+        self.social_coordinator = SocialCoordinator(self, config=self.config, parent=self)
+        self.pet_visibility_changed.connect(
+            self.social_coordinator.on_pet_visibility_changed
+        )
 
     def _state_path_for(self, desc: PetDescriptor) -> Path:
         if desc.is_legacy:
@@ -367,6 +372,7 @@ class PetManager(QObject):
             ManifestLoader.load(self.paths.manifest_path)
 
         self.pets_changed.emit()
+        self.social_coordinator.start()
         return loaded_ids
 
     def _register_window(
@@ -398,6 +404,18 @@ class PetManager(QObject):
         window.state_changed.connect(
             lambda st, p=pid: self.pet_state_changed.emit(p, st)
         )
+        window.state_changed.connect(
+            lambda st, p=pid: self.social_coordinator.on_pet_state_changed(p, st)
+        )
+        window.pat_triggered.connect(
+            lambda p=pid: self.social_coordinator.on_pet_patted(p)
+        )
+        window.feed_triggered.connect(
+            lambda snack, p=pid: self.social_coordinator.on_pet_fed(p, snack)
+        )
+        window.drag_started.connect(
+            lambda p=pid: self.social_coordinator.on_pet_drag_started(p)
+        )
         self.descriptors[pid] = desc
         self.windows[pid] = window
 
@@ -412,6 +430,7 @@ class PetManager(QObject):
                 win.set_pet_visible(True, persist=False)
             else:
                 win.set_pet_visible(False, persist=False)
+        self.social_coordinator.start()
 
     def reload_pets(self, *, auto_show_new: bool = True) -> tuple[list[str], list[str]]:
         """Rescan assets/ and assets/pets/, adding new cats and hot-reloading existing ones."""
@@ -422,6 +441,7 @@ class PetManager(QObject):
 
         # Remove pets whose manifest disappeared from disk
         for stale_id in [pid for pid in list(self.windows.keys()) if pid not in discovered_ids]:
+            self.social_coordinator.on_pet_visibility_changed(stale_id, False)
             win = self.windows.pop(stale_id)
             self.descriptors.pop(stale_id, None)
             win.save_all()
@@ -499,6 +519,12 @@ class PetManager(QObject):
             win.set_always_on_top(enabled)
         self.save_config()
 
+    def set_social_interactions_enabled(self, enabled: bool) -> None:
+        flag = bool(enabled)
+        self.config.social_interactions_enabled = flag
+        self.social_coordinator.set_enabled(flag)
+        self.save_config()
+
     def recall_pet(self, pet_id: str, *, announce: bool = True) -> None:
         win = self.windows.get(pet_id)
         if win is not None:
@@ -530,6 +556,7 @@ class PetManager(QObject):
         self.save_config()
 
     def cleanup(self) -> None:
+        self.social_coordinator.stop()
         for win in self.windows.values():
             win.bubble.close()
             win.close()

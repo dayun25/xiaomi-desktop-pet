@@ -59,6 +59,22 @@ uv run python -m pipeline.build_assets --walk-facing right
 uv run python -m pipeline.generate_videos --states stand,patpat,feed,sleep,drag
 ```
 
+### 桌面多枢纽动画接口
+
+小灰已使用 [24 fps 素材清单](assets/pets/xiaohui/manifest.json)。趴卧和枕帽之间先坐起再进入目标姿态，两个方向各 144 帧，约 6 秒。
+
+按猫生成过渡、构建运行资产并离线校验。小灰的工作区是 `assets/pets/xiaohui/`，小咪使用 `assets/`。视频命令会调用配置的视频网关，已下载的视频默认复用。
+
+```bash
+uv run python -m pipeline.generate_videos --pet-id xiaohui --transitions-only --transition-preset multi-hub
+uv run python -m pipeline.build_assets --pet-id xiaohui --format webp --fps 24 --build-transitions
+uv run python -m pipeline.verify_assets assets/pets/xiaohui/manifest.json
+```
+
+- **素材协议**　v1 状态通过 `frames` 引用 PNG 序列。v2 状态可通过 `clip` 引用透明 WebP，`frame_count` 记录编码帧数，`fps` 控制播放频率，`mirror_of` 引用同一只猫的另一个状态。可选的 `face_anchor` 使用归一化坐标。
+- **过渡协议**　`transitions` 以 `from->to` 为键。实体边提供 `from_state`、`to_state`、`clip` 和 `fps`。派生边通过 `reverse_of` 或 `mirror_of` 引用已有边。运行时查找姿态间的路径，缺边时使用淡化。旧猫可继续加载 v1。
+- **桌面调用**　`PetManager` 向 `SocialCoordinator` 转发猫的状态、可见性、摸头、喂食和拖拽事件。共享配置中的 `state_duration_scale` 控制自主动作时长，`micro_look_enabled`、`edge_hide_enabled` 和 `social_interactions_enabled` 分别控制微动、自动贴边和社交。右键或托盘中的「贴边躲藏（工作免打扰）」可让当前猫立即贴边或返回桌面。
+
 ## 打包分发
 - **Windows 独立免安装版**：`uv run python scripts/package_apps.py --win-only` → 生成 `dist/小咪桌宠-Windows.zip`
 - **macOS 纯离线双架构版（M 系列 + Intel）**：在 GitHub 仓库页面打开 **Actions → Build Standalone Offline macOS XiaoMi App → Run workflow**，完成后下载对应芯片的 `.zip` Artifact。

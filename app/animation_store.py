@@ -14,12 +14,116 @@ from app.models import PetManifest, StateSpec, TransitionSpec
 ClipSpec: TypeAlias = StateSpec | TransitionSpec
 ScaledCacheKey: TypeAlias = tuple[str, int, int, int, bool]
 
+# Pixel payload limits (decoder work buffers are managed by Qt).
+_SOURCE_BYTES_PER_CLIP = 1024 * 1024
+_SCALED_BYTES_PER_STORE = 2 * 1024 * 1024
+
+
+class _WebPKeyframes:
+    """Index independent ANMF chunks in the pipeline's keyframe-only WebP layout."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.offsets: dict[int, tuple[int, int]] = {}
+        with path.open("rb") as source:
+            header = source.read(44)
+            # Other layouts (e.g. an embedded color profile) use the normal Qt reader.
+            if (
+                len(header) != 44 or header[:4] != b"RIFF"
+                or header[8:20] != b"WEBPVP8X\x0a\0\0\0"
+                or header[30:38] != b"ANIM\x06\0\0\0"
+                or header[20] not in (0x02, 0x12)
+            ):
+                return
+            self.prefix = header[8:]
+            full_rect = b"\0" * 6 + header[24:30]
+            file_end = min(path.stat().st_size, 8 + int.from_bytes(header[4:8], "little"))
+            canvas_is_clear = True
+            index = 0
+            while source.tell() + 24 <= file_end:
+                offset = source.tell()
+                frame = source.read(24)
+                if len(frame) != 24 or frame[:4] != b"ANMF":
+                    break
+                size = int.from_bytes(frame[4:8], "little")
+                chunk_size = 8 + size + (size & 1)
+                if size < 16 or offset + chunk_size > file_end:
+                    break
+                # No blend + a full-canvas rectangle replaces every previous pixel.
+                full_canvas = frame[8:20] == full_rect
+                if canvas_is_clear or (frame[23] & 2 and full_canvas):
+                    self.offsets[index] = (offset, chunk_size)
+                canvas_is_clear = bool(frame[23] & 1) and (canvas_is_clear or full_canvas)
+                source.seek(offset + chunk_size)
+                index += 1
+
+    def read(self, index: int) -> QImage:
+        offset, size = self.offsets[index]
+        with self.path.open("rb") as source:
+            source.seek(offset)
+            chunk = source.read(size)
+        # A one-frame animation preserves the original canvas, alpha and offsets.
+        length = (len(self.prefix) + len(chunk)).to_bytes(4, "little")
+        return QImage.fromData(b"".join((b"RIFF", length, self.prefix, chunk)), b"WEBP")
+
+
+class _ClipCursor:
+    """Keep a sequential WebP reader and a small look-behind for reverse playback."""
+
+    def __init__(self, spec: ClipSpec) -> None:
+        self.spec = spec
+        self.reader: QImageReader | None = None
+        self.next_index = 0
+        self.recent: OrderedDict[int, QImage] = OrderedDict()
+        self.keyframes: _WebPKeyframes | None = None
+
+    def _remember(self, index: int, image: QImage) -> None:
+        if image.isNull() or image.sizeInBytes() > _SOURCE_BYTES_PER_CLIP:
+            return
+        self.recent[index] = image
+        self.recent.move_to_end(index)
+        while len(self.recent) > 8 or sum(i.sizeInBytes() for i in self.recent.values()) > _SOURCE_BYTES_PER_CLIP:
+            self.recent.popitem(last=False)
+
+    def read(self, index: int, *, reverse: bool = False) -> QImage:
+        if index in self.recent:
+            return self.recent[index]
+        if self.spec.clip is None:
+            frame = QImage(str(self.spec.frames[index]))
+            self._remember(index, frame)
+            return frame
+        if reverse or index < self.next_index or (self.reader is None and index > 0):
+            try:
+                if self.keyframes is None:
+                    self.keyframes = _WebPKeyframes(self.spec.clip)
+                if index in self.keyframes.offsets:
+                    frame = self.keyframes.read(index)
+                    if not frame.isNull():
+                        self.reader = None
+                        self._remember(index, frame)
+                        return frame
+            except OSError:
+                pass  # QImageReader reports an unavailable source as a null image.
+        if self.reader is None or index < self.next_index:
+            self.reader = QImageReader(str(self.spec.clip))
+            self.next_index = 0
+        while self.next_index <= index:
+            frame = self.reader.read()
+            if frame.isNull():
+                self.reader = None
+                return frame
+            if self.next_index >= index - 7:
+                self._remember(self.next_index, frame)
+            self.next_index += 1
+        return frame
+
 
 class ClipFrameStore:
     """Decode and cache animation frames from v1 PNG sequences and v2 animated WebP clips.
 
-    Derived specs (`mirror_of`, `reverse_of`) resolve to their root clip and share
-    a single LRU slot and decoded frame buffer with zero duplicate decoding.
+    Mirror and reverse aliases share their root clip's LRU slot and source images.
+    Reverse playback seeks independent WebP frames and replays dependent frames
+    through Qt's sequential decoder when their composited pixels have been evicted.
     """
 
     def __init__(self, manifest: PetManifest, *, max_cached_clips: int = 4) -> None:
@@ -27,9 +131,8 @@ class ClipFrameStore:
             raise ValueError("max_cached_clips must be >= 1")
         self._manifest: PetManifest = manifest
         self._max_cached_clips: int = int(max_cached_clips)
-        self._clip_cache: OrderedDict[str, list[QImage]] = OrderedDict()
-        self._scaled_cache: dict[ScaledCacheKey, QPixmap] = {}
-        self._scaled_keys_by_source: dict[str, set[ScaledCacheKey]] = {}
+        self._clip_cache: OrderedDict[str, _ClipCursor] = OrderedDict()
+        self._scaled_cache: OrderedDict[ScaledCacheKey, QPixmap] = OrderedDict()
         self._frame_counts: dict[str, int] = {}
 
     @property
@@ -45,7 +148,6 @@ class ClipFrameStore:
         """Release all decoded clip frames, scaled pixmaps, and frame-count metadata."""
         self._clip_cache.clear()
         self._scaled_cache.clear()
-        self._scaled_keys_by_source.clear()
         self._frame_counts.clear()
 
     def cached_clip_keys(self) -> list[str]:
@@ -99,126 +201,39 @@ class ClipFrameStore:
             current_t = target_t
         return (f"transition:{current_t.key}", current_t, inherent_reverse, inherent_mirror)
 
-    @staticmethod
-    def _ensure_rgba_image(image: QImage) -> QImage:
-        if image.format() != QImage.Format.Format_RGBA8888:
-            return image.convertToFormat(QImage.Format.Format_RGBA8888)
-        return image
-
-    @classmethod
-    def _decode_clip_file(cls, clip_path: Path) -> list[QImage]:
-        frames: list[QImage] = []
-        reader = QImageReader(str(clip_path))
-        try:
-            expected = reader.imageCount()
-            if expected > 0:
-                for _ in range(expected):
-                    img = reader.read()
-                    if img.isNull():
-                        break
-                    frames.append(cls._ensure_rgba_image(img))
-            else:
-                while reader.canRead():
-                    img = reader.read()
-                    if img.isNull():
-                        break
-                    frames.append(cls._ensure_rgba_image(img))
-        finally:
-            device = reader.device()
-            if device is not None:
-                device.close()
-        return frames
-
-    @classmethod
-    def _decode_frame_files(cls, frame_paths: tuple[Path, ...]) -> list[QImage]:
-        frames: list[QImage] = []
-        for path in frame_paths:
-            reader = QImageReader(str(path))
-            try:
-                img = reader.read()
-                if not img.isNull():
-                    frames.append(cls._ensure_rgba_image(img))
-            finally:
-                device = reader.device()
-                if device is not None:
-                    device.close()
-        return frames
-
-    @classmethod
-    def _decode_root(cls, root: ClipSpec) -> list[QImage]:
-        if root.clip is not None and root.clip.is_file():
-            return cls._decode_clip_file(root.clip)
-        if root.frames:
-            return cls._decode_frame_files(root.frames)
-        return []
-
-    @staticmethod
-    def _probe_clip_frame_count(clip_path: Path) -> int:
-        reader = QImageReader(str(clip_path))
-        try:
-            count = reader.imageCount()
-            return count if count > 0 else 0
-        finally:
-            device = reader.device()
-            if device is not None:
-                device.close()
-
-    def _evict_scaled_for_source(self, source_key: str) -> None:
-        keys = self._scaled_keys_by_source.pop(source_key, None)
-        if not keys:
-            return
-        for cache_key in keys:
-            self._scaled_cache.pop(cache_key, None)
-
-    def _ensure_loaded(self, source_key: str, root: ClipSpec) -> list[QImage]:
-        cached = self._clip_cache.get(source_key)
-        if cached is not None:
-            self._clip_cache.move_to_end(source_key)
-            return cached
-
-        frames = self._decode_root(root)
-        if not frames:
-            return frames
-
-        self._clip_cache[source_key] = frames
+    def _cursor(self, source_key: str, root: ClipSpec) -> _ClipCursor:
+        if self._clip_cache:
+            previous_key = next(reversed(self._clip_cache))
+            if previous_key != source_key:
+                # Only the active clip needs Qt's decoder and composition buffers.
+                self._clip_cache[previous_key].reader = None
+        if source_key not in self._clip_cache:
+            if len(self._clip_cache) == self._max_cached_clips:
+                evicted, _ = self._clip_cache.popitem(last=False)
+                for key in list(self._scaled_cache):
+                    if key[0] == evicted:
+                        del self._scaled_cache[key]
+            self._clip_cache[source_key] = _ClipCursor(root)
         self._clip_cache.move_to_end(source_key)
-        self._frame_counts[source_key] = len(frames)
-
-        while len(self._clip_cache) > self._max_cached_clips:
-            evicted_key, _ = self._clip_cache.popitem(last=False)
-            self._evict_scaled_for_source(evicted_key)
-
-        return frames
+        return self._clip_cache[source_key]
 
     def preload(self, spec: ClipSpec) -> int:
-        """Eagerly decode the underlying root clip into the LRU cache and return frame count."""
-        source_key, root, _, _ = self._resolve_source(spec)
-        frames = self._ensure_loaded(source_key, root)
-        return len(frames)
+        """Prime the first source frame and return the total frame count."""
+        key, root, _, _ = self._resolve_source(spec)
+        count = self.frame_count(spec)
+        if count and not self._cursor(key, root).read(0).isNull():
+            return count
+        return 0
 
     def frame_count(self, spec: ClipSpec) -> int:
-        """Return frame count for `spec`, probing animated WebP headers or decoding on demand."""
-        source_key, root, _, _ = self._resolve_source(spec)
-        cached = self._clip_cache.get(source_key)
-        if cached is not None:
-            return len(cached)
-        if source_key in self._frame_counts:
-            return self._frame_counts[source_key]
-        if root.frames:
-            count = len(root.frames)
-            self._frame_counts[source_key] = count
-            return count
-        if root.frame_count > 0:
-            self._frame_counts[source_key] = root.frame_count
-            return root.frame_count
-        if root.clip is not None and root.clip.is_file():
-            probed = self._probe_clip_frame_count(root.clip)
-            if probed > 0:
-                self._frame_counts[source_key] = probed
-                return probed
-            frames = self._ensure_loaded(source_key, root)
-            return len(frames)
-        return 0
+        key, root, _, _ = self._resolve_source(spec)
+        if key not in self._frame_counts:
+            if root.clip is not None:
+                count = root.frame_count or QImageReader(str(root.clip)).imageCount()
+            else:
+                count = len(root.frames)
+            self._frame_counts[key] = max(0, count)
+        return self._frame_counts[key]
 
     def get_pixmap(
         self,
@@ -231,11 +246,11 @@ class ClipFrameStore:
     ) -> QPixmap:
         """Return a scaled QPixmap for `spec` at `frame_index`, applying reverse/mirror XOR."""
         source_key, root, inherent_reverse, inherent_mirror = self._resolve_source(spec)
-        frames = self._ensure_loaded(source_key, root)
-        if not frames:
+        count = self.frame_count(spec)
+        if not count:
             return QPixmap()
 
-        count = len(frames)
+        cursor = self._cursor(source_key, root)
         effective_reverse = bool(reverse) ^ inherent_reverse
         effective_mirror = bool(mirror) ^ inherent_mirror
 
@@ -253,9 +268,12 @@ class ClipFrameStore:
         )
         cached_pixmap = self._scaled_cache.get(cache_key)
         if cached_pixmap is not None:
+            self._scaled_cache.move_to_end(cache_key)
             return cached_pixmap
 
-        img = frames[resolved_index]
+        img = cursor.read(resolved_index, reverse=effective_reverse)
+        if img.isNull():
+            return QPixmap()
         if effective_mirror:
             img = img.mirrored(True, False)
         if img.width() != target_w or img.height() != target_h:
@@ -267,6 +285,10 @@ class ClipFrameStore:
             )
 
         pixmap = QPixmap.fromImage(img)
-        self._scaled_cache[cache_key] = pixmap
-        self._scaled_keys_by_source.setdefault(source_key, set()).add(cache_key)
+        if pixmap.width() * pixmap.height() * pixmap.depth() // 8 <= _SCALED_BYTES_PER_STORE:
+            self._scaled_cache[cache_key] = pixmap
+            while len(self._scaled_cache) > 12 or sum(
+                p.width() * p.height() * p.depth() // 8 for p in self._scaled_cache.values()
+            ) > _SCALED_BYTES_PER_STORE:
+                self._scaled_cache.popitem(last=False)
         return pixmap

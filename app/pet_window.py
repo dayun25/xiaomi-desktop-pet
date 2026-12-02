@@ -34,7 +34,7 @@ from app.animation_store import ClipFrameStore
 from app.behaviors import BehaviorScheduler
 from app.config import DEFAULT_CONFIG_PATH, DEFAULT_STATE_PATH, UserConfig
 from app.models import PetManifest, PetState, StateSpec, TransitionSpec
-from app.motion_graph import FALLBACK_CROSSFADE_MS, MotionGraph, TransitionStep
+from app.motion_graph import DIRECTED_WALKS, FALLBACK_CROSSFADE_MS, MotionGraph, TransitionStep
 
 DRAG_THRESHOLD_PX = 6.0
 GRAVITY_PX_PER_SEC2 = 1800.0
@@ -73,8 +73,11 @@ EDGE_PEEK_FRACTION = 0.26
 EDGE_PEEK_MAX_FRACTION = 0.30
 EDGE_SNAP_MARGIN_PX = 24
 EDGE_SLIDE_SPEED_PX_PER_SEC = 480.0
+SOCIAL_SLIDE_SPEED_PX_PER_SEC = 180.0
 EDGE_HOVER_COOLDOWN_SEC = 1.5
+SLEEP_ZZZ_INTERVAL_MS = 6000
 FORCE_INTERRUPT_STATES: frozenset[str] = frozenset({"drag", "fall", "patpat", "feed", "sulk"})
+SUPPORTED_PARTICLE_KINDS: tuple[str, ...] = ("heart", "zzz", "note", "question", "anger")
 
 
 _MACOS_OBJC_BRIDGE: dict[str, object] | None = None
@@ -340,6 +343,9 @@ class PetWindow(QWidget):
     pet_stats_changed = pyqtSignal()
     context_menu_requested = pyqtSignal(QPoint)
     visibility_changed = pyqtSignal(bool)
+    pat_triggered = pyqtSignal()
+    feed_triggered = pyqtSignal(str)
+    drag_started = pyqtSignal()
 
     def __init__(
         self,
@@ -377,6 +383,7 @@ class PetWindow(QWidget):
         self._motion_graph = MotionGraph.from_manifest(manifest)
 
         self._current_state_name: str = "stand"
+        self._facing_left = False
         self._current_spec: StateSpec = self.manifest.resolve_state("stand")
         self._frame_index: int = 0
         self._repeat_remaining: int = 1
@@ -390,13 +397,14 @@ class PetWindow(QWidget):
         self._pending_loop_close: _PendingStateRequest | None = None
 
         self._crossfade_from_pixmap: QPixmap | None = None
-        self._crossfade_from_anchor: tuple[int, int] = (0, 0)
+        self._crossfade_from_anchor: tuple[float, float] = (0, 0)
         self._crossfade_elapsed_ms: float = 0.0
         self._crossfade_duration_ms: float = 0.0
 
         self._squash_elapsed_ms: float = 0.0
         self._squash_duration_ms: float = 0.0
         self._walk_elapsed_sec: float = 0.0
+        self._last_walk_direction: str | None = None
 
         # Light 2.5D micro-look state (Zero-ML)
         self._look_target: QPointF | None = None
@@ -409,8 +417,8 @@ class PetWindow(QWidget):
         # Edge hiding & Corner Cozy state
         self._slide_target_x: float | None = None
         self._slide_target_y: float | None = None
+        self._slide_speed: float = EDGE_SLIDE_SPEED_PX_PER_SEC
         self._last_hover_peek_ts: float = -10.0
-        self._edge_hide_remaining_sec: float | None = None
         self._pending_corner_state: str | None = None
         self._pending_corner_duration_sec: float | None = None
         self._pending_corner_bubble: str | None = None
@@ -442,6 +450,7 @@ class PetWindow(QWidget):
 
         # Timers
         self._anim_timer = QTimer(self)
+        self._anim_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._anim_timer.timeout.connect(self.advance_frame)
 
         self._motion_timer = QTimer(self)
@@ -471,6 +480,10 @@ class PetWindow(QWidget):
         self._edge_peek_return_timer = QTimer(self)
         self._edge_peek_return_timer.setSingleShot(True)
         self._edge_peek_return_timer.timeout.connect(self._on_edge_peek_return_timeout)
+
+        self._sleep_zzz_timer = QTimer(self)
+        self._sleep_zzz_timer.setInterval(SLEEP_ZZZ_INTERVAL_MS)
+        self._sleep_zzz_timer.timeout.connect(self._on_sleep_zzz_tick)
 
         self._decay_timer = QTimer(self)
         self._decay_timer.setInterval(DECAY_INTERVAL_MS)
@@ -512,7 +525,7 @@ class PetWindow(QWidget):
 
     @property
     def is_transitioning(self) -> bool:
-        return self._active_transition_step is not None
+        return self._active_transition_step is not None or bool(self._transition_queue)
 
     @property
     def active_transition_step(self) -> TransitionStep | None:
@@ -563,6 +576,18 @@ class PetWindow(QWidget):
     def is_edge_hidden(self) -> bool:
         return self._current_state_name in EDGE_STATES
 
+    @property
+    def is_dragging(self) -> bool:
+        return self._dragging
+
+    @property
+    def is_sliding(self) -> bool:
+        return self._slide_target_x is not None or self._slide_target_y is not None
+
+    def center_global_pos(self) -> QPointF:
+        """Return the window center in global screen coordinates."""
+        return QPointF(self.x() + self.width() * 0.5, self.y() + self.height() * 0.5)
+
     def _apply_window_flags(self) -> None:
         flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint
         if sys.platform != "darwin":
@@ -581,6 +606,7 @@ class PetWindow(QWidget):
         if sys.platform == "darwin":
             QTimer.singleShot(0, self._sync_macos_window)
         self._sync_micro_look_timer()
+        self._sync_sleep_zzz_timer()
 
     def _target_window_size(self, scale: float) -> tuple[int, int]:
         base_w, base_h = self.manifest.canvas_size
@@ -715,6 +741,8 @@ class PetWindow(QWidget):
             self._dragging = False
             self._left_pressed = False
             self._micro_look_timer.stop()
+            self._sleep_zzz_timer.stop()
+            self.cancel_social_override()
             if self.bubble.isVisible():
                 self.bubble.hide()
             self.hide()
@@ -787,6 +815,48 @@ class PetWindow(QWidget):
         """Override 2.5D gaze target with a global point (e.g. companion cat); None uses cursor."""
         self._look_target = QPointF(point) if point is not None else None
 
+    def start_social_slide(self, target_x: float, target_y: float | None = None) -> None:
+        """Smoothly slide pet to a safe-zone coordinate for social choreography or anti-overlap."""
+        if self._dragging or self.is_edge_hidden or self._current_state_name == "fall":
+            return
+        if abs(self._pos_x - self.x()) > 1.5 or abs(self._pos_y - self.y()) > 1.5:
+            self._pos_x = float(self.x())
+            self._pos_y = float(self.y())
+        avail = self._current_screen_geometry()
+        raw_y = round(target_y) if target_y is not None else round(self._pos_y)
+        clamped_x, clamped_y = self._clamp_pos_to_rect(
+            round(target_x), raw_y, avail, state_name="stand"
+        )
+        self._slide_speed = SOCIAL_SLIDE_SPEED_PX_PER_SEC
+        self._slide_target_x = float(clamped_x)
+        self._slide_target_y = float(clamped_y) if target_y is not None else None
+        self._sync_motion_timer()
+
+    def cancel_social_override(self) -> None:
+        """Clear any active social gaze override and smooth slide target."""
+        self.set_look_target(None)
+        self._clear_slide_target()
+        self._sync_motion_timer()
+        self.update()
+
+    def _sync_sleep_zzz_timer(self) -> None:
+        should_run = (
+            self.isVisible()
+            and self._current_state_name == "sleep"
+            and not self._dragging
+            and not self.is_transitioning
+        )
+        if should_run and not self._sleep_zzz_timer.isActive():
+            self._sleep_zzz_timer.start()
+        elif not should_run and self._sleep_zzz_timer.isActive():
+            self._sleep_zzz_timer.stop()
+
+    def _on_sleep_zzz_tick(self) -> None:
+        if self.isVisible() and self._current_state_name == "sleep" and not self._dragging:
+            self.spawn_symbol_particle("zzz", count=1)
+        else:
+            self._sync_sleep_zzz_timer()
+
     def _sync_micro_look_timer(self) -> None:
         has_nonzero = (
             abs(self._micro_angle_deg) > 1e-4
@@ -817,7 +887,9 @@ class PetWindow(QWidget):
             bool(self.config.micro_look_enabled)
             and not self._dragging
             and not self.is_transitioning
-            and self._current_state_name in MICRO_LOOK_STATES
+            and (self._current_state_name in MICRO_LOOK_STATES or (
+                self._look_target is not None and self._current_state_name in {"patpat", "feed", "sulk"}
+            ))
         )
         alpha = 1.0 - math.exp(-dt / 0.18)
 
@@ -830,10 +902,7 @@ class PetWindow(QWidget):
                 cur = QCursor.pos()
                 target_pt = QPointF(float(cur.x()), float(cur.y()))
 
-            if self._current_spec.face_anchor is not None:
-                ax, ay = self._current_spec.face_anchor
-            else:
-                ax, ay = 0.5, 0.38
+            ax, ay = self._pose_face_anchor((0.5, 0.38))
             pivot_global_x = self.x() + self.width() * ax
             pivot_global_y = self.y() + self.height() * ay
 
@@ -920,6 +989,7 @@ class PetWindow(QWidget):
     def _clear_slide_target(self) -> None:
         self._slide_target_x = None
         self._slide_target_y = None
+        self._slide_speed = EDGE_SLIDE_SPEED_PX_PER_SEC
 
     def _clear_corner_plan(self) -> None:
         self._pending_corner_state = None
@@ -932,9 +1002,8 @@ class PetWindow(QWidget):
             self._edge_peek_timer.stop()
         if self._edge_peek_return_timer.isActive():
             self._edge_peek_return_timer.stop()
-        self._edge_hide_remaining_sec = None
 
-    def _capture_current_frame(self) -> tuple[QPixmap, tuple[int, int]] | None:
+    def _capture_current_frame(self) -> tuple[QPixmap, tuple[float, float]]:
         if self._active_transition_step is not None:
             step = self._active_transition_step
             pm = self._load_clip_pixmap(
@@ -943,9 +1012,16 @@ class PetWindow(QWidget):
                 reverse=step.reverse,
                 mirror=step.mirror,
             )
-            return (pm, (0, 0)) if not pm.isNull() else None
+            start = self.manifest.resolve_state(step.from_state).anchor_offset
+            end = self.manifest.resolve_state(step.to_state).anchor_offset
+            # A single-frame edge shows its source anchor before committing the destination.
+            t = self._transition_frame_index / max(1, self._transition_frame_count - 1)
+            return pm, (
+                start[0] + (end[0] - start[0]) * t,
+                start[1] + (end[1] - start[1]) * t,
+            )
         pm = self._load_pixmap(self._current_spec, self._frame_index)
-        return (pm, self._current_spec.anchor_offset) if not pm.isNull() else None
+        return pm, self._current_spec.anchor_offset
 
     def _on_loop_close_timeout(self) -> None:
         req = self._pending_loop_close
@@ -968,17 +1044,33 @@ class PetWindow(QWidget):
 
     def _begin_state_transition(self, req: _PendingStateRequest, *, interrupt: bool) -> None:
         prev_state = self._current_state_name
-        route = self._motion_graph.find_route(prev_state, req.state_name)
+        route = self._motion_graph.find_route(prev_state, req.state_name, facing_left=self._facing_left)
+        if prev_state == "fall" and req.state_name == "sulk" and not route.steps:
+            landing = self._motion_graph.find_route("fall", "stand", facing_left=self._facing_left)
+            if landing.steps:
+                route = landing
 
         if route.has_transitions:
-            self._return_timer.stop()
-            self._behavior_timer.stop()
-            self._clear_crossfade()
-            self._transition_queue = deque(route.steps)
-            self._pending_target_request = req
-            self._activate_next_transition_step()
-            self._sync_motion_timer()
+            self._play_transition_steps(req, route.steps)
             return
+
+        if (req.state_name in DIRECTED_WALKS and self._facing_left != (req.state_name == "walk_left")
+                and prev_state != "stand"):
+            # A feed/pat (or another unconnected pose) first settles onto the same-facing
+            # seat. Its authored rise and turn then lead into the requested gait.
+            standing = self._motion_graph.find_route("stand", req.state_name, facing_left=self._facing_left)
+            if standing.steps:
+                snapshot = self._capture_current_frame()
+                self._transition_queue = deque(standing.steps)
+                self._pending_target_request = req
+                self._commit_state(
+                    _PendingStateRequest("stand"),
+                    crossfade_ms=self._motion_graph.find_route(prev_state, "stand").crossfade_ms,
+                    snapshot=snapshot,
+                )
+                if self._transition_queue and not self.is_crossfading:
+                    self._activate_next_transition_step()
+                return
 
         snapshot = self._capture_current_frame() if route.use_crossfade else None
         apply_squash = route.use_crossfade and prev_state != req.state_name
@@ -989,13 +1081,38 @@ class PetWindow(QWidget):
             snapshot=snapshot,
         )
 
+    def _play_transition_steps(self, req: _PendingStateRequest, steps: tuple[TransitionStep, ...]) -> None:
+        self._return_timer.stop()
+        self._behavior_timer.stop()
+        self._clear_crossfade()
+        self._transition_queue = deque(steps)
+        self._pending_target_request = req
+        self._activate_next_transition_step()
+        self._sync_motion_timer()
+
+    def face_social_partner(self, partner_x: float) -> None:
+        """Finish an in-place turn and sit before the greeting, when turn footage exists."""
+        direction = "walk_right" if partner_x > self.center_global_pos().x() else "walk_left"
+        previous = self._last_walk_direction
+        if previous and previous != direction:
+            approach = self.motion_graph.find_route(self.current_state, previous, facing_left=self._facing_left)
+            turn = self.motion_graph.find_route(previous, direction)
+            sit = self.motion_graph.find_route(direction, "stand")
+            if (self.current_state == previous or approach.steps) and len(turn.steps) == 1 and sit.steps:
+                self._play_transition_steps(
+                    _PendingStateRequest(state_name="stand"), approach.steps + turn.steps + sit.steps
+                )
+                return
+        if self.current_state != "stand":
+            self.set_state("stand")
+
     def _commit_state(
         self,
         req: _PendingStateRequest,
         *,
         crossfade_ms: int = 0,
         apply_squash: bool = False,
-        snapshot: tuple[QPixmap, tuple[int, int]] | None = None,
+        snapshot: tuple[QPixmap, tuple[float, float]] | None = None,
     ) -> None:
         prev_state = self._current_state_name
         state_name = req.state_name
@@ -1007,7 +1124,9 @@ class PetWindow(QWidget):
         self._frame_index = 0
         self._repeat_remaining = max(1, spec.repeat)
 
-        if state_name in ("walk_left", "walk_right") and prev_state != state_name:
+        if state_name in ("walk_left", "walk_right"):
+            self._facing_left = state_name == "walk_left"
+            self._last_walk_direction = state_name
             self._walk_elapsed_sec = 0.0
 
         if prev_state in EDGE_STATES and state_name not in EDGE_STATES:
@@ -1033,12 +1152,11 @@ class PetWindow(QWidget):
         interval_ms = max(16, round(1000.0 / max(0.5, spec.fps)))
         self._anim_timer.start(interval_ms)
 
-        if state_name in FORCE_INTERRUPT_STATES:
+        if state_name in FORCE_INTERRUPT_STATES or self._transition_queue:
             self._behavior_timer.stop()
-        elif state_name in EDGE_PEEK_STATES:
-            if req.autonomous_duration_sec is not None:
-                self._behavior_timer.start(max(100, round(req.autonomous_duration_sec * 1000)))
-        else:
+        elif not (prev_state in EDGE_STATES and state_name in EDGE_STATES
+                  and req.autonomous_duration_sec is None):
+            # Hide and peek share the original dwell timer.
             delay_sec = (
                 req.autonomous_duration_sec
                 if req.autonomous_duration_sec is not None
@@ -1053,6 +1171,7 @@ class PetWindow(QWidget):
 
         self._sync_motion_timer()
         self._sync_micro_look_timer()
+        self._sync_sleep_zzz_timer()
         if req.bubble_text:
             self.show_bubble(req.bubble_text)
         self.state_changed.emit(self._current_state_name)
@@ -1080,13 +1199,27 @@ class PetWindow(QWidget):
             if state_name not in ("walk_left", "walk_right"):
                 self._clear_corner_plan()
 
+        if self._transition_queue and self._active_transition_step is None:
+            if not interrupt:
+                return
+            self._clear_transition_queue()
         if self._active_transition_step is not None:
             if interrupt:
+                if state_name in DIRECTED_WALKS:
+                    # Finish this physical edge before redirecting a walk. Cutting a
+                    # turn halfway and committing an opposite gait would flip the cat.
+                    if self.pending_target_state != state_name:
+                        self._transition_queue.clear()
+                    self._pending_target_request = req
+                    return
                 if (
                     self._active_transition_step.interruptible
                     or state_name in FORCE_INTERRUPT_STATES
                 ):
                     snapshot = self._capture_current_frame()
+                    step = self._active_transition_step
+                    past_midpoint = self._transition_frame_index * 2 > self._transition_frame_count - 1
+                    self._facing_left = step.ends_left if past_midpoint else step.starts_left
                     self._clear_transition_queue()
                     self._commit_state(
                         req,
@@ -1121,7 +1254,7 @@ class PetWindow(QWidget):
     def _sync_motion_timer(self) -> None:
         needs_motion = (
             (self._current_state_name in ("walk_left", "walk_right") and not self.is_transitioning)
-            or self._current_state_name == "fall"
+            or (self._current_state_name == "fall" and not self.is_transitioning)
             or bool(self._hearts)
             or self.is_crossfading
             or self._squash_duration_ms > 0.0
@@ -1160,7 +1293,15 @@ class PetWindow(QWidget):
         return pixmap
 
     def _load_pixmap(self, state_spec: StateSpec, frame_index: int) -> QPixmap:
-        return self._load_clip_pixmap(state_spec, frame_index)
+        # walk_left already gets its own orientation from the state manifest.
+        return self._load_clip_pixmap(state_spec, frame_index, mirror=self._reflect_pose(state_spec))
+
+    def _reflect_pose(self, state_spec: StateSpec) -> bool:
+        return bool(self.manifest.transitions) and self._facing_left and state_spec.name not in DIRECTED_WALKS
+
+    def _pose_face_anchor(self, default: tuple[float, float]) -> tuple[float, float]:
+        x, y = self._current_spec.face_anchor or default
+        return (1.0 - x if self._reflect_pose(self._current_spec) else x), y
 
     def advance_frame(self) -> None:
         """Advance active transition step or sprite animation by one frame."""
@@ -1172,24 +1313,28 @@ class PetWindow(QWidget):
                 return
 
             finished_step = self._active_transition_step
-            self._current_state_name = finished_step.to_state
+            self._facing_left = finished_step.ends_left
+            if finished_step.to_state in ("walk_left", "walk_right"):
+                self._last_walk_direction = finished_step.to_state
             if self._transition_queue:
+                self._current_state_name = finished_step.to_state
                 self._activate_next_transition_step()
                 return
 
             self._active_transition_step = None
             req = self._pending_target_request
             self._pending_target_request = None
-            if req is not None:
-                self._commit_state(req, crossfade_ms=0, apply_squash=False)
+            if req is not None and req.state_name != finished_step.to_state:
+                self._current_state_name = finished_step.to_state
+                self._current_spec = self.manifest.resolve_state(finished_step.to_state)
+                self._frame_index = 0
+                self._begin_state_transition(req, interrupt=True)
             else:
-                self._commit_state(
-                    _PendingStateRequest(state_name=finished_step.to_state),
-                    crossfade_ms=0,
-                    apply_squash=False,
-                )
+                self._commit_state(req or _PendingStateRequest(state_name=finished_step.to_state))
             return
 
+        if self._transition_queue:
+            return  # Keep frame zero at the seat until the blend into this hub completes.
         frame_count = self._frame_store.frame_count(self._current_spec)
         if frame_count <= 0:
             return
@@ -1243,6 +1388,7 @@ class PetWindow(QWidget):
         self.set_state(state_name, autonomous_duration_sec=duration_sec, interrupt=True)
 
         if smooth:
+            self._slide_speed = EDGE_SLIDE_SPEED_PX_PER_SEC
             self._slide_target_x = target_x
             self._slide_target_y = target_y
             self._sync_motion_timer()
@@ -1283,12 +1429,6 @@ class PetWindow(QWidget):
         if self._current_state_name not in EDGE_HIDE_STATES:
             return
         avail = self._current_screen_geometry()
-        rem_ms = self._behavior_timer.remainingTime()
-        if rem_ms > 0:
-            self._edge_hide_remaining_sec = rem_ms / 1000.0
-        elif self._edge_hide_remaining_sec is None:
-            self._edge_hide_remaining_sec = self.scheduler.edge_hide_duration_sec()
-
         if self._edge_peek_timer.isActive():
             self._edge_peek_timer.stop()
 
@@ -1298,11 +1438,7 @@ class PetWindow(QWidget):
         peek_x = self._edge_target_x(peek_state, avail)
         target_y = float(max(avail.top(), min(self._ground_y_for(avail), round(self._pos_y))))
 
-        self.set_state(
-            peek_state,
-            autonomous_duration_sec=max(5.0, self._edge_hide_remaining_sec),
-            interrupt=True,
-        )
+        self.set_state(peek_state)
         self._clear_slide_target()
         self._set_position(peek_x, target_y)
         self._trigger_squash_stretch()
@@ -1324,15 +1460,10 @@ class PetWindow(QWidget):
         hide_state = (
             "edge_hide_left" if self._current_state_name == "edge_peek_left" else "edge_hide_right"
         )
-        remaining = (
-            self._edge_hide_remaining_sec
-            if self._edge_hide_remaining_sec is not None and self._edge_hide_remaining_sec > 1.0
-            else self.scheduler.edge_hide_duration_sec()
-        )
         hide_x = self._edge_target_x(hide_state, avail)
         target_y = float(max(avail.top(), min(self._ground_y_for(avail), round(self._pos_y))))
 
-        self.set_state(hide_state, autonomous_duration_sec=remaining, interrupt=True)
+        self.set_state(hide_state)
         self._clear_slide_target()
         self._set_position(hide_x, target_y)
         self._edge_peek_timer.start(max(100, round(self.scheduler.edge_peek_interval_sec() * 1000)))
@@ -1367,8 +1498,9 @@ class PetWindow(QWidget):
             self.bubble.hide()
 
     def spawn_symbol_particle(self, kind: str = "heart", count: int = 1) -> None:
-        """Spawn rising vector symbol particles (`heart`, `question`, etc.) above the pet."""
-        normalized_kind = kind.strip().lower() if isinstance(kind, str) and kind.strip() else "heart"
+        """Spawn rising vector symbol particles (`heart`, `zzz`, `note`, `question`, `anger`)."""
+        raw_kind = kind.strip().lower() if isinstance(kind, str) and kind.strip() else "heart"
+        normalized_kind = raw_kind if raw_kind in SUPPORTED_PARTICLE_KINDS else "heart"
         center_x = self.width() * 0.5
         if self._current_state_name in ("edge_hide_left", "edge_peek_left"):
             center_x = self.width() * 0.72
@@ -1376,15 +1508,35 @@ class PetWindow(QWidget):
             center_x = self.width() * 0.28
         start_y = self.height() * 0.34
         for _ in range(max(1, int(count))):
+            if normalized_kind == "zzz":
+                vx = self._fx_rng.uniform(-6.0, 12.0)
+                vy = self._fx_rng.uniform(-24.0, -15.0)
+                size = self._fx_rng.uniform(11.0, 15.0)
+                lifetime = self._fx_rng.uniform(1.35, 1.85)
+            elif normalized_kind == "note":
+                vx = self._fx_rng.uniform(-16.0, 16.0)
+                vy = self._fx_rng.uniform(-38.0, -24.0)
+                size = self._fx_rng.uniform(10.0, 14.0)
+                lifetime = self._fx_rng.uniform(1.0, 1.4)
+            elif normalized_kind == "anger":
+                vx = self._fx_rng.uniform(-12.0, 12.0)
+                vy = self._fx_rng.uniform(-34.0, -20.0)
+                size = self._fx_rng.uniform(11.0, 15.0)
+                lifetime = self._fx_rng.uniform(0.9, 1.25)
+            else:
+                vx = self._fx_rng.uniform(-14.0, 14.0)
+                vy = self._fx_rng.uniform(-42.0, -28.0)
+                size = self._fx_rng.uniform(9.0, 13.0)
+                lifetime = self._fx_rng.uniform(0.95, 1.3)
             self._hearts.append(
                 _SymbolParticle(
                     x=center_x + self._fx_rng.uniform(-self.width() * 0.14, self.width() * 0.14),
                     y=start_y + self._fx_rng.uniform(-6.0, 6.0),
-                    vx=self._fx_rng.uniform(-14.0, 14.0),
-                    vy=self._fx_rng.uniform(-42.0, -28.0),
-                    size=self._fx_rng.uniform(9.0, 13.0),
+                    vx=vx,
+                    vy=vy,
+                    size=size,
                     kind=normalized_kind,
-                    lifetime=self._fx_rng.uniform(0.95, 1.3),
+                    lifetime=lifetime,
                 )
             )
         self._sync_motion_timer()
@@ -1396,14 +1548,20 @@ class PetWindow(QWidget):
 
     def pat(self) -> None:
         """Handle a gentle head pat interaction."""
+        self._clear_slide_target()
         self.pet_state.pat()
         self.save_state()
         self.pet_stats_changed.emit()
         self.spawn_hearts(count=3)
-        self.set_state("patpat", bubble_text=self.scheduler.pick_line("pat"))
+        self.set_state(
+            "patpat", auto_return_sec=self.scheduler.sample_state_duration("patpat"),
+            bubble_text=self.scheduler.pick_line("pat"),
+        )
+        self.pat_triggered.emit()
 
     def feed(self, snack_type: str = "fish") -> None:
         """Feed XiaoMi dried fish or cat treat."""
+        self._clear_slide_target()
         if snack_type == "treat":
             amount = 26
             line_key = "feed_treat"
@@ -1414,10 +1572,15 @@ class PetWindow(QWidget):
         self.save_state()
         self.pet_stats_changed.emit()
         self.spawn_hearts(count=2)
-        self.set_state("feed", bubble_text=self.scheduler.pick_line(line_key))
+        self.set_state(
+            "feed", auto_return_sec=self.scheduler.sample_state_duration("feed"),
+            bubble_text=self.scheduler.pick_line(line_key),
+        )
+        self.feed_triggered.emit(snack_type)
 
     def trigger_easter_egg(self, state_name: str | None = None) -> str:
         """Trigger a specific or random real-photo easter egg posture."""
+        self._clear_slide_target()
         if state_name is not None:
             chosen = state_name
             line = self.scheduler.pick_line(state_name)
@@ -1432,6 +1595,7 @@ class PetWindow(QWidget):
 
     def start_fall(self) -> None:
         """Enter gravity fall from the current window position."""
+        self.cancel_social_override()
         self._fall_start_y = float(self.y())
         self._pos_x = float(self.x())
         self._pos_y = float(self.y())
@@ -1449,6 +1613,8 @@ class PetWindow(QWidget):
             self._crossfade_elapsed_ms += dt * 1000.0
             if self._crossfade_elapsed_ms >= self._crossfade_duration_ms:
                 self._clear_crossfade()
+                if self._transition_queue and self._active_transition_step is None:
+                    self._activate_next_transition_step()
             needs_repaint = True
 
         if self._squash_duration_ms > 0.0:
@@ -1458,8 +1624,12 @@ class PetWindow(QWidget):
                 self._squash_duration_ms = 0.0
             needs_repaint = True
 
-        if self._slide_target_x is not None or self._slide_target_y is not None:
-            step_dist = EDGE_SLIDE_SPEED_PX_PER_SEC * dt
+        sliding = self._slide_target_x is not None or self._slide_target_y is not None
+        if sliding:
+            if abs(self._pos_x - self.x()) > 1.5 or abs(self._pos_y - self.y()) > 1.5:
+                self._pos_x = float(self.x())
+                self._pos_y = float(self.y())
+            step_dist = max(1.0, self._slide_speed) * dt
             nx = self._pos_x
             ny = self._pos_y
             done_x = True
@@ -1479,13 +1649,14 @@ class PetWindow(QWidget):
                     ny = self._pos_y + math.copysign(step_dist, diff_y)
                     done_y = False
             self._set_position(nx, ny)
-            if done_x and done_y:
+            if done_x and done_y and self._current_state_name not in ("walk_left", "walk_right"):
                 self._clear_slide_target()
 
         avail = self._current_screen_geometry()
         ground_y = float(self._ground_y_for(avail))
 
-        if self._current_state_name in ("walk_left", "walk_right") and not self.is_transitioning:
+        if (self._current_state_name in ("walk_left", "walk_right") and not self.is_transitioning
+                and not self.is_waiting_loop_close and not self._dragging and not sliding):
             base_vx = self._current_spec.move_vx
             if base_vx == 0.0:
                 base_vx = -45.0 if self._current_state_name == "walk_left" else 45.0
@@ -1554,7 +1725,7 @@ class PetWindow(QWidget):
                     )
                     self.set_state(next_state, autonomous_duration_sec=remaining_sec, interrupt=False)
 
-        elif self._current_state_name == "fall":
+        elif self._current_state_name == "fall" and not self.is_transitioning:
             self._fall_vy += GRAVITY_PX_PER_SEC2 * dt
             next_y = self._pos_y + self._fall_vy * dt
 
@@ -1672,6 +1843,7 @@ class PetWindow(QWidget):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
+            self._suppress_next_release = False
             if sys.platform == "darwin" and bool(
                 event.modifiers() & Qt.KeyboardModifier.MetaModifier
             ):
@@ -1704,7 +1876,7 @@ class PetWindow(QWidget):
             if not self._dragging and distance > DRAG_THRESHOLD_PX:
                 self._dragging = True
                 self._stop_edge_timers()
-                self._clear_slide_target()
+                self.cancel_social_override()
                 self._clear_corner_plan()
                 # Snap drag anchor to XiaoMi's scruff / upper chest (center-x, 28% y)
                 # so the lifted cat always hangs cleanly under the cursor.
@@ -1718,6 +1890,7 @@ class PetWindow(QWidget):
                     else None
                 )
                 self.set_state("drag", bubble_text=bubble, interrupt=True)
+                self.drag_started.emit()
 
             if self._dragging:
                 new_top_left = global_pos - self._drag_offset
@@ -1751,7 +1924,8 @@ class PetWindow(QWidget):
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
-            self._left_pressed = False
+            self._left_pressed = True
+            self._press_global_pos = event.globalPosition().toPoint()
             self._dragging = False
             self._suppress_next_release = True
             self.trigger_easter_egg()
@@ -1763,7 +1937,7 @@ class PetWindow(QWidget):
         self,
         painter: QPainter,
         pixmap: QPixmap,
-        anchor_offset: tuple[int, int],
+        anchor_offset: tuple[float, float],
     ) -> None:
         if pixmap.isNull():
             return
@@ -1783,18 +1957,7 @@ class PetWindow(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
-        if self._active_transition_step is not None:
-            step = self._active_transition_step
-            pixmap = self._load_clip_pixmap(
-                step.spec,
-                self._transition_frame_index,
-                reverse=step.reverse,
-                mirror=step.mirror,
-            )
-            anchor_offset = (0, 0)
-        else:
-            pixmap = self._load_pixmap(self._current_spec, self._frame_index)
-            anchor_offset = self._current_spec.anchor_offset
+        pixmap, anchor_offset = self._capture_current_frame()
 
         painter.save()
         sx, sy = self.squash_stretch_scale
@@ -1812,12 +1975,9 @@ class PetWindow(QWidget):
             or abs(oy) > 1e-4
             or abs(breath - 1.0) > 1e-4
         ):
-            if self._current_spec.face_anchor is not None:
-                pivot_x = self.width() * self._current_spec.face_anchor[0]
-                pivot_y = self.height() * self._current_spec.face_anchor[1]
-            else:
-                pivot_x = self.width() * 0.5
-                pivot_y = float(self.height())
+            anchor_x, anchor_y = self._pose_face_anchor((0.5, 1.0))
+            pivot_x = self.width() * anchor_x
+            pivot_y = self.height() * anchor_y
             painter.translate(ox, oy)
             painter.translate(pivot_x, pivot_y)
             painter.rotate(angle_deg)
@@ -1857,6 +2017,12 @@ class PetWindow(QWidget):
     ) -> None:
         if kind == "question":
             cls._draw_question(painter, cx, cy, size, alpha)
+        elif kind == "zzz":
+            cls._draw_zzz(painter, cx, cy, size, alpha)
+        elif kind == "note":
+            cls._draw_note(painter, cx, cy, size, alpha)
+        elif kind == "anger":
+            cls._draw_anger(painter, cx, cy, size, alpha)
         else:
             cls._draw_heart(painter, cx, cy, size, alpha)
 
@@ -1870,6 +2036,73 @@ class PetWindow(QWidget):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(248, 128, 146, alpha))
         painter.drawPath(path)
+
+    @staticmethod
+    def _draw_zzz(painter: QPainter, cx: float, cy: float, size: float, alpha: int) -> None:
+        """Draw three staggered soft light-blue/lavender-gray vector 'Z' polylines."""
+        tiers = (
+            (-0.42, 0.34, 0.26, 0.78),
+            (0.0, 0.0, 0.34, 0.90),
+            (0.46, -0.36, 0.42, 1.0),
+        )
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        for ox, oy, scale_f, alpha_mul in tiers:
+            zx = cx + ox * size
+            zy = cy + oy * size
+            half_w = size * scale_f * 0.55
+            half_h = size * scale_f * 0.52
+            path = QPainterPath()
+            path.moveTo(zx - half_w, zy - half_h)
+            path.lineTo(zx + half_w, zy - half_h)
+            path.lineTo(zx - half_w, zy + half_h)
+            path.lineTo(zx + half_w, zy + half_h)
+            tier_alpha = max(0, min(255, round(alpha * alpha_mul)))
+            pen = QPen(QColor(138, 166, 222, tier_alpha), max(1.4, size * scale_f * 0.28))
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            painter.drawPath(path)
+
+    @staticmethod
+    def _draw_note(painter: QPainter, cx: float, cy: float, size: float, alpha: int) -> None:
+        """Draw a warm teal eighth-note vector symbol (oval notehead + stem + flag)."""
+        s = size * 0.5
+        color = QColor(62, 184, 176, alpha)
+        head_cx = cx - s * 0.22
+        head_cy = cy + s * 0.45
+        head_rx = max(2.2, s * 0.44)
+        head_ry = max(1.6, s * 0.31)
+
+        painter.save()
+        painter.translate(head_cx, head_cy)
+        painter.rotate(-22.0)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(color)
+        painter.drawEllipse(QPointF(0.0, 0.0), head_rx, head_ry)
+        painter.restore()
+
+        stem_x = head_cx + head_rx * 0.78
+        stem_bottom_y = head_cy - head_ry * 0.15
+        stem_top_y = cy - s * 0.85
+
+        pen = QPen(color, max(1.7, size * 0.15))
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+
+        flag = QPainterPath()
+        flag.moveTo(stem_x, stem_bottom_y)
+        flag.lineTo(stem_x, stem_top_y)
+        flag.cubicTo(
+            stem_x + s * 0.78,
+            stem_top_y + s * 0.18,
+            stem_x + s * 0.85,
+            stem_top_y + s * 0.78,
+            stem_x + s * 0.30,
+            stem_top_y + s * 1.02,
+        )
+        painter.drawPath(flag)
 
     @staticmethod
     def _draw_question(painter: QPainter, cx: float, cy: float, size: float, alpha: int) -> None:
@@ -1902,6 +2135,26 @@ class PetWindow(QWidget):
         dot_r = max(1.2, size * 0.11)
         painter.drawEllipse(QPointF(cx, cy + s * 0.85), dot_r, dot_r)
 
+    @staticmethod
+    def _draw_anger(painter: QPainter, cx: float, cy: float, size: float, alpha: int) -> None:
+        """Draw a bright red classic 4-way curved cross anger vein symbol."""
+        r = size * 0.52
+        pen = QPen(QColor(238, 68, 74, alpha), max(1.8, size * 0.16))
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        for sx, sy in ((-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)):
+            arc = QPainterPath()
+            arc.moveTo(cx + sx * r * 0.88, cy + sy * r * 0.24)
+            arc.quadTo(
+                cx + sx * r * 0.18,
+                cy + sy * r * 0.18,
+                cx + sx * r * 0.24,
+                cy + sy * r * 0.88,
+            )
+            painter.drawPath(arc)
+
     def closeEvent(self, event) -> None:  # noqa: N802
         self._anim_timer.stop()
         self._motion_timer.stop()
@@ -1911,6 +2164,7 @@ class PetWindow(QWidget):
         self._micro_look_timer.stop()
         self._edge_peek_timer.stop()
         self._edge_peek_return_timer.stop()
+        self._sleep_zzz_timer.stop()
         self._decay_timer.stop()
         self.bubble.close()
         self.save_all()

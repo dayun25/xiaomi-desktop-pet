@@ -178,6 +178,7 @@ def _verify_clip_file(
     expected_size: tuple[int, int],
     *,
     expected_frame_count: Any = None,
+    expected_fps: Any = None,
     grounded: bool = False,
     errors: list[str],
 ) -> tuple[int, Image.Image | None]:
@@ -212,6 +213,12 @@ def _verify_clip_file(
                 im.seek(idx)
                 im.load()
                 count += 1
+                if n_frames > 1 and isinstance(expected_fps, (int, float)) and expected_fps > 0:
+                    delay = im.info.get("duration", 0)
+                    if abs(delay - 1000 / expected_fps) > 1:
+                        errors.append(
+                            f"{owner_label} frame #{idx} duration {delay} ms differs from {expected_fps:g} fps."
+                        )
                 valid = _validate_rgba_frame(
                     im,
                     f"{clip_rel}#{idx}",
@@ -403,6 +410,7 @@ def verify_manifest(
                 f"State '{state_name}'",
                 expected_size,
                 expected_frame_count=cfg.get("frame_count"),
+                expected_fps=fps,
                 grounded=grounded,
                 errors=errors,
             )
@@ -572,6 +580,7 @@ def verify_manifest(
                     f"Transition '{t_key}'",
                     expected_size,
                     expected_frame_count=t_cfg.get("frame_count"),
+                    expected_fps=t_fps,
                     grounded=False,
                     errors=errors,
                 )

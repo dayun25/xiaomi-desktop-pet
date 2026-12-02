@@ -267,6 +267,7 @@ class TrayAndMenuController(QObject):
         self._always_on_top_action: QAction
         self._edge_hide_action: QAction
         self._micro_look_action: QAction
+        self._social_interactions_action: QAction
         self._pomodoro_action: QAction
         self._water_action: QAction
         self._hide_active_action: QAction | None = None
@@ -400,6 +401,13 @@ class TrayAndMenuController(QObject):
         self._micro_look_action.setChecked(self.pet_window.config.micro_look_enabled)
         self._micro_look_action.toggled.connect(self._set_micro_look_enabled)
 
+        self._social_interactions_action = display_menu.addAction("多猫社交互动")
+        self._social_interactions_action.setCheckable(True)
+        self._social_interactions_action.setChecked(
+            self.pet_window.config.social_interactions_enabled
+        )
+        self._social_interactions_action.toggled.connect(self._set_social_interactions_enabled)
+
         if self.pet_manager is not None:
             self._hide_active_action = display_menu.addAction("隐藏当前猫咪")
             self._hide_active_action.triggered.connect(self._hide_active_pet)
@@ -465,6 +473,10 @@ class TrayAndMenuController(QObject):
         self._micro_look_action.setChecked(target.config.micro_look_enabled)
         self._micro_look_action.blockSignals(False)
 
+        self._social_interactions_action.blockSignals(True)
+        self._social_interactions_action.setChecked(target.config.social_interactions_enabled)
+        self._social_interactions_action.blockSignals(False)
+
     def _trigger_pose(self, state_key: str) -> None:
         target = self._target_window()
         if state_key in ("easter_pillow", "easter_sploot", "easter_belly"):
@@ -508,6 +520,14 @@ class TrayAndMenuController(QObject):
             self.pet_manager.save_config()
         else:
             self.pet_window.set_micro_look_enabled(enabled, persist=True)
+        self._sync_active_pet_actions()
+
+    def _set_social_interactions_enabled(self, enabled: bool) -> None:
+        if self.pet_manager is not None:
+            self.pet_manager.set_social_interactions_enabled(enabled)
+        else:
+            self.pet_window.config.social_interactions_enabled = bool(enabled)
+            self.pet_window.save_config()
         self._sync_active_pet_actions()
 
     def _hide_active_pet(self) -> None:

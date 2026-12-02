@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PIL import Image
-from PyQt6.QtGui import QColor, QImage
+from PyQt6.QtGui import QColor, QImage, QImageReader, QPixmap
 from PyQt6.QtWidgets import QApplication
 
 from app.animation_store import ClipFrameStore
@@ -496,6 +496,137 @@ def test_clip_frame_store_webp_decode_alpha_reverse_mirror_and_shared_lru(
 # ---------------------------------------------------------------------------
 
 
+def test_long_clip_starts_lazily_and_keeps_bounded_frame_buffers(qapp, tmp_path):
+    markers = [(i % 12, i // 12, (i + 100, 10, 20, 255)) for i in range(72)]
+    _write_animated_rgba_webp(tmp_path / "clips/stand.webp", markers)
+    manifest = ManifestLoader.load(_write_manifest(tmp_path, {
+        "version": 2,
+        "states": {"stand": {"label": "坐", "clip": "clips/stand.webp", "fps": 24}},
+    }))
+    store = ClipFrameStore(manifest)
+    spec = manifest.states["stand"]
+    assert store.preload(spec) == 72
+    cursor = store._clip_cache["state:stand"]
+    assert cursor.next_index == 1
+    for index in (*range(72), *reversed(range(72))):
+        image = store.get_pixmap(spec, index, (16, 16)).toImage()
+        x, y, color = markers[index]
+        assert image.pixelColor(x, y).getRgb() == color
+        assert len(cursor.recent) <= 8
+        assert store.scaled_cache_size() <= 12
+
+
+def test_cold_reverse_seeks_independent_webp_frames_and_shares_mirrors(qapp, tmp_path, monkeypatch):
+    path = tmp_path / "keys.webp"
+    frames = []
+    for index in range(120):
+        frame = Image.new("RGBA", (32, 32))
+        for xy in ((0, 0), (31, 31), (2, 5)):
+            frame.putpixel(xy, (index + 20, 60, 100, 160))
+        frames.append(frame)
+    frames[0].save(path, save_all=True, append_images=frames[1:], lossless=True, kmax=1, duration=42)
+    reference = QImageReader(str(path))
+    expected = [QPixmap.fromImage(reference.read()).toImage() for _ in frames]
+    assert all(not image.isNull() for image in expected)
+
+    calls = []
+
+    class CountingReader(QImageReader):
+        def read(self):
+            calls.append(self.currentImageNumber())
+            return super().read()
+
+    monkeypatch.setattr("app.animation_store.QImageReader", CountingReader)
+    _write_png(tmp_path / "still.png", size=32)
+    manifest = ManifestLoader.load(_write_manifest(tmp_path, {
+        "version": 2, "states": {
+            "stand": {"clip": path.name, "fps": 24},
+            "reflected": {"mirror_of": "stand"},
+            "still": {"frames": ["still.png"]},
+        },
+    }))
+    store = ClipFrameStore(manifest)
+    for i, target in enumerate(reversed(expected)):
+        assert store.get_pixmap(manifest.states["stand"], i, (32, 32), reverse=True).toImage() == target
+        mirror = store.get_pixmap(manifest.states["reflected"], i, (32, 32), reverse=True)
+        assert mirror.toImage() == target.mirrored(True, False)
+    assert store.cached_clip_keys() == ["state:stand"]
+    assert calls == []
+
+    store.clear()
+    stand, still = manifest.states["stand"], manifest.states["still"]
+    for i in range(4):
+        frame = store.get_pixmap(stand, i, (32, 32))
+        assert frame.toImage() == expected[i]
+    cursor = store._clip_cache["state:stand"]
+    assert cursor.reader is not None
+    cached_images = {i: img.cacheKey() for i, img in cursor.recent.items()}
+    png = store.get_pixmap(still, 0, (32, 32))
+    assert png.toImage().pixelColor(0, 0).getRgb() == (200, 120, 90, 255)
+    assert cursor.reader is None
+    assert {i: img.cacheKey() for i, img in cursor.recent.items()} == cached_images
+    assert store.get_pixmap(stand, 3, (32, 32)).cacheKey() == frame.cacheKey()
+    assert store.get_pixmap(stand, 81, (32, 32)).toImage() == expected[81]
+    assert store.get_pixmap(still, 0, (32, 32)).cacheKey() == png.cacheKey()
+    flipped = store.get_pixmap(manifest.states["reflected"], 3, (32, 32), reverse=True)
+    assert flipped.toImage() == expected[-4].mirrored(True, False)
+    assert len(calls) == 4  # The uncached keyframes did not replay the original sequence.
+
+
+def test_reverse_composites_partial_delta_webp_frames(qapp, tmp_path):
+    path = tmp_path / "delta.webp"
+    frames = []
+    for index in range(48):
+        frame = Image.new("RGBA", (64, 64))
+        frame.paste((20, 90, 30, 255), (1, 1, 63, 63))
+        frame.putpixel((5 + index, 12), (200, 20, 60, 100))
+        frames.append(frame)
+    frames[0].save(path, save_all=True, append_images=frames[1:], lossless=True,
+                   minimize_size=True, duration=42)
+    reader = QImageReader(str(path))
+    expected = [QPixmap.fromImage(reader.read()).toImage() for _ in frames]
+    _write_png(tmp_path / "still.png")
+    manifest = ManifestLoader.load(_write_manifest(tmp_path, {
+        "version": 2, "states": {
+            "stand": {"clip": path.name, "fps": 24},
+            "still": {"frames": ["still.png"]},
+        },
+    }))
+    store = ClipFrameStore(manifest)
+    for reverse in (False, True):
+        for i in range(len(frames)):
+            if i % 11 == 5:
+                store.preload(manifest.states["still"])
+                assert store._clip_cache["state:stand"].reader is None
+            target = expected[-1 - i] if reverse else expected[i]
+            assert not target.isNull()
+            image = store.get_pixmap(manifest.states["stand"], i, (64, 64), reverse=reverse).toImage()
+            assert image == target
+    assert len(store._clip_cache["state:stand"].keyframes.offsets) < len(frames)
+
+
+def test_four_clip_eviction_and_pixel_budgets_include_large_pngs(qapp, tmp_path):
+    frames = []
+    for index in range(3):
+        name = f"f{index}.png"
+        _write_png(tmp_path / name, size=540 if index == 2 else 384)
+        frames.append(name)
+    states = {f"s{i}": {"frames": frames} for i in range(5)}
+    manifest = ManifestLoader.load(_write_manifest(tmp_path, {"version": 1, "states": states}))
+    store = ClipFrameStore(manifest)
+    for spec in manifest.states.values():
+        for index, size in enumerate((400, 410, 800)):
+            pixmap = store.get_pixmap(spec, index, (size, size))
+            assert pixmap.width() == size
+            assert len(store.cached_clip_keys()) <= 4
+            for cursor in store._clip_cache.values():
+                assert sum(img.sizeInBytes() for img in cursor.recent.values()) <= 1024 * 1024
+            assert sum(p.width() * p.height() * p.depth() // 8
+                       for p in store._scaled_cache.values()) <= 2 * 1024 * 1024
+    assert store.cached_clip_keys() == [f"state:s{i}" for i in range(1, 5)]
+    assert all(key[0] != "state:s0" for key in store._scaled_cache)
+
+
 def _build_full_multi_hub_manifest(tmp_path: Path) -> PetManifest:
     assets_dir = tmp_path / "multi_hub"
     base_states = [
@@ -614,15 +745,18 @@ def test_expand_multi_hub_manifest_entries_and_routing(qapp: QApplication, tmp_p
     assert len(turn_l.steps) == 1
     assert turn_l.steps[0].reverse is True
 
-    # Cross-hub shortest path: sleep -> walk_left takes 2 hops (tie broken deterministically)
+    # Default sleep must reach the right-facing gait before turning left.
     sleep_to_wl = graph.find_route("sleep", "walk_left")
     assert sleep_to_wl.has_transitions is True
     assert sleep_to_wl.use_crossfade is False
-    assert len(sleep_to_wl.steps) == 2
+    assert len(sleep_to_wl.steps) == 3
     assert sleep_to_wl.steps[0].from_state == "sleep"
     assert sleep_to_wl.steps[0].to_state == sleep_to_wl.steps[1].from_state
-    assert sleep_to_wl.steps[1].to_state == "walk_left"
-    assert sleep_to_wl.steps[1].mirror is True
+    assert sleep_to_wl.steps[1].to_state == "walk_right"
+    assert sleep_to_wl.steps[2].spec.key == "walk_left->walk_right"
+    reflected_sleep = graph.find_route("sleep", "walk_left", facing_left=True)
+    assert len(reflected_sleep.steps) == 2
+    assert all(step.mirror for step in reflected_sleep.steps)
 
     # Unidirectional edges work forward and fall back to 180ms crossfade in reverse
     to_drag = graph.find_route("stand", "drag")

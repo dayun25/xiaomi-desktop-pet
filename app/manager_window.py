@@ -1307,7 +1307,7 @@ class PipelineStudioPage(QWidget):
             QMessageBox.warning(self, "未选择动作", "请至少勾选一个需要生成视频的状态或开启过渡视频。")
             return
         cmd_args = self.build_generate_videos_args()
-        prog, args = self._build_python_command(cmd_args, extra_pipeline=False)
+        prog, args = self._build_python_command(cmd_args, extra_pipeline=self.vid_transitions_cb.isChecked())
         self._start_pipeline_command(f"视频生成 ({self._current_ws.pet_name})", prog, args)
 
     def build_assets_args(self) -> list[str]:
@@ -1468,3 +1468,6 @@ class PetCenterWindow(QMainWindow):
         # Hide instead of quitting so desktop pets keep running in the background
         event.ignore()
         self.hide()
+        if sys.platform == "win32":
+            # Recreate the native window on show; keep the controls and their running QProcess.
+            self.destroy()

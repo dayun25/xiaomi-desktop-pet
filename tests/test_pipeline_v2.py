@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tracemalloc
 from pathlib import Path
 from typing import Any
 
@@ -136,6 +137,16 @@ def test_stabilize_alpha_sequence_suppresses_flicker_and_preserves_motion() -> N
     assert single[0].tobytes() == frames[0].tobytes()
 
 
+def test_endpoint_fit_preserves_the_video_subject() -> None:
+    raw = _make_rgba_asymmetric_cat()
+    reference = build_mod.compose_video_sequence("stand", [raw])[0]
+    # An accessory visible only in the reference must never be pasted onto the last video frame.
+    ImageDraw.Draw(reference).rectangle((116, 186, 136, 201), fill=(0, 255, 0, 255))
+    fitted = build_mod.compose_transition_sequence("stand", "stand", [raw] * 4, state_poses=(reference, reference))
+    assert len({im.tobytes() for im in fitted}) == 1
+    assert fitted[-1].getpixel((125, 192)) != (0, 255, 0, 255)
+
+
 def test_compose_transition_sequence_interpolates_bounds_and_shadow() -> None:
     cat = _make_rgba_asymmetric_cat((220, 180))
     seq = [cat.copy() for _ in range(5)]
@@ -143,8 +154,11 @@ def test_compose_transition_sequence_interpolates_bounds_and_shadow() -> None:
     # Grounded -> Airborne (stand -> drag): shadow fades out 64 -> 0 and subject rises
     stand_to_drag = build_mod.compose_transition_sequence("stand", "drag", seq)
     assert len(stand_to_drag) == 5
-    first_bbox = stand_to_drag[0].getchannel("A").getbbox()
-    last_bbox = stand_to_drag[-1].getchannel("A").getbbox()
+    def body_bounds(frame):
+        return frame.getchannel("A").point(lambda a: 255 if a > 96 else 0).getbbox()
+
+    first_bbox = body_bounds(stand_to_drag[0])
+    last_bbox = body_bounds(stand_to_drag[-1])
     assert first_bbox is not None and last_bbox is not None
     # First frame is grounded (bottom near 252); last frame is airborne (higher bottom, no ground shadow)
     assert CANVAS_SIZE[1] - first_bbox[3] == 4
@@ -152,8 +166,8 @@ def test_compose_transition_sequence_interpolates_bounds_and_shadow() -> None:
 
     # Airborne -> Grounded (fall -> stand): shadow fades in 0 -> 64 and lands cleanly at bottom
     fall_to_stand = build_mod.compose_transition_sequence("fall", "stand", seq)
-    f0_bbox = fall_to_stand[0].getchannel("A").getbbox()
-    f_last_bbox = fall_to_stand[-1].getchannel("A").getbbox()
+    f0_bbox = body_bounds(fall_to_stand[0])
+    f_last_bbox = body_bounds(fall_to_stand[-1])
     assert f0_bbox is not None and f_last_bbox is not None
     assert f0_bbox[3] < f_last_bbox[3] - 10
     assert CANVAS_SIZE[1] - f_last_bbox[3] == 4
@@ -194,20 +208,14 @@ def test_end_to_end_synthetic_24fps_webp_v2_verify_and_playback(
         size=(260, 180),
     )
 
-    manifest_path, verification = build_mod.build_assets(
-        generated_dir=gen_dir,
-        raw_dir=raw_dir,
-        videos_dir=vid_dir,
-        out_dir=out_dir,
-        format="webp",
-        fps=24.0,
-        build_transitions=True,
-        skip_rembg=True,
-        pet_name="小灰测试",
-    )
-
-    assert verification.ok is True, f"Verification errors: {verification.errors}"
-    assert verification.checked_transitions >= 6
+    subprocess.run([
+        sys.executable, "-m", "pipeline.build_assets", "--generated-dir", str(gen_dir),
+        "--raw-dir", str(raw_dir), "--videos-dir", str(vid_dir), "--out-dir", str(out_dir),
+        "--format", "webp", "--fps", "24", "--build-transitions", "--skip-rembg",
+        "--pet-name", "小灰测试",
+    ], check=True)
+    manifest_path = out_dir / "manifest.json"
+    subprocess.run([sys.executable, "-m", "pipeline.verify_assets", str(manifest_path)], check=True)
     assert (out_dir / "sprites" / "contact_sheet.png").is_file()
     assert (out_dir / ICON_REL_PATH).is_file()
 
@@ -220,6 +228,17 @@ def test_end_to_end_synthetic_24fps_webp_v2_verify_and_playback(
     assert not (out_dir / "clips" / "walk_left.webp").exists()
     assert raw_manifest["states"]["walk_left"]["mirror_of"] == "walk_right"
     assert raw_manifest["states"]["stand"]["fps"] == pytest.approx(24.0)
+    assert raw_manifest["states"]["stand"]["frame_count"] == 12
+    for state in ("walk_right", "sleep"):
+        transition = out_dir / "clips" / "transitions" / f"stand__to__{state}.webp"
+        with Image.open(transition) as clip:
+            assert clip.n_frames == 10
+            for index, endpoint in ((0, "stand"), (9, state)):
+                clip.seek(index)
+                with Image.open(out_dir / "clips" / f"{endpoint}.webp") as pose:
+                    boxes = [im.getchannel("A").point(lambda a: 255 if a > 96 else 0).getbbox()
+                             for im in (clip, pose)]
+                    assert all(abs(x - y) <= 1 for x, y in zip(*boxes))
 
     # Check expanded transitions (stand->walk_right expands to 4 edges; stand->sleep expands to 2 edges)
     transitions = raw_manifest["transitions"]
@@ -282,13 +301,7 @@ def test_end_to_end_synthetic_24fps_webp_v2_verify_and_playback(
         config_path=tmp_path / "cfg.json",
         state_path=tmp_path / "st.json",
     )
-    # If PetWindow is on pre-Block-02 baseline (frames-only _load_pixmap), adapt via ClipFrameStore
-    try:
-        win._load_pixmap(loaded.states["stand"], 0)
-    except ZeroDivisionError:
-        win._load_pixmap = lambda spec, idx: store.get_pixmap(  # type: ignore[method-assign]
-            spec, idx, win._target_window_size(win.scale)
-        )
+    assert not win._load_pixmap(loaded.states["stand"], 0).isNull()
 
     for state_name in ("stand", "walk_right", "walk_left", "sleep"):
         win.set_state(state_name)
@@ -370,6 +383,9 @@ def test_generate_videos_presets_prompts_and_studio_grey_prep(
     assert gen_mod.TRANSITION_PRESETS["multi-hub"] == expected_multi_hub
 
     prefix = gen_mod.build_transition_prefix()
+    assert "no props" in prefix
+    pillow_prefix = gen_mod.build_transition_prefix(pillow=True)
+    assert "no props" not in pillow_prefix and "before chin contact" in pillow_prefix
     assert "returning cleanly to the exact starting frame" not in prefix
     assert "#888888" in prefix
 
@@ -455,7 +471,7 @@ def test_generate_videos_presets_prompts_and_studio_grey_prep(
 
 
 def test_pipeline_studio_ui_24fps_and_transition_controls(
-    qapp: QApplication, tmp_path: Path
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     assets_dir = tmp_path / "assets"
     (assets_dir / "sprites" / "stand").mkdir(parents=True)
@@ -516,6 +532,12 @@ def test_pipeline_studio_ui_24fps_and_transition_controls(
     assert "--transitions" in vid_args_trans
     idx_preset = vid_args_trans.index("--transition-preset")
     assert vid_args_trans[idx_preset + 1] == "star"
+    monkeypatch.setattr(studio, "_save_current_meta", lambda: None)
+    monkeypatch.setattr(shutil, "which", lambda _: "uv")
+    launches = []
+    monkeypatch.setattr(studio, "_start_pipeline_command", lambda *args: launches.append(args))
+    studio._run_generate_videos()
+    assert launches[0][1:] == ("uv", ["run", "--extra", "pipeline", "python", "-m", *vid_args_trans])
 
     # Build args for webp + build transitions
     studio.build_format_combo.setCurrentIndex(0)
@@ -597,6 +619,8 @@ def test_package_apps_copy_clips_and_verify_qt_webp_plugin(
     # Bundle scanner checks directory tree accurately
     empty_bundle = tmp_path / "empty_bundle"
     empty_bundle.mkdir()
+    (empty_bundle / "imageformats").mkdir()
+    (empty_bundle / "imageformats" / "qwebp.dll.disabled").touch()
     ok_missing, _ = pkg_mod.verify_qt_webp_plugin(empty_bundle)
     assert ok_missing is False
 
@@ -611,3 +635,189 @@ def test_package_apps_copy_clips_and_verify_qt_webp_plugin(
 
 def test_rembg_remains_lazily_imported_in_v2_suite() -> None:
     assert "rembg" not in sys.modules
+
+
+def test_alpha_filter_bounds_temporary_arrays_and_preserves_input() -> None:
+    pytest.importorskip("numpy")
+    frames = [Image.new("RGBA", (192, 128), (20, 40, 60, 60 + i)) for i in range(48)]
+    tracemalloc.start()
+    try:
+        filtered = build_mod.stabilize_alpha_sequence(frames)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert len(filtered) == len(frames)
+    assert peak < 8 * 1024**2  # Prior float32 whole-clip stacks used 59 MiB here.
+    assert frames[-1].getpixel((0, 0)) == (20, 40, 60, 107)
+
+
+@pytest.mark.parametrize("fps", [24, 12])
+def test_static_pose_encoded_clock_matches_original_tempo(tmp_path: Path, fps: int) -> None:
+    generated = tmp_path / "sources"
+    generated.mkdir()
+    cat = _make_rgba_asymmetric_cat()
+    for name in ("stand", "walk"):
+        cat.save(generated / f"{name}.png")
+    manifest_path, result = build_mod.build_assets(
+        generated_dir=generated, raw_dir=tmp_path / "none", out_dir=tmp_path / "pet",
+        format="webp", fps=fps, skip_rembg=True,
+    )
+    assert result.ok, result.errors
+    states = json.loads(manifest_path.read_text("utf-8"))["states"]
+    for state in ("stand", "walk_right"):
+        entry = states[state]
+        spec = build_mod.STATE_SPECS[state]
+        count = round(spec.frame_count * fps / spec.fps)
+        assert entry["fps"] == fps
+        with Image.open(manifest_path.parent / entry["clip"]) as clip:
+            assert entry["frame_count"] == clip.n_frames == count
+            duration = 0
+            for i in range(count):
+                clip.seek(i)
+                clip.load()
+                duration += clip.info["duration"]
+                assert abs(duration - 1000 * (i + 1) / fps) <= 0.5
+    assert states["walk_left"]["frame_count"] == states["walk_right"]["frame_count"]
+    assert states["walk_left"]["fps"] == fps
+
+
+def test_cli_filters_transparent_video_edges(tmp_path: Path) -> None:
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("ffmpeg unavailable")
+    videos = tmp_path / "videos"
+    videos.mkdir()
+    source = []
+    for alpha in (120, 120, 120, 210, 120, 120, 120):
+        frame = Image.new("RGBA", (64, 64))
+        frame.paste((90, 70, 50, alpha), (16, 16, 48, 48))
+        frame.paste((90, 70, 50, 255), (24, 24, 40, 40))
+        source.append(frame.tobytes())
+    subprocess.run([
+        ffmpeg, "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", "64x64",
+        "-framerate", "24", "-i", "pipe:0", "-c:v", "qtrle", str(videos / "stand.mov"),
+    ], input=b"".join(source), check=True)
+    out = tmp_path / "pet"
+    subprocess.run([
+        sys.executable, "-m", "pipeline.build_assets", "--format", "webp", "--fps", "24",
+        "--generated-dir", str(tmp_path / "empty"), "--raw-dir", str(tmp_path / "empty"),
+        "--videos-dir", str(videos), "--out-dir", str(out), "--skip-rembg",
+    ], check=True)
+    with Image.open(out / "clips" / "stand.webp") as clip:
+        assert clip.n_frames == 7
+        for i in range(clip.n_frames):
+            clip.seek(i)
+            assert clip.getpixel((70, 176))[3] == 120
+            assert clip.getpixel((128, 176))[3] == 255
+            assert clip.getpixel((0, 0))[3] == 0
+
+
+def test_failed_rebuild_preserves_old_assets_and_cleans_staging(tmp_path: Path) -> None:
+    generated, videos, out = (tmp_path / name for name in ("generated", "videos", "pet"))
+    generated.mkdir()
+    videos.mkdir()
+    _make_rgba_asymmetric_cat().save(generated / "stand.png")
+    options = dict(generated_dir=generated, raw_dir=generated, videos_dir=videos,
+                   out_dir=out, skip_rembg=True, format="webp", fps=24)
+    _, result = build_mod.build_assets(**options)
+    assert result.ok
+    original = {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()}
+    Image.new("RGB", (64, 64), "red").save(generated / "stand.png")
+    (videos / "sleep.mp4").write_bytes(b"truncated")
+    with pytest.raises(subprocess.CalledProcessError):
+        build_mod.build_assets(**options)
+    assert original == {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()}
+    assert not list(out.glob(".asset-build-*"))
+    (videos / "transitions").mkdir()
+    (videos / "transitions" / "stand__to__sleep.tmp.mp4").touch()
+    assert build_mod._discover_transition_videos(videos) == []
+
+
+def test_publish_failure_rolls_back_and_output_lock_is_released(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out = tmp_path / "pet"
+    with build_mod._build_workspace(out) as work:
+        with pytest.raises(RuntimeError, match="lock"):
+            with build_mod._build_workspace(out):
+                pytest.fail("Both builds acquired the same output directory")
+        staging = work / "new"
+        for directory, value in ((out, b"old"), (staging, b"new")):
+            (directory / "clips").mkdir(parents=True)
+            (directory / "clips" / "stand.webp").write_bytes(value)
+            (directory / "manifest.json").write_bytes(value)
+        (staging / "clips" / "walk.webp").touch()
+        original_replace = Path.replace
+
+        def fail_manifest(path, destination):
+            if path == staging / "manifest.json":
+                raise PermissionError("in use")
+            return original_replace(path, destination)
+
+        monkeypatch.setattr(Path, "replace", fail_manifest)
+        with pytest.raises(PermissionError, match="in use"):
+            build_mod._publish_assets(staging, out, work / "backup", ("clips", "manifest.json"))
+    assert (out / "manifest.json").read_bytes() == (out / "clips" / "stand.webp").read_bytes() == b"old"
+    assert not (out / "clips" / "walk.webp").exists()
+    with build_mod._build_workspace(out):
+        pass
+
+
+def test_transition_batch_shares_lazy_session_and_reports_other_jobs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    class FakeRembg:
+        sessions = 0
+        removals = 0
+
+        def new_session(self, _model):
+            self.sessions += 1
+            return self
+
+        def remove(self, image, session):
+            assert session is self
+            self.removals += 1
+            return image.convert("RGBA")
+
+    rembg = FakeRembg()
+    monkeypatch.setattr(gen_mod, "_import_rembg_lazy", lambda: rembg)
+    monkeypatch.setattr(gen_mod, "load_env", lambda _: {
+        "VIDEO_GATEWAY_BASE_URL": "https://example.invalid", "VIDEO_GATEWAY_API_KEY": "unused",
+    })
+    def submit(label, **kwargs):
+        if label == "stand->sleep":
+            raise OSError("offline failure")
+        return label, True, "offline"
+
+    monkeypatch.setattr(gen_mod, "_submit_and_download_video", submit)
+    out = tmp_path / "videos"
+    for state in ("stand", "sleep", "walk", "easter_sploot", "easter_belly", "easter_pillow", "drag", "fall"):
+        Image.new("RGB", (32, 32), "red").save(tmp_path / f"{state}.png")
+    args = ["--transitions-only", "--generated-dir", str(tmp_path), "--out-dir", str(out)]
+    assert gen_mod.main(args) == 1
+    assert (rembg.sessions, rembg.removals) == (1, 9)  # Eight sources plus mirrored walk.
+    log = capsys.readouterr().out
+    assert log.count("[OK]") == 11 and "[FAIL] stand->sleep: offline failure" in log
+    (out / "transitions").mkdir(parents=True)
+    for start, end in gen_mod.TRANSITION_PRESETS["multi-hub"]:
+        (out / "transitions" / f"{start}__to__{end}.mp4").write_bytes(b"cached")
+    assert gen_mod.main(args) == 0
+    assert (rembg.sessions, rembg.removals) == (1, 9)
+
+
+def test_interrupted_download_keeps_existing_mp4(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    target = tmp_path / "stand__to__sleep.mp4"
+    target.write_bytes(b"previous clip")
+    replies = iter([(200, {"taskId": "mock"}), (200, {"status": "SUCCESS", "url": "offline"})])
+    monkeypatch.setattr(gen_mod, "_http_json", lambda *a, **kw: next(replies))
+    monkeypatch.setattr(gen_mod.time, "sleep", lambda _: None)
+
+    def interrupted(_url, dest):
+        Path(dest).write_bytes(b"partial")
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(gen_mod.urllib.request, "urlretrieve", interrupted)
+    with pytest.raises(OSError, match="interrupted"):
+        gen_mod._submit_and_download_video("test", base_url="", api_key="", payload={}, out_path=target)
+    assert list(tmp_path.iterdir()) == [target]
+    assert target.read_bytes() == b"previous clip"

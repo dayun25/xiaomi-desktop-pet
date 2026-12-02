@@ -11,9 +11,9 @@ from typing import Any
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageChops, ImageDraw, ImageStat
 from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
-from PyQt6.QtGui import QColor, QImage, QMouseEvent
+from PyQt6.QtGui import QColor, QImage, QMouseEvent, QPainter, QPixmap
 from PyQt6.QtWidgets import QApplication
 
 from app.behaviors import BehaviorDecision, BehaviorScheduler
@@ -343,6 +343,7 @@ def test_v2_transition_queue_playback_interrupt_and_loop_close(
     )
     try:
         window.show()
+        assert window._anim_timer.timerType() == Qt.TimerType.PreciseTimer
         # Move to sleep first via direct 1-hop transition (stand -> sleep: 3 frames)
         window.set_state("sleep")
         assert window.is_transitioning is True
@@ -352,7 +353,7 @@ def test_v2_transition_queue_playback_interrupt_and_loop_close(
         assert window.is_transitioning is False
         assert window.current_state == "sleep"
 
-        # 1. 2-hop transition: sleep -> walk_left (each step has 3 frames => 6 advances total)
+        # An unreflected sleeper rises into walk_right and uses the authored turn.
         window.set_state("walk_left")
         assert window.is_transitioning is True
         assert window.pending_target_state == "walk_left"
@@ -370,10 +371,13 @@ def test_v2_transition_queue_playback_interrupt_and_loop_close(
         assert window.is_transitioning is True
         assert second_step is not None
         assert second_step.from_state == first_step.to_state
-        assert second_step.to_state == "walk_left"
-        assert second_step.mirror is True
+        assert second_step.to_state == "walk_right"
+        assert second_step.mirror is False
 
-        # Advance 3 more frames to finish step 1 and enter walk_left
+        for _ in range(3):
+            window.advance_frame()
+        assert window.active_transition_step.spec.key == "walk_left->walk_right"
+        assert window.active_transition_step.reverse
         for _ in range(3):
             assert not window.grab().isNull()
             window.advance_frame()
@@ -428,6 +432,227 @@ def test_v2_transition_queue_playback_interrupt_and_loop_close(
         assert window.is_waiting_loop_close is False
         assert window.is_transitioning is True
         assert window.pending_target_state == "stand"
+    finally:
+        window.close()
+
+
+def test_transition_draw_and_interrupt_share_directed_anchor(qapp, tmp_path):
+    _build_v2_multi_hub_manifest(tmp_path)
+    path = tmp_path / "v2_assets" / "manifest.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    anchors = {
+        "stand": (5, 2), "walk_left": (-6, 9), "walk_right": (8, -4),
+        "sleep": (6, 6), "easter_sploot": (-2, -2),
+    }
+    for state, offset in anchors.items():
+        payload["states"][state]["anchor_offset"] = offset
+    edge = payload["transitions"]["stand->sleep"]
+    clip = path.parent / edge["clip"]
+    with Image.open(clip) as image:
+        frame = image.convert("RGBA")
+    frame.save(clip, lossless=True)
+    edge["frame_count"] = 1
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    window = PetWindow(ManifestLoader.load(path), config=UserConfig(micro_look_enabled=False),
+                       config_path=tmp_path / "config.json", state_path=tmp_path / "state.json")
+
+    def pixels(pixmap):
+        return pixmap.toImage().convertToFormat(QImage.Format.Format_RGBA8888)
+
+    def assert_frame(offset):
+        sprite, anchor = window._capture_current_frame()
+        assert anchor == offset
+        actual = window.grab()
+        expected = QPixmap(actual.size())
+        expected.setDevicePixelRatio(actual.devicePixelRatio())
+        expected.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(expected)
+        width = round(sprite.width() / sprite.devicePixelRatio())
+        height = round(sprite.height() / sprite.devicePixelRatio())
+        painter.drawPixmap((window.width() - width) // 2 + round(offset[0] * window.scale),
+                           window.height() - height + round(offset[1] * window.scale), sprite)
+        painter.end()
+        assert pixels(actual) == pixels(expected)
+
+    try:
+        window.show()
+        window.set_state("sleep")
+        assert_frame(anchors["stand"])  # single-frame edge
+        window.advance_frame()
+        assert_frame(anchors["sleep"])
+
+        window.set_state("walk_left")
+        hops = []
+        while window.active_transition_step:
+            step = window.active_transition_step
+            hops.append((step.from_state, step.to_state))
+            count = window.frame_store.frame_count(step.spec)
+            start, end = anchors[step.from_state], anchors[step.to_state]
+            for i in range(count):
+                fraction = i / max(1, count - 1)
+                assert_frame(tuple(s + fraction * (e - s) for s, e in zip(start, end)))
+                window.advance_frame()
+        assert len(hops) == 3 and hops[-1] == ("walk_right", "walk_left")
+        assert_frame(anchors["walk_left"])
+
+        window.set_state("stand")  # reverse + mirror of stand -> walk_right
+        assert window.active_transition_step.reverse and window.active_transition_step.mirror
+        assert_frame(anchors["walk_left"])
+        window.advance_frame()
+        assert_frame((-0.5, 5.5))
+        before = pixels(window.grab())
+        window.trigger_easter_egg("easter_belly")
+        assert window.is_crossfading and window._crossfade_from_anchor == (-0.5, 5.5)
+        assert pixels(window.grab()) == before
+    finally:
+        window.close()
+
+
+def _asymmetric_manifest(root: Path) -> PetManifest:
+    # Each state has a unique silhouette and a coloured tip exclusively on its left.
+    states, images = {}, {}
+    for i, name in enumerate(("stand", "walk_right", "easter_sploot", "sleep", "easter_belly",
+                              "easter_pillow", "drag", "fall", "patpat", "feed", "sulk")):
+        im = Image.new("RGBA", (40, 40))
+        draw = ImageDraw.Draw(im)
+        draw.rectangle((5, 10 + i, 22, 30), fill=(110, 130, 70, 255))
+        draw.rectangle((4, 5 + i, 8, 15 + i), fill=(200, 20, 10, 255))
+        if name == "drag":
+            im = images["stand"].copy()  # permits a genuine single-frame stand -> drag edge
+        images[name] = im
+        im.save(root / f"{name}.webp", lossless=True)
+        states[name] = {"clip": f"{name}.webp", "frame_count": 1, "fps": 24, "loop": True}
+    images["walk_left"] = images["walk_right"].transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    states["walk_left"] = {"mirror_of": "walk_right", "move_vx": -45}
+    edges = {}
+    for edge in MULTI_HUB_TRANSITION_EDGES:
+        rel = f"{edge.from_state}_{edge.to_state}.webp"
+        frames = [images[edge.from_state]]
+        if edge.to_state != "drag":
+            frames.append(images[edge.to_state])
+        frames[0].save(root / rel, save_all=True, append_images=frames[1:], duration=42, lossless=True)
+        edges[edge.key] = {"clip": rel, "frame_count": len(frames), "fps": 24}
+    path = root / "manifest.json"
+    path.write_text(json.dumps({"version": 2, "canvas_size": [40, 40], "states": states,
+                                "transitions": expand_multi_hub_manifest_entries(edges)}), encoding="utf-8")
+    return ManifestLoader.load(path)
+
+
+@pytest.mark.parametrize("asset", ["asymmetric", "xiaohui"])
+def test_window_oriented_video_seams(qapp, tmp_path, asset):
+    if asset == "xiaohui":
+        path = Path(__file__).resolve().parents[1] / "build/xiaohui-colab/final/manifest.json"
+        if not path.is_file():
+            pytest.skip("real XiaoHui v2 build unavailable")
+        manifest = ManifestLoader.load(path)
+    else:
+        manifest = _asymmetric_manifest(tmp_path)
+    window = PetWindow(manifest, config=UserConfig(micro_look_enabled=False),
+                       config_path=tmp_path / "config.json", state_path=tmp_path / "state.json")
+    errors = []
+
+    def screen_pixels():
+        image = window.grab().toImage().convertToFormat(QImage.Format.Format_RGBA8888_Premultiplied)
+        return Image.frombytes("RGBA", (image.width(), image.height()),
+                               image.constBits().asstring(image.sizeInBytes()), "raw", "RGBA", image.bytesPerLine())
+
+    def seam(before, label):
+        after = screen_pixels()
+        alpha = before.getchannel("A")
+        assert ImageChops.difference(alpha, after.getchannel("A")).getbbox() is None, label
+        diff = ImageChops.difference(before.convert("RGB"), after.convert("RGB"))
+        error = sum(ImageStat.Stat(diff, alpha.point(lambda a: 255 if a > 32 else 0)).mean) / 3
+        assert error <= 4, (label, error)
+        errors.append(error)
+
+    def pose(expected_state, reflected):
+        assert window.current_state == expected_state
+        sprite, _ = window._capture_current_frame()
+        expected = window.frame_store.get_pixmap(
+            manifest.states[expected_state], 0, (sprite.width(), sprite.height()), mirror=reflected
+        )
+        assert sprite.toImage() == expected.toImage(), (expected_state, reflected)
+
+    def play(target, reflected):
+        before = screen_pixels()
+        window.set_state(target)
+        assert window.is_transitioning and not window.is_crossfading
+        seam(before, target + " start")
+        route = []
+        while window.active_transition_step:
+            step = window.active_transition_step
+            route.append((step.from_state, step.to_state))
+            for _ in range(window.frame_store.frame_count(step.spec) - 1):
+                window.advance_frame()
+            end = screen_pixels()
+            window.advance_frame()
+            seam(end, step.to_state + " end")
+        pose(target, reflected)
+        return route
+
+    try:
+        window.show()
+        for hub in ("stand", "easter_sploot"):
+            if window.current_state != hub:
+                play(hub, False)
+            assert play("walk_left", False) == [(hub, "walk_right"), ("walk_right", "walk_left")]
+            assert play(hub, True) == [("walk_left", hub)]
+            assert play("walk_left", False) == [(hub, "walk_left")]
+            play(hub, True)
+            play("sleep", True)
+            play("easter_belly", True)
+            play("easter_pillow", True)
+            play("stand", True)
+            assert play("walk_right", False) == [("stand", "walk_left"), ("walk_left", "walk_right")]
+            play("stand", False)
+
+        play("walk_left", False)
+        play("stand", True)
+        play("drag", True)
+        window.start_fall()
+        window.step_physics(0.001)
+        if not window.is_transitioning:
+            window.step_physics(0.02)
+        while window.is_transitioning:
+            window.advance_frame()
+        pose("stand", True)
+
+        window.set_state("sleep")
+        window.advance_frame()
+        snapshot = window._capture_current_frame()
+        window.feed()
+        assert window.is_crossfading and window._crossfade_from_pixmap.toImage() == snapshot[0].toImage()
+        pose("feed", True)
+        window.pat()
+        pose("patpat", True)
+        window.set_state("walk_right")
+        assert window.is_crossfading and window.is_transitioning
+        window.step_physics(0.2)
+        assert window.active_transition_step.to_state == "walk_left"
+        while window.active_transition_step.to_state != "walk_right":
+            window.advance_frame()
+        window.set_state("walk_right")  # repeated input cannot skip the physical turn
+        assert window.active_transition_step.spec.key == "walk_left->walk_right"
+        while window.is_transitioning:
+            window.advance_frame()
+        pose("walk_right", False)
+
+        # Interrupt each end of the actual turn. The frozen frame and the new
+        # non-directional pose both retain the orientation seen at that instant.
+        for near_end in (False, True):
+            window.set_state("walk_left")
+            assert window.active_transition_step.spec.key == "walk_left->walk_right"
+            if near_end:
+                for _ in range(window._transition_frame_count - 1):
+                    window.advance_frame()
+            frozen = window._capture_current_frame()[0].toImage()
+            window.pat()
+            assert window._crossfade_from_pixmap.toImage() == frozen
+            pose("patpat", near_end)
+            if not near_end:
+                window.set_state("walk_right")
+                window.step_physics(0.18)
+        print(f"{asset}: {len(errors)} window seams, identical alpha, max body RGB MAE {max(errors):.3f}")
     finally:
         window.close()
 

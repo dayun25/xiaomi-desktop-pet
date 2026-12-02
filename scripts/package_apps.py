@@ -133,6 +133,7 @@ def copy_runtime_assets(dest_assets: Path, *, assets_dir: Path | None = None) ->
 
 def verify_qt_webp_plugin(bundle_root: Path | None = None) -> tuple[bool, str]:
     """Verify Qt imageformats contains the qwebp plugin (in a built bundle or active PyQt6 env)."""
+    plugin_names = {"qwebp.dll", "libqwebp.dylib", "libqwebp.so"}
     if bundle_root is not None:
         root = Path(bundle_root)
         if not root.is_dir():
@@ -142,7 +143,7 @@ def verify_qt_webp_plugin(bundle_root: Path | None = None) -> tuple[bool, str]:
             if not img_dir.is_dir():
                 continue
             for item in img_dir.iterdir():
-                if item.is_file() and "qwebp" in item.name.lower():
+                if item.is_file() and item.name.lower() in plugin_names:
                     found.append(item)
         if found:
             rels = ", ".join(p.relative_to(root).as_posix() for p in sorted(found))
@@ -159,7 +160,7 @@ def verify_qt_webp_plugin(bundle_root: Path | None = None) -> tuple[bool, str]:
     plugins_root = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath))
     img_dir = plugins_root / "imageformats"
     plugins = (
-        sorted(p for p in img_dir.iterdir() if p.is_file() and "qwebp" in p.name.lower())
+        sorted(p for p in img_dir.iterdir() if p.is_file() and p.name.lower() in plugin_names)
         if img_dir.is_dir()
         else []
     )
@@ -369,6 +370,11 @@ ensure_runtime() {
 }
 
 ensure_runtime
+
+if ! "$VENV_DIR/bin/python" -c 'from PyQt6.QtGui import QImageReader; import sys; sys.exit(b"webp" not in map(bytes, QImageReader.supportedImageFormats()))' >> "$LOG_FILE" 2>&1; then
+    notify_err "当前 Qt 环境无法读取 WebP 动画，请检查 qwebp 插件。详情日志：$LOG_FILE"
+    exit 1
+fi
 
 export PYTHONPATH="$RES_DIR"
 exec "$VENV_DIR/bin/python" -m app.main \\

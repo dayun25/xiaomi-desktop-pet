@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import argparse
+import filecmp
+import io
 import json
 import logging
+import shutil
+import struct
 import subprocess
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Iterable, Iterator, Sequence
 
-from PIL import Image, ImageChops, ImageDraw, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageOps, ImageStat
 
 from app.motion_graph import MULTI_HUB_TRANSITION_EDGES, expand_multi_hub_manifest_entries
 from pipeline import (
@@ -444,7 +449,7 @@ def _compose_grounded_frame(
     )
 
     fg = Image.new("RGBA", CANVAS_SIZE, (0, 0, 0, 0))
-    fg.paste(transformed, (x, y), transformed)
+    fg.paste(transformed, (x, y))
     return Image.alpha_composite(shadow, fg)
 
 
@@ -454,7 +459,7 @@ def _compose_drag_frame(subject: Image.Image, angle: float) -> Image.Image:
     layer = Image.new("RGBA", CANVAS_SIZE, (0, 0, 0, 0))
     x = (cw - subject.width) // 2
     top_y = max(12, (ch - subject.height) // 2)
-    layer.paste(subject, (x, top_y), subject)
+    layer.paste(subject, (x, top_y))
     if abs(angle) <= 1e-3:
         return layer
     pivot_y = top_y + int(round(subject.height * 0.12))
@@ -482,7 +487,7 @@ def _compose_fall_frame(subject: Image.Image, sx: float, sy: float) -> Image.Ima
     layer = Image.new("RGBA", CANVAS_SIZE, (0, 0, 0, 0))
     x = (cw - transformed.width) // 2
     y = (ch - transformed.height) // 2
-    layer.paste(transformed, (x, y), transformed)
+    layer.paste(transformed, (x, y))
     return layer
 
 
@@ -622,105 +627,58 @@ def stabilize_alpha_sequence(
 
     Preserves crisp silhouette edges when frame-to-frame RGB/alpha motion exceeds ``motion_threshold``.
     """
-    if len(cutout_frames) <= 1:
-        return [im.convert("RGBA").copy() for im in cutout_frames]
+    if not cutout_frames or any(im.size != cutout_frames[0].size for im in cutout_frames):
+        return [im.convert("RGBA") for im in cutout_frames]
+    return list(_iter_stabilized(cutout_frames, ema_alpha, motion_threshold))
 
-    rgba_frames = [im.convert("RGBA") for im in cutout_frames]
-    base_size = rgba_frames[0].size
-    if any(im.size != base_size for im in rgba_frames):
-        return [im.copy() for im in rgba_frames]
 
-    clamped_ema = max(0.05, min(1.0, float(ema_alpha)))
-    threshold = max(1.0, float(motion_threshold))
-    n = len(rgba_frames)
-
+def _iter_stabilized(
+    frames: Iterable[Image.Image], ema_alpha: float = 0.65, motion_threshold: float = 28.0,
+) -> Iterator[Image.Image]:
+    """Keep only three source frames and one preceding filtered alpha plane."""
     try:
         import numpy as np
-
-        arr = np.stack([np.asarray(im, dtype=np.float32) for im in rgba_frames], axis=0)
-        rgb = arr[..., :3]
-        raw_a = arr[..., 3]
-
-        med_a = raw_a.copy()
-        if n >= 3:
-            med_a[1:-1] = np.median(
-                np.stack([raw_a[:-2], raw_a[1:-1], raw_a[2:]], axis=0),
-                axis=0,
-            )
-
-        out_a = med_a.copy()
-        prev_a = med_a[0].copy()
-        for i in range(1, n):
-            rgb_diff = np.mean(np.abs(rgb[i] - rgb[i - 1]), axis=-1)
-            a_diff = np.abs(med_a[i] - prev_a)
-            motion = np.maximum(rgb_diff, a_diff)
-            ratio = np.clip(motion / threshold, 0.0, 1.0)
-            weight = clamped_ema + (1.0 - clamped_ema) * ratio
-            cur_a = weight * med_a[i] + (1.0 - weight) * prev_a
-            out_a[i] = cur_a
-            prev_a = cur_a
-
-        arr[..., 3] = np.clip(np.round(out_a), 0.0, 255.0)
-        return [Image.fromarray(arr[i].astype(np.uint8), mode="RGBA") for i in range(n)]
     except ImportError:
-        pass
+        np = None
 
-    # Pure-Python fallback when numpy is unavailable
-    w, h = base_size
-    pixel_count = w * h
-    raw_bytes = [im.tobytes() for im in rgba_frames]
-    raw_alphas = [[b[idx * 4 + 3] for idx in range(pixel_count)] for b in raw_bytes]
-
-    med_alphas: list[list[float]] = [
-        [float(a) for a in frame_a] for frame_a in raw_alphas
-    ]
-    if n >= 3:
-        for i in range(1, n - 1):
-            a_prev = raw_alphas[i - 1]
-            a_cur = raw_alphas[i]
-            a_next = raw_alphas[i + 1]
-            med_row = med_alphas[i]
-            for p in range(pixel_count):
-                x, y, z = a_prev[p], a_cur[p], a_next[p]
-                if x > y:
-                    x, y = y, x
-                if y > z:
-                    y, z = z, y
-                if x > y:
-                    x, y = y, x
-                med_row[p] = float(y)
-
-    out_alphas: list[list[float]] = [list(med_alphas[0])]
-    prev_a_py = list(med_alphas[0])
-    for i in range(1, n):
-        cur_b = raw_bytes[i]
-        prev_b = raw_bytes[i - 1]
-        cur_med = med_alphas[i]
-        cur_out = [0.0] * pixel_count
-        for p in range(pixel_count):
-            off = p * 4
-            rgb_diff = (
-                abs(cur_b[off] - prev_b[off])
-                + abs(cur_b[off + 1] - prev_b[off + 1])
-                + abs(cur_b[off + 2] - prev_b[off + 2])
-            ) / 3.0
-            a_diff = abs(cur_med[p] - prev_a_py[p])
-            motion = rgb_diff if rgb_diff >= a_diff else a_diff
-            ratio = min(1.0, motion / threshold)
-            weight = clamped_ema + (1.0 - clamped_ema) * ratio
-            val = weight * cur_med[p] + (1.0 - weight) * prev_a_py[p]
-            cur_out[p] = val
-            prev_a_py[p] = val
-        out_alphas.append(cur_out)
-
-    results: list[Image.Image] = []
-    for i in range(n):
-        buf = bytearray(raw_bytes[i])
-        frame_a = out_alphas[i]
-        for p in range(pixel_count):
-            buf[p * 4 + 3] = max(0, min(255, int(round(frame_a[p]))))
-        results.append(Image.frombytes("RGBA", base_size, bytes(buf)))
-    return results
+    weight_min = max(0.05, min(1.0, ema_alpha))
+    threshold = max(1.0, motion_threshold)
+    source = (im if im.mode == "RGBA" else im.convert("RGBA") for im in frames)
+    previous = next(source, None)
+    if previous is None:
+        return
+    previous = previous.convert("RGBA")
+    yield previous
+    prev_alpha = previous.getchannel("A")
+    filtered = list(prev_alpha.getdata()) if np is None else np.asarray(prev_alpha, dtype=np.float32)
+    current = next(source, None)
+    while current is not None:
+        following = next(source, None)
+        alpha = current.getchannel("A")
+        median = alpha
+        if following is not None:
+            # median(a,b,c) = max(min(a,b), min(max(a,b),c))
+            median = ImageChops.lighter(
+                ImageChops.darker(prev_alpha, alpha),
+                ImageChops.darker(ImageChops.lighter(prev_alpha, alpha), following.getchannel("A")),
+            )
+        difference = ImageChops.difference(current.convert("RGB"), previous.convert("RGB"))
+        if np is not None:
+            target = np.asarray(median, dtype=np.float32)
+            motion = np.maximum(np.asarray(difference).mean(axis=2, dtype=np.float32), np.abs(target - filtered))
+            weight = weight_min + (1 - weight_min) * np.minimum(motion / threshold, 1)
+            filtered = filtered + weight * (target - filtered)
+            result_alpha = Image.fromarray(np.rint(filtered).astype(np.uint8))
+        else:
+            for i, (target, rgb) in enumerate(zip(median.getdata(), difference.getdata())):
+                motion = max(sum(rgb) / 3, abs(target - filtered[i]))
+                weight = weight_min + (1 - weight_min) * min(motion / threshold, 1)
+                filtered[i] += weight * (target - filtered[i])
+            result_alpha = Image.frombytes("L", alpha.size, bytes(map(round, filtered)))
+        result = current.convert("RGBA")
+        result.putalpha(result_alpha)
+        yield result
+        previous, prev_alpha, current = current, alpha, following
 
 
 def save_animated_webp(
@@ -734,33 +692,68 @@ def save_animated_webp(
     """Save an RGBA frame sequence as a transparent animated WebP with kmax=1 (no Qt delta ghosting)."""
     if not frames:
         raise ValueError("Cannot save animated WebP with 0 frames.")
-    rgba_frames = [im.convert("RGBA") for im in frames]
+    rgba_frames = [im if im.mode == "RGBA" else im.convert("RGBA") for im in frames]
     target = Path(out_path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    duration_ms = max(16, round(1000.0 / max(1.0, float(fps))))
-    rgba_frames[0].save(
-        target,
-        format="WEBP",
-        save_all=True,
-        append_images=rgba_frames[1:],
-        duration=duration_ms,
-        loop=0,
-        kmax=1,
-        quality=max(1, min(100, int(quality))),
-        method=4,
-        lossless=bool(lossless),
-    )
+    frame_ms = 1000 / fps
+    durations = [round((i + 1) * frame_ms) - round(i * frame_ms) for i in range(len(frames))]
+    options = dict(quality=max(1, min(100, quality)), method=4, lossless=lossless)
+    with tempfile.TemporaryDirectory(prefix=".webp-", dir=target.parent) as tmp:
+        encoded = Path(tmp) / target.name
+        rgba_frames[0].save(
+            encoded, format="WEBP", save_all=True, append_images=rgba_frames[1:],
+            duration=durations, loop=0, kmax=1, **options,
+        )
+        with Image.open(encoded) as clip:
+            merged = clip.n_frames < len(frames)
+        if merged:
+            _save_fixed_rate_webp(encoded, rgba_frames, durations, options)
+        encoded.replace(target)
     return target
 
 
-def extract_video_frames(
+def _save_fixed_rate_webp(
+    target: Path, frames: list[Image.Image], durations: list[int], options: dict[str, Any],
+) -> None:
+    """libwebp coalesces holds. Emit one independently decodable frame per runtime tick."""
+    def chunk(tag: bytes, payload: bytes) -> bytes:
+        return tag + struct.pack("<I", len(payload)) + payload + bytes(len(payload) % 2)
+
+    width, height = frames[0].size
+    size = (width - 1).to_bytes(3, "little") + (height - 1).to_bytes(3, "little")
+    with target.open("wb") as output:
+        output.write(b"RIFF" + bytes(4) + b"WEBP")
+        output.write(chunk(b"VP8X", bytes([0x12, 0, 0, 0]) + size))
+        output.write(chunk(b"ANIM", bytes(6)))
+        for frame, duration in zip(frames, durations):
+            buffer = io.BytesIO()
+            frame.save(buffer, format="WEBP", **options)
+            data = buffer.getvalue()
+            offset = 12
+            # A still WebP can wrap VP8/VP8L in VP8X. ANMF takes only the image chunks.
+            payload = bytearray()
+            while offset < len(data):
+                length = struct.unpack_from("<I", data, offset + 4)[0]
+                end = offset + 8 + length + length % 2
+                if data[offset:offset + 4] in (b"ALPH", b"VP8 ", b"VP8L"):
+                    payload.extend(data[offset:end])
+                offset = end
+            # Full canvas at (0,0), replace previous pixels including transparent edges.
+            header = bytes(6) + size + duration.to_bytes(3, "little") + bytes([2])
+            output.write(chunk(b"ANMF", header + payload))
+        riff_length = output.tell() - 8
+        output.seek(4)
+        output.write(struct.pack("<I", riff_length))
+
+
+def _iter_video_frames(
     video_path: Path,
     *,
     target_frames: int | None = 14,
     target_fps: float | None = None,
     drop_closing_duplicate: bool = True,
     constant_velocity_loop: bool = False,
-) -> list[Image.Image]:
+) -> Iterator[Image.Image]:
     """Extract evenly spaced RGB/RGBA frames from a video clip using ffmpeg.
 
     When ``target_fps`` is provided (e.g. ``24.0``), ffmpeg samples frames at that exact
@@ -870,15 +863,19 @@ def extract_video_frames(
                             seen.add(idx)
                             chosen.append(pool[idx])
 
-        frames: list[Image.Image] = []
         for p in chosen:
             with Image.open(p) as im:
-                im.load()
-                if "A" in im.getbands():
-                    frames.append(im.convert("RGBA").copy())
-                else:
-                    frames.append(im.convert("RGB").copy())
-        return frames
+                yield im.convert("RGBA" if "A" in im.getbands() else "RGB")
+
+
+def extract_video_frames(
+    video_path: Path, *, target_frames: int | None = 14, target_fps: float | None = None,
+    drop_closing_duplicate: bool = True, constant_velocity_loop: bool = False,
+) -> list[Image.Image]:
+    return list(_iter_video_frames(
+        video_path, target_frames=target_frames, target_fps=target_fps,
+        drop_closing_duplicate=drop_closing_duplicate, constant_velocity_loop=constant_velocity_loop,
+    ))
 
 
 def compose_video_sequence(
@@ -938,7 +935,7 @@ def compose_video_sequence(
         cropped = im.convert("RGBA").crop((u_left, u_top, u_right, u_bottom))
         resized = cropped.resize((scaled_w, scaled_h), Image.Resampling.LANCZOS)
         fg = Image.new("RGBA", CANVAS_SIZE, (0, 0, 0, 0))
-        fg.paste(resized, (paste_x, paste_y), resized)
+        fg.paste(resized, (paste_x, paste_y))
         if base_shadow is not None:
             out_frames.append(Image.alpha_composite(base_shadow, fg))
         else:
@@ -950,82 +947,74 @@ def compose_transition_sequence(
     from_state: str,
     to_state: str,
     cutout_frames: list[Image.Image],
+    *,
+    state_poses: tuple[Image.Image, Image.Image] | None = None,
 ) -> list[Image.Image]:
     """Compose a transition sequence with linear fit-bound, baseline, and shadow interpolation."""
-    if not cutout_frames:
-        raise ValueError(f"Empty transition cutout sequence for '{from_state}->{to_state}'")
+    if len(cutout_frames) < 2:
+        raise ValueError(f"Transition '{from_state}->{to_state}' requires two endpoint frames")
 
-    bboxes: list[tuple[int, int, int, int]] = []
-    for im in cutout_frames:
-        rgba = im.convert("RGBA")
-        alpha = rgba.getchannel("A")
-        clean_mask = alpha.point(lambda a: 255 if a > 12 else 0)
-        bb = clean_mask.getbbox() or alpha.getbbox()
-        if bb is None:
-            raise ValueError(f"Transparent frame encountered in transition '{from_state}->{to_state}'")
-        bboxes.append(bb)
-
-    u_left = min(b[0] for b in bboxes)
-    u_top = min(b[1] for b in bboxes)
-    u_right = max(b[2] for b in bboxes)
-    u_bottom = max(b[3] for b in bboxes)
-    u_w = max(1, u_right - u_left)
-    u_h = max(1, u_bottom - u_top)
-
-    bounds_from = STATE_FIT_BOUNDS.get(from_state, (200, 180))
-    bounds_to = STATE_FIT_BOUNDS.get(to_state, (200, 180))
-    grounded_from = from_state not in NON_GROUNDED_STATES
-    grounded_to = to_state not in NON_GROUNDED_STATES
-    shadow_from = 64.0 if grounded_from else 0.0
-    shadow_to = 64.0 if grounded_to else 0.0
+    def subject_box(im: Image.Image) -> tuple[int, int, int, int]:
+        alpha = im.getchannel("A")
+        # Ignore the contact shadow when measuring a composed state's body.
+        box = alpha.point(lambda a: 255 if a > 96 else 0).getbbox() or alpha.getbbox()
+        if box is None:
+            raise ValueError(f"Transparent endpoint in '{from_state}->{to_state}'")
+        return box
 
     cw, ch = CANVAS_SIZE
-    median_w = sorted((b[2] - b[0]) for b in bboxes)[len(bboxes) // 2]
-    n = len(cutout_frames)
+    endpoints = (cutout_frames[0], cutout_frames[-1])
+    if state_poses is None:
+        state_poses = (
+            compose_video_sequence(from_state, [endpoints[0]])[0],
+            compose_video_sequence(to_state, [endpoints[1]])[0],
+        )
+    transforms = []
+    for source, pose in zip(endpoints, state_poses):
+        x0, y0, x1, y1 = subject_box(source)
+        left, top, right, bottom = subject_box(pose)
+        sx, sy = (right - left) / (x1 - x0), (bottom - top) / (y1 - y0)
+        dx, dy = left - x0 * sx, top - y0 * sy
+        # A stray tuft at the extremity can shift the fitted face and paws by several pixels.
+        # Register the actual body and markings without replacing frames with a state still.
+        fitted = source.transform(
+            CANVAS_SIZE, Image.Transform.AFFINE, (1 / sx, 0, -dx / sx, 0, 1 / sy, -dy / sy),
+            Image.Resampling.BICUBIC,
+        )
+        def registration_planes(frame: Image.Image) -> tuple[Image.Image, Image.Image]:
+            mask = frame.getchannel("A").point(lambda a: 255 if a > 96 else 0)
+            return mask, Image.composite(frame.convert("L"), Image.new("L", CANVAS_SIZE, 136), mask)
 
-    out_frames: list[Image.Image] = []
-    for i, im in enumerate(cutout_frames):
-        t = (i / float(n - 1)) if n > 1 else 0.0
-        bw = bounds_from[0] + (bounds_to[0] - bounds_from[0]) * t
-        bh = bounds_from[1] + (bounds_to[1] - bounds_from[1]) * t
-        scale = min(bw / u_w, bh / u_h)
-        scaled_w = max(1, min(cw - 4, int(round(u_w * scale))))
-        scaled_h = max(1, min(ch - BOTTOM_MARGIN - 2, int(round(u_h * scale))))
-
-        y_grounded = ch - BOTTOM_MARGIN - scaled_h
-        y_airborne = (ch - scaled_h) // 2
-        if grounded_from and grounded_to:
-            paste_y = y_grounded
-        elif not grounded_from and not grounded_to:
-            paste_y = y_airborne
-        elif grounded_from and not grounded_to:
-            paste_y = int(round(y_grounded + (y_airborne - y_grounded) * t))
-        else:
-            paste_y = int(round(y_airborne + (y_grounded - y_airborne) * t))
-
-        paste_x = (cw - scaled_w) // 2
-        paste_y = max(2, min(ch - BOTTOM_MARGIN - scaled_h, paste_y))
-
-        cropped = im.convert("RGBA").crop((u_left, u_top, u_right, u_bottom))
-        resized = cropped.resize((scaled_w, scaled_h), Image.Resampling.LANCZOS)
-        fg = Image.new("RGBA", CANVAS_SIZE, (0, 0, 0, 0))
-        fg.paste(resized, (paste_x, paste_y), resized)
-
-        shadow_alpha = int(round(shadow_from + (shadow_to - shadow_from) * t))
-        if shadow_alpha > 0:
-            shadow_rx = int(max(32, min(92, median_w * scale * 0.36)))
-            shadow = make_ground_shadow(
-                CANVAS_SIZE,
-                center_x=cw // 2,
-                base_y=ch - BOTTOM_MARGIN,
-                rx=shadow_rx,
-                ry=4,
-                max_alpha=shadow_alpha,
+        ref_planes, fit_planes = registration_planes(pose), registration_planes(fitted)
+        def registration_error(offset: tuple[int, int]) -> float:
+            return sum(
+                ImageStat.Stat(ImageChops.difference(ref, ImageChops.offset(fit, *offset))).sum[0]
+                for ref, fit in zip(ref_planes, fit_planes)
             )
-            out_frames.append(Image.alpha_composite(shadow, fg))
-        else:
-            out_frames.append(fg)
-    return out_frames
+
+        offsets = [(x, y) for x in range(-5, 6) for y in range(-5, 6)]
+        ox, oy = min(offsets, key=lambda p: (registration_error(p), abs(p[0]) + abs(p[1])))
+        transforms.append((sx, sy, dx + ox, dy + oy))
+    shadow_from = 0 if from_state in NON_GROUNDED_STATES else 64
+    shadow_to = 0 if to_state in NON_GROUNDED_STATES else 64
+    frames = []
+    for i, im in enumerate(cutout_frames):
+        t = i / max(1, len(cutout_frames) - 1)
+        sx, sy, dx, dy = (a + (b - a) * t for a, b in zip(*transforms))
+        body = im.transform(
+            CANVAS_SIZE, Image.Transform.AFFINE, (1 / sx, 0, -dx / sx, 0, 1 / sy, -dy / sy),
+            Image.Resampling.BICUBIC,
+        )
+        opacity = round(shadow_from + (shadow_to - shadow_from) * t)
+        if opacity:
+            left, _, right, _ = subject_box(body)
+            shadow = make_ground_shadow(
+                CANVAS_SIZE, center_x=cw // 2, base_y=ch - BOTTOM_MARGIN,
+                rx=int(max(32, min(92, (right - left) * 0.36))), ry=4, max_alpha=opacity,
+            )
+            body = Image.alpha_composite(shadow, body)
+        frames.append(body)
+    return frames
 
 
 def _load_pet_meta(out_dir: Path) -> dict[str, Any]:
@@ -1068,17 +1057,30 @@ def _save_state_asset(
     asset_format: str = "png",
     webp_quality: int = 88,
     fps: float | None = None,
+    still_fps: float = DEFAULT_WEBP_FPS,
     repeat: int | None = None,
     label: str | None = None,
 ) -> dict[str, Any]:
     if asset_format == "webp":
-        resolved_fps = float(fps) if fps is not None else float(STATE_SPECS[state_name].fps)
+        resolved_fps = float(fps) if fps is not None else still_fps
+        if fps is None:
+            # Still-image poses use sparse motion keys. Keep their original tempo.
+            source_fps = STATE_SPECS[state_name].fps
+            keys = [frame.convert("RGBa") for frame in frames]
+            count = max(1, round(len(keys) * resolved_fps / source_fps))
+            frames = []
+            for i in range(count):
+                pos = i * len(keys) / count
+                left = int(pos)
+                frames.append(Image.blend(keys[left], keys[(left + 1) % len(keys)], pos - left).convert("RGBA"))
         rel = f"clips/{state_name}.webp"
         save_animated_webp(frames, out_dir / rel, fps=resolved_fps, quality=webp_quality)
+        with Image.open(out_dir / rel) as clip:
+            encoded_count = clip.n_frames
         return build_state_entry(
             state_name,
             clip=rel,
-            frame_count=len(frames),
+            frame_count=encoded_count,
             fps=resolved_fps,
             repeat=repeat,
             label=label,
@@ -1095,7 +1097,7 @@ def _discover_transition_videos(videos_dir: Path) -> list[tuple[str, str, Path]]
     ext_rank = {".mp4": 0, ".webm": 1, ".mov": 2}
     candidates = [
         p for p in trans_dir.iterdir()
-        if p.is_file() and p.suffix.lower() in ext_rank and "__to__" in p.stem
+        if p.is_file() and p.suffix.lower() in ext_rank and "__to__" in p.stem and "." not in p.stem
     ]
     candidates.sort(key=lambda p: (p.stem, ext_rank.get(p.suffix.lower(), 9)))
     for path in candidates:
@@ -1109,6 +1111,22 @@ def _discover_transition_videos(videos_dir: Path) -> list[tuple[str, str, Path]]
         seen_keys.add(pair)
         found.append((from_state, to_state, path))
     return found
+
+
+@contextmanager
+def _build_workspace(destination: Path) -> Iterator[Path]:
+    from PyQt6.QtCore import QLockFile
+
+    destination.mkdir(parents=True, exist_ok=True)
+    lock = QLockFile(str(destination / ".asset-build.lock"))
+    lock.setStaleLockTime(0)  # A live CPU build can legitimately take hours.
+    if not lock.tryLock():
+        raise RuntimeError(f"Could not lock asset output directory: {destination}")
+    try:
+        with tempfile.TemporaryDirectory(prefix=".asset-build-", dir=destination) as tmp:
+            yield Path(tmp)
+    finally:
+        lock.unlock()
 
 
 def build_assets(
@@ -1128,6 +1146,74 @@ def build_assets(
     webp_quality: int = 88,
 ) -> tuple[Path, VerificationResult]:
     """Run the full cutout, normalization, micro-motion/video-frames, manifest, and verify pipeline."""
+    destination = Path(out_dir)
+    with _build_workspace(destination) as tmp:
+        staging = tmp / "output"
+        staging.mkdir()
+        runtime_paths = ("sprites", "clips", "manifest.json")
+        for name in (*runtime_paths, "pet_meta.json"):
+            src = destination / name
+            if src.is_dir():
+                shutil.copytree(src, staging / name)
+            elif src.is_file():
+                shutil.copy2(src, staging / name)
+
+        manifest, verification = _build_staged_assets(
+            generated_dir=generated_dir, raw_dir=raw_dir, videos_dir=videos_dir, out_path=staging,
+            walk_facing=walk_facing, alpha_matting=alpha_matting, skip_rembg=skip_rembg,
+            only_states=only_states, pet_name=pet_name, format=format, fps=fps,
+            build_transitions=build_transitions, webp_quality=webp_quality,
+        )
+        if verification.ok:
+            _publish_assets(staging, destination, tmp / "backup", runtime_paths)
+        if verification.contact_sheet:
+            verification.contact_sheet = (
+                destination / verification.contact_sheet.relative_to(staging) if verification.ok else None
+            )
+        return destination / manifest.name, verification
+
+
+def _publish_assets(staging: Path, destination: Path, backup: Path, names: Sequence[str]) -> None:
+    # Leave the running pet's files in place throughout generation and verification.
+    # Replace changed files atomically, publish the manifest last, and roll back I/O errors.
+    published: list[Path] = []
+    try:
+        for name in names:
+            src = staging / name
+            paths = {p.relative_to(staging) for p in src.rglob("*") if p.is_file()} if src.is_dir() else set()
+            if src.is_file():
+                paths.add(Path(name))
+            elif src.is_dir():
+                paths.update(p.relative_to(destination) for p in (destination / name).rglob("*") if p.is_file())
+            for rel in sorted(paths):
+                candidate = staging / rel
+                old = destination / rel
+                if old.is_file():
+                    if candidate.exists() and filecmp.cmp(candidate, old, shallow=False):
+                        continue
+                    (backup / rel).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(old, backup / rel)
+                old.parent.mkdir(parents=True, exist_ok=True)
+                if candidate.exists():
+                    candidate.replace(old)
+                else:
+                    old.unlink()
+                published.append(rel)
+    except OSError:
+        for rel in reversed(published):
+            if (backup / rel).exists():
+                (backup / rel).replace(destination / rel)
+            else:
+                (destination / rel).unlink()
+        raise
+
+
+def _build_staged_assets(
+    *, generated_dir: str | Path, raw_dir: str | Path, videos_dir: str | Path | None,
+    out_path: Path, walk_facing: str, alpha_matting: str | bool, skip_rembg: bool,
+    only_states: Sequence[str] | None, pet_name: str | None, format: str, fps: float | None,
+    build_transitions: bool, webp_quality: int,
+) -> tuple[Path, VerificationResult]:
     asset_format = str(format).strip().lower()
     if asset_format not in {"png", "webp"}:
         raise ValueError(f"Unsupported format {format!r}; expected 'png' or 'webp'.")
@@ -1141,7 +1227,6 @@ def build_assets(
     gen_path = Path(generated_dir)
     raw_path = Path(raw_dir)
     vid_path = Path(videos_dir) if videos_dir is not None else (gen_path.parent / "generated_videos")
-    out_path = Path(out_dir)
     (out_path / "sprites").mkdir(parents=True, exist_ok=True)
     if is_webp:
         (out_path / "clips").mkdir(parents=True, exist_ok=True)
@@ -1211,21 +1296,15 @@ def build_assets(
     ) -> tuple[list[Image.Image], float]:
         if is_transition or effective_video_fps is not None:
             vid_fps = effective_video_fps if effective_video_fps is not None else DEFAULT_WEBP_FPS
-            raw_frames = extract_video_frames(
-                video_file,
-                target_frames=None,
-                target_fps=vid_fps,
-                drop_closing_duplicate=not is_transition,
-                constant_velocity_loop=(not is_transition and state_key == "walk"),
+            raw_frames = _iter_video_frames(
+                video_file, target_frames=None, target_fps=vid_fps, drop_closing_duplicate=False,
             )
-            cutouts: list[Image.Image] = []
-            for frame in raw_frames:
-                if max(frame.size) > 768:
-                    frame = frame.copy()
+            def cutouts_at_fps() -> Iterator[Image.Image]:
+                for frame in raw_frames:
                     frame.thumbnail((768, 768), Image.Resampling.LANCZOS)
-                cutouts.append(process_image_obj(frame, state_key))
-            stabilized = stabilize_alpha_sequence(cutouts)
-            return stabilized, vid_fps
+                    yield process_image_obj(frame, state_key)
+
+            return list(_iter_stabilized(cutouts_at_fps())), vid_fps
 
         target_count, legacy_fps = VIDEO_STATE_SETTINGS.get(state_key, (12, 8.0))
         rgb_frames = extract_video_frames(
@@ -1261,6 +1340,7 @@ def build_assets(
         if vid_src is not None:
             cutouts, vid_fps = process_video_source(vid_src, state_name)
             frames = compose_video_sequence(state_name, cutouts)
+            del cutouts
             states_manifest[state_name] = _save_state_asset(
                 out_path,
                 state_name,
@@ -1300,6 +1380,7 @@ def build_assets(
             frames,
             asset_format=asset_format,
             webp_quality=webp_quality,
+            still_fps=effective_video_fps or DEFAULT_WEBP_FPS,
             label=custom_labels.get(state_name),
         )
         logger.info("Built state '%s' (%d frames, format=%s) from %s", state_name, len(frames), asset_format, src.name)
@@ -1310,6 +1391,7 @@ def build_assets(
         if walk_vid is not None:
             cutouts, vid_fps = process_video_source(walk_vid, "walk")
             primary_frames = compose_video_sequence("walk_right", cutouts)
+            del cutouts
             mirrored_frames = [ImageOps.mirror(f) for f in primary_frames]
             left_frames, right_frames = (
                 (mirrored_frames, primary_frames)
@@ -1329,7 +1411,7 @@ def build_assets(
                 states_manifest["walk_left"] = build_state_entry(
                     "walk_left",
                     mirror_of="walk_right",
-                    frame_count=len(right_frames),
+                    frame_count=states_manifest["walk_right"]["frame_count"],
                     fps=vid_fps,
                     label=custom_labels.get("walk_left"),
                 )
@@ -1362,12 +1444,14 @@ def build_assets(
                         right_frames,
                         asset_format="webp",
                         webp_quality=webp_quality,
+                        still_fps=effective_video_fps or DEFAULT_WEBP_FPS,
                         label=custom_labels.get("walk_right"),
                     )
                     states_manifest["walk_left"] = build_state_entry(
                         "walk_left",
                         mirror_of="walk_right",
-                        frame_count=len(right_frames),
+                        fps=states_manifest["walk_right"]["fps"],
+                        frame_count=states_manifest["walk_right"]["frame_count"],
                         label=custom_labels.get("walk_left"),
                     )
                 else:
@@ -1394,6 +1478,7 @@ def build_assets(
         if vid_src is not None:
             cutouts, vid_fps = process_video_source(vid_src, state_name)
             frames = compose_video_sequence(state_name, cutouts)
+            del cutouts
             states_manifest[state_name] = _save_state_asset(
                 out_path,
                 state_name,
@@ -1427,6 +1512,7 @@ def build_assets(
             frames,
             asset_format=asset_format,
             webp_quality=webp_quality,
+            still_fps=effective_video_fps or DEFAULT_WEBP_FPS,
             label=custom_labels.get(state_name),
         )
         logger.info("Built easter egg '%s' (%d frames, format=%s) from %s", state_name, len(frames), asset_format, src.name)
@@ -1439,24 +1525,38 @@ def build_assets(
     # 3b. Transition clips (videos_dir/transitions/<from>__to__<to>.{mp4,webm,mov})
     transitions_manifest: dict[str, dict[str, Any]] | None = existing_transitions
     if build_transitions:
+        def state_pose(name: str) -> Image.Image:
+            entry = states_manifest[name]
+            mirror = entry.get("mirror_of")
+            if mirror:
+                return ImageOps.mirror(state_pose(mirror))
+            relative_path = entry.get("clip") or entry["frames"][0]
+            with Image.open(out_path / relative_path) as image:
+                return image.convert("RGBA")
+
         edge_meta = {edge.key: edge for edge in MULTI_HUB_TRANSITION_EDGES}
         base_transitions: dict[str, dict[str, Any]] = {}
         for from_state, to_state, trans_vid in _discover_transition_videos(vid_path):
             key = f"{from_state}->{to_state}"
             cutouts, trans_fps = process_video_source(trans_vid, key, is_transition=True)
-            frames = compose_transition_sequence(from_state, to_state, cutouts)
+            frames = compose_transition_sequence(
+                from_state, to_state, cutouts, state_poses=(state_pose(from_state), state_pose(to_state)),
+            )
+            del cutouts
             meta_edge = edge_meta.get(key)
             interruptible = meta_edge.interruptible if meta_edge is not None else True
             weight = meta_edge.weight if meta_edge is not None else 1.0
             if is_webp:
                 rel = f"clips/transitions/{from_state}__to__{to_state}.webp"
                 save_animated_webp(frames, out_path / rel, fps=trans_fps, quality=webp_quality)
+                with Image.open(out_path / rel) as clip:
+                    encoded_count = clip.n_frames
                 base_transitions[key] = build_transition_entry(
                     from_state,
                     to_state,
                     clip=rel,
                     fps=trans_fps,
-                    frame_count=len(frames),
+                    frame_count=encoded_count,
                     interruptible=interruptible,
                     weight=weight,
                 )
@@ -1488,7 +1588,7 @@ def build_assets(
                 trans_vid.name,
             )
         if base_transitions:
-            transitions_manifest = expand_multi_hub_manifest_entries(base_transitions)
+            transitions_manifest = {**(existing_transitions or {}), **expand_multi_hub_manifest_entries(base_transitions)}
         elif transitions_manifest is None:
             transitions_manifest = {}
 
@@ -1524,7 +1624,9 @@ def build_assets(
 
     # 5. Write manifest.json (v2 for webp or transitions, v1 otherwise)
     manifest_version = (
-        MANIFEST_V2_VERSION if (is_webp or bool(transitions_manifest)) else MANIFEST_VERSION
+        MANIFEST_V2_VERSION if (is_webp or transitions_manifest or any(
+            entry.get("clip") or entry.get("mirror_of") for entry in states_manifest.values()
+        )) else MANIFEST_VERSION
     )
     manifest = build_manifest(
         states_manifest,

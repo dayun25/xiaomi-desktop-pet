@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from PyQt6.QtCore import QObject, Qt, pyqtSignal
+from PyQt6.QtCore import QT_VERSION, QObject, Qt, pyqtSignal
 from PyQt6.QtGui import QGuiApplication
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from PyQt6.QtWidgets import QApplication, QMessageBox
@@ -20,10 +20,9 @@ from app.config import (
     resolve_paths,
     setup_logging,
 )
-from app.manager_window import PetCenterWindow
 from app.models import ManifestError
 from app.pet_manager import PetManager
-from app.tray_and_tools import TrayAndMenuController, build_pet_icon
+from app.tray_and_tools import TrayAndMenuController
 
 
 class SingleInstanceGuard(QObject):
@@ -135,7 +134,15 @@ def main(argv: list[str] | None = None) -> int:
         QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
             Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
         )
-        app = QApplication(sys.argv)
+        qt_args = sys.argv
+        if (
+            sys.platform == "win32" and QT_VERSION >= 0x060800
+            and not os.environ.get("QT_QPA_PLATFORM") and "-platform" not in qt_args
+        ):
+            # The native GDI font database avoids retaining the larger DirectWrite
+            # catalog after the Chinese management UI has first been displayed.
+            qt_args = [*qt_args, "-platform", "windows:fontengine=gdi"]
+        app = QApplication(qt_args)
     app.setApplicationName(APP_NAME)
     app.setQuitOnLastWindowClosed(False)
 
@@ -166,21 +173,31 @@ def main(argv: list[str] | None = None) -> int:
     if not paths.config_path.is_file():
         config.scale = primary_window.manifest.default_scale
 
-    app_icon = build_pet_icon(primary_window.manifest.icon)
-    center_window = PetCenterWindow(pet_manager=pet_manager, app_icon=app_icon)
+    center_window = None
+
+    def get_center():
+        nonlocal center_window
+        if center_window is None:
+            from app.manager_window import PetCenterWindow
+
+            center_window = PetCenterWindow(pet_manager=pet_manager, app_icon=primary_window.windowIcon())
+            # The center normally ignores close events to keep the pets alive.
+            controller.quit_requested.connect(center_window.hide)
+        return center_window
 
     controller = TrayAndMenuController(
         primary_window,
         pet_manager=pet_manager,
-        open_manager_callback=center_window.open_management_tab,
-        open_pipeline_callback=center_window.open_pipeline_tab,
+        open_manager_callback=lambda: get_center().open_management_tab(),
+        open_pipeline_callback=lambda pet_id=None: get_center().open_pipeline_tab(pet_id),
     )
 
     guard.recall_requested.connect(lambda: pet_manager.recall_all_pets(announce=True))
 
     def _on_about_to_quit() -> None:
         pet_manager.save_all()
-        center_window.hide()
+        if center_window is not None:
+            center_window.hide()
         controller.cleanup()
         pet_manager.cleanup()
         guard.close()
@@ -188,9 +205,9 @@ def main(argv: list[str] | None = None) -> int:
     app.aboutToQuit.connect(_on_about_to_quit)
     pet_manager.show_initial_pets()
     if args.pipeline:
-        center_window.open_pipeline_tab()
+        get_center().open_pipeline_tab()
     elif args.manager:
-        center_window.open_management_tab()
+        get_center().open_management_tab()
 
     logger.info("Desktop pets started: %s", ", ".join(loaded_ids))
     return app.exec()

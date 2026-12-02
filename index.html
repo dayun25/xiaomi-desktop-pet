@@ -1828,6 +1828,7 @@
 
       const REPO = "dayun25/xiaomi-desktop-pet";
       const RELEASES_API = `https://api.github.com/repos/${REPO}/releases?per_page=6`;
+      const RELEASES_LATEST_API = `https://api.github.com/repos/${REPO}/releases/latest`;
       const ACTIONS_ANDROID_URL = `https://github.com/${REPO}/actions/workflows/build-android.yml`;
 
       // Complete manifest embedded so page works identically on GitHub Pages, local HTTP, and file://
@@ -2745,26 +2746,90 @@
         if (guideTab) guideTab.click();
       }
 
+      function parseSemverTag(tag) {
+        const match = String(tag || "").trim().match(/^v?(\d+)\.(\d+)\.(\d+)/i);
+        if (!match) return [0, 0, 0];
+        return [Number(match[1]), Number(match[2]), Number(match[3])];
+      }
+
+      function compareReleaseTags(a, b) {
+        const pa = parseSemverTag(a);
+        const pb = parseSemverTag(b);
+        for (let i = 0; i < 3; i++) {
+          if (pa[i] !== pb[i]) return pa[i] - pb[i];
+        }
+        return 0;
+      }
+
+      async function fetchJsonWithTimeout(url, timeoutMs = 5000) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        try {
+          const res = await fetch(url, {
+            headers: { Accept: "application/vnd.github+json" },
+            signal: ctrl.signal
+          });
+          if (!res.ok) return null;
+          return await res.json();
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
       async function syncGitHubReleases(detectedOs) {
         // Immediate render from fallback so page never flickers or blocks
         applyReleaseToCards(FALLBACK_RELEASES[0], detectedOs);
         renderChangelog(FALLBACK_RELEASES);
 
         try {
-          const ctrl = new AbortController();
-          const timer = setTimeout(() => ctrl.abort(), 5000);
-          const res = await fetch(RELEASES_API, {
-            headers: { Accept: "application/vnd.github+json" },
-            signal: ctrl.signal
-          });
-          clearTimeout(timer);
-          if (!res.ok) return;
-          const data = await res.json();
-          if (!Array.isArray(data) || data.length === 0) return;
+          const [latestResult, listResult] = await Promise.allSettled([
+            fetchJsonWithTimeout(RELEASES_LATEST_API, 5000),
+            fetchJsonWithTimeout(RELEASES_API, 5000)
+          ]);
 
-          const latest = data.find((r) => !r.draft && !r.prerelease) || data[0];
+          const liveReleases = [];
+          if (latestResult.status === "fulfilled" && latestResult.value && latestResult.value.tag_name && !latestResult.value.draft) {
+            liveReleases.push(latestResult.value);
+          }
+          if (listResult.status === "fulfilled" && Array.isArray(listResult.value)) {
+            for (const rel of listResult.value) {
+              if (rel && rel.tag_name && !rel.draft) {
+                liveReleases.push(rel);
+              }
+            }
+          }
+          if (liveReleases.length === 0) return;
+
+          // Merge fallback + live releases by tag_name (prefer live API metadata, never downgrade newer built-in release)
+          const byTag = new Map();
+          for (const fb of FALLBACK_RELEASES) {
+            byTag.set(fb.tag_name, fb);
+          }
+          for (const live of liveReleases) {
+            const existing = byTag.get(live.tag_name);
+            byTag.set(
+              live.tag_name,
+              existing
+                ? {
+                    ...existing,
+                    ...live,
+                    assets: Array.isArray(live.assets) && live.assets.length > 0 ? live.assets : existing.assets
+                  }
+                : live
+            );
+          }
+
+          const merged = Array.from(byTag.values()).sort((a, b) => {
+            const semverDiff = compareReleaseTags(b.tag_name, a.tag_name);
+            if (semverDiff !== 0) return semverDiff;
+            return new Date(b.published_at || 0).getTime() - new Date(a.published_at || 0).getTime();
+          });
+
+          const latest = merged.find((r) => !r.draft && !r.prerelease) || merged[0];
+          if (!latest) return;
+
           applyReleaseToCards(latest, detectedOs);
-          renderChangelog(data.filter((r) => !r.draft));
+          renderChangelog(merged);
           const totalDownloads = (latest.assets || []).reduce((sum, a) => sum + (a.download_count || 0), 0);
           const statusEl = document.getElementById("release-sync-status");
           statusEl.innerHTML = `已实时同步 GitHub 最新版本 <strong>${latest.tag_name}</strong>（发布于 ${formatDate(latest.published_at)}${totalDownloads > 0 ? ` · 当前版本下载 ${totalDownloads} 次` : ""}）`;

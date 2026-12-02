@@ -75,29 +75,41 @@ def prepare_icons() -> tuple[Path, Path]:
     return ico_path, icns_path
 
 
-def copy_runtime_assets(dest_assets: Path) -> None:
-    """Copy manifest.json and runtime sprites for legacy + multi-cat pets (excluding debug/raw files)."""
+def copy_runtime_assets(dest_assets: Path, *, assets_dir: Path | None = None) -> None:
+    """Copy manifest.json and runtime sprites/clips for legacy + multi-cat pets (excluding debug/raw files)."""
+    src_root = Path(assets_dir) if assets_dir is not None else ASSETS_DIR
     if dest_assets.exists():
         shutil.rmtree(dest_assets)
     dest_assets.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(ASSETS_DIR / "manifest.json", dest_assets / "manifest.json")
+    root_manifest = src_root / "manifest.json"
+    if root_manifest.is_file():
+        shutil.copy2(root_manifest, dest_assets / "manifest.json")
 
-    src_sprites = ASSETS_DIR / "sprites"
-    dst_sprites = dest_assets / "sprites"
-    shutil.copytree(
-        src_sprites,
-        dst_sprites,
-        ignore=shutil.ignore_patterns("contact_sheet.png"),
-    )
+    src_sprites = src_root / "sprites"
+    if src_sprites.is_dir():
+        shutil.copytree(
+            src_sprites,
+            dest_assets / "sprites",
+            ignore=shutil.ignore_patterns("contact_sheet.png"),
+        )
 
-    pets_src = ASSETS_DIR / "pets"
+    src_clips = src_root / "clips"
+    if src_clips.is_dir():
+        shutil.copytree(
+            src_clips,
+            dest_assets / "clips",
+            ignore=shutil.ignore_patterns("contact_sheet.png"),
+        )
+
+    pets_src = src_root / "pets"
     if pets_src.is_dir():
         for pet_dir in sorted(pets_src.iterdir()):
             if not pet_dir.is_dir():
                 continue
             manifest_file = pet_dir / "manifest.json"
             pet_sprites = pet_dir / "sprites"
-            if not manifest_file.is_file() or not pet_sprites.is_dir():
+            pet_clips = pet_dir / "clips"
+            if not manifest_file.is_file() or (not pet_sprites.is_dir() and not pet_clips.is_dir()):
                 continue
             dst_pet = dest_assets / "pets" / pet_dir.name
             dst_pet.mkdir(parents=True, exist_ok=True)
@@ -105,11 +117,57 @@ def copy_runtime_assets(dest_assets: Path) -> None:
             meta_file = pet_dir / "pet_meta.json"
             if meta_file.is_file():
                 shutil.copy2(meta_file, dst_pet / "pet_meta.json")
-            shutil.copytree(
-                pet_sprites,
-                dst_pet / "sprites",
-                ignore=shutil.ignore_patterns("contact_sheet.png"),
-            )
+            if pet_sprites.is_dir():
+                shutil.copytree(
+                    pet_sprites,
+                    dst_pet / "sprites",
+                    ignore=shutil.ignore_patterns("contact_sheet.png"),
+                )
+            if pet_clips.is_dir():
+                shutil.copytree(
+                    pet_clips,
+                    dst_pet / "clips",
+                    ignore=shutil.ignore_patterns("contact_sheet.png"),
+                )
+
+
+def verify_qt_webp_plugin(bundle_root: Path | None = None) -> tuple[bool, str]:
+    """Verify Qt imageformats contains the qwebp plugin (in a built bundle or active PyQt6 env)."""
+    if bundle_root is not None:
+        root = Path(bundle_root)
+        if not root.is_dir():
+            return False, f"Bundle directory does not exist: {root}"
+        found: list[Path] = []
+        for img_dir in root.rglob("imageformats"):
+            if not img_dir.is_dir():
+                continue
+            for item in img_dir.iterdir():
+                if item.is_file() and "qwebp" in item.name.lower():
+                    found.append(item)
+        if found:
+            rels = ", ".join(p.relative_to(root).as_posix() for p in sorted(found))
+            return True, f"Found Qt WebP plugin(s): {rels}"
+        return False, f"Missing Qt imageformats qwebp plugin under {root}"
+
+    try:
+        from PyQt6.QtCore import QLibraryInfo
+        from PyQt6.QtGui import QImageReader
+    except Exception as exc:
+        return False, f"PyQt6 unavailable for WebP plugin check: {exc}"
+
+    supported = {bytes(fmt).lower() for fmt in QImageReader.supportedImageFormats()}
+    plugins_root = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath))
+    img_dir = plugins_root / "imageformats"
+    plugins = (
+        sorted(p for p in img_dir.iterdir() if p.is_file() and "qwebp" in p.name.lower())
+        if img_dir.is_dir()
+        else []
+    )
+    if b"webp" not in supported:
+        return False, "QImageReader.supportedImageFormats() does not include 'webp'."
+    if not plugins:
+        return False, f"No qwebp plugin file found in {img_dir}"
+    return True, f"PyQt6 supports webp with plugin: {plugins[0]}"
 
 
 def build_windows_bundle(ico_path: Path) -> tuple[Path, Path]:
@@ -170,6 +228,11 @@ def build_windows_bundle(ico_path: Path) -> tuple[Path, Path]:
         shutil.rmtree(out_dir)
     DIST_DIR.mkdir(parents=True, exist_ok=True)
     shutil.copytree(built_dir, out_dir)
+
+    webp_ok, webp_msg = verify_qt_webp_plugin(out_dir)
+    print(f"[package] Qt WebP plugin check: {webp_msg}", flush=True)
+    if not webp_ok:
+        raise RuntimeError(f"Windows bundle missing Qt WebP plugin: {webp_msg}")
 
     readme = (
         "「小咪」桌面宠物 — Windows 独立版使用说明\n"

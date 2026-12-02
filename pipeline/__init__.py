@@ -8,6 +8,8 @@ from typing import Any
 from PIL import Image, ImageDraw, ImageFilter
 
 MANIFEST_VERSION = 1
+MANIFEST_V2_VERSION = 2
+DEFAULT_WEBP_FPS = 24.0
 PET_NAME = "小咪"
 CANVAS_SIZE: tuple[int, int] = (256, 256)
 DEFAULT_SCALE = 0.72
@@ -167,25 +169,78 @@ STATE_SPECS: dict[str, StateSpec] = {
 
 def build_state_entry(
     state_name: str,
-    frames: list[str],
+    frames: list[str] | None = None,
     *,
+    clip: str | None = None,
+    frame_count: int | None = None,
+    mirror_of: str | None = None,
     fps: float | None = None,
     repeat: int | None = None,
     label: str | None = None,
+    face_anchor: tuple[float, float] | None = None,
 ) -> dict[str, Any]:
-    """Build a manifest state entry following PLAN.md section 4."""
+    """Build a manifest state entry supporting v1 PNG frames and v2 WebP clips / mirror_of."""
     spec = STATE_SPECS[state_name]
     entry: dict[str, Any] = {
         "label": label.strip() if isinstance(label, str) and label.strip() else spec.label,
-        "frames": [p.replace("\\", "/") for p in frames],
-        "fps": float(fps) if fps is not None else spec.fps,
-        "loop": spec.loop,
     }
+    if mirror_of is not None:
+        entry["mirror_of"] = mirror_of
+        if frame_count is not None and frame_count > 0:
+            entry["frame_count"] = int(frame_count)
+    elif clip is not None:
+        entry["clip"] = clip.replace("\\", "/")
+        if frame_count is not None and frame_count > 0:
+            entry["frame_count"] = int(frame_count)
+    else:
+        entry["frames"] = [p.replace("\\", "/") for p in (frames or [])]
+
+    entry["fps"] = float(fps) if fps is not None else spec.fps
+    entry["loop"] = spec.loop
     resolved_repeat = repeat if repeat is not None else spec.repeat
     if not spec.loop and resolved_repeat is not None:
         entry["repeat"] = int(resolved_repeat)
     entry["anchor_offset"] = list(spec.anchor_offset)
     entry["move_vx"] = spec.move_vx
+    if face_anchor is not None:
+        entry["face_anchor"] = [float(face_anchor[0]), float(face_anchor[1])]
+    return entry
+
+
+def build_transition_entry(
+    from_state: str,
+    to_state: str,
+    *,
+    clip: str | None = None,
+    frames: list[str] | None = None,
+    fps: float = DEFAULT_WEBP_FPS,
+    frame_count: int | None = None,
+    reverse_of: str | None = None,
+    mirror_of: str | None = None,
+    interruptible: bool = True,
+    weight: float = 1.0,
+) -> dict[str, Any]:
+    """Build a single v2 manifest transition entry."""
+    entry: dict[str, Any] = {
+        "from_state": from_state,
+        "to_state": to_state,
+    }
+    if reverse_of is not None:
+        entry["reverse_of"] = reverse_of
+    elif mirror_of is not None:
+        entry["mirror_of"] = mirror_of
+    elif clip is not None:
+        entry["clip"] = clip.replace("\\", "/")
+    elif frames is not None:
+        entry["frames"] = [p.replace("\\", "/") for p in frames]
+
+    entry["fps"] = float(fps)
+    if frame_count is not None and frame_count > 0:
+        entry["frame_count"] = int(frame_count)
+    elif frames:
+        entry["frame_count"] = len(frames)
+    entry["interruptible"] = bool(interruptible)
+    entry["weight"] = float(weight)
     return entry
 
 
@@ -196,8 +251,10 @@ def build_manifest(
     *,
     pet_name: str = PET_NAME,
     default_scale: float = DEFAULT_SCALE,
+    version: int = MANIFEST_VERSION,
+    transitions: dict[str, dict[str, Any]] | list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Build the top-level manifest dictionary following PLAN.md section 4."""
+    """Build the top-level manifest dictionary (v1 or v2)."""
     ordered_states: dict[str, dict[str, Any]] = {}
     for name in STATE_ORDER:
         if name in states:
@@ -207,14 +264,17 @@ def build_manifest(
             ordered_states[name] = entry
 
     resolved_name = pet_name.strip() if isinstance(pet_name, str) and pet_name.strip() else PET_NAME
-    return {
-        "version": MANIFEST_VERSION,
+    manifest: dict[str, Any] = {
+        "version": int(version),
         "pet_name": resolved_name,
         "canvas_size": [int(canvas_size[0]), int(canvas_size[1])],
         "default_scale": float(default_scale),
         "icon": icon.replace("\\", "/"),
         "states": ordered_states,
     }
+    if transitions is not None:
+        manifest["transitions"] = transitions
+    return manifest
 
 
 def make_ground_shadow(
@@ -263,8 +323,10 @@ __all__ = [
     "CANVAS_SIZE",
     "CONTACT_SHEET_REL_PATH",
     "DEFAULT_SCALE",
+    "DEFAULT_WEBP_FPS",
     "ICON_REL_PATH",
     "ICON_SIZE",
+    "MANIFEST_V2_VERSION",
     "MANIFEST_VERSION",
     "NON_GROUNDED_STATES",
     "PET_NAME",
@@ -273,5 +335,6 @@ __all__ = [
     "StateSpec",
     "build_manifest",
     "build_state_entry",
+    "build_transition_entry",
     "make_ground_shadow",
 ]

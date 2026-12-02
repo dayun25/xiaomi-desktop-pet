@@ -406,7 +406,9 @@ class PetCardWidget(QFrame):
         title_row.addStretch(1)
         info_col.addLayout(title_row)
 
-        total_frames = sum(len(spec.frames) for spec in window.manifest.states.values())
+        total_frames = sum(
+            spec.frame_count or len(spec.frames) for spec in window.manifest.states.values()
+        )
         self.stats_label = QLabel()
         self.stats_label.setObjectName("MutedText")
         self._total_states = len(window.manifest.states)
@@ -844,6 +846,19 @@ class PipelineStudioPage(QWidget):
         self.run_video_btn.clicked.connect(self._run_generate_videos)
         vid_opts_row.addWidget(self.run_video_btn)
         s3.addLayout(vid_opts_row)
+
+        vid_trans_row = QHBoxLayout()
+        vid_trans_row.setSpacing(10)
+        self.vid_transitions_cb = QCheckBox("同时生成过渡视频")
+        vid_trans_row.addWidget(self.vid_transitions_cb)
+
+        vid_trans_row.addWidget(QLabel("过渡预设:"))
+        self.vid_transition_preset_combo = QComboBox()
+        self.vid_transition_preset_combo.addItem("multi-hub (12条)", "multi-hub")
+        self.vid_transition_preset_combo.addItem("star (6条)", "star")
+        vid_trans_row.addWidget(self.vid_transition_preset_combo)
+        vid_trans_row.addStretch(1)
+        s3.addLayout(vid_trans_row)
         body_layout.addWidget(step3)
 
         # --- Step 4: Cutout, Align & Build Sprites ---
@@ -868,6 +883,15 @@ class PipelineStudioPage(QWidget):
 
         build_opts_row = QHBoxLayout()
         build_opts_row.setSpacing(8)
+        build_opts_row.addWidget(QLabel("输出格式:"))
+        self.build_format_combo = QComboBox()
+        self.build_format_combo.addItem("webp (24fps v2)", "webp")
+        self.build_format_combo.addItem("png (兼容 v1)", "png")
+        build_opts_row.addWidget(self.build_format_combo)
+
+        self.build_transitions_cb = QCheckBox("构建过渡剪辑")
+        build_opts_row.addWidget(self.build_transitions_cb)
+
         build_opts_row.addWidget(QLabel("walk 朝向:"))
         self.walk_facing_combo = QComboBox()
         self.walk_facing_combo.addItems(["right", "left"])
@@ -1250,41 +1274,59 @@ class PipelineStudioPage(QWidget):
         self._append_log(f"\n$ {program} {' '.join(args)}")
         proc.start(program, args)
 
-    def _run_generate_videos(self) -> None:
+    def build_generate_videos_args(self) -> list[str]:
         if self._current_ws is None:
-            return
-        self._save_current_meta()
+            return []
         states = [st for st, cb in self._video_checks.items() if cb.isChecked()]
-        if not states:
-            QMessageBox.warning(self, "未选择动作", "请至少勾选一个需要生成视频的状态。")
-            return
         cmd_args = [
             "pipeline.generate_videos",
             "--pet-id",
             self._current_ws.pet_id,
-            "--states",
-            ",".join(states),
             "--model",
             self.vid_model_edit.text().strip() or "wan3.0-prime",
             "--resolution",
             self.vid_res_combo.currentText(),
         ]
+        if states:
+            cmd_args.extend(["--states", ",".join(states)])
         if self.vid_force_cb.isChecked():
             cmd_args.append("--force")
-        prog, args = self._build_python_command(cmd_args, extra_pipeline=False)
-        self._start_pipeline_command(f"视频生成 ({self._current_ws.pet_name})", prog, args)
+        if self.vid_transitions_cb.isChecked():
+            preset = str(self.vid_transition_preset_combo.currentData() or "multi-hub")
+            cmd_args.extend(["--transitions", "--transition-preset", preset])
+            if not states:
+                cmd_args.append("--transitions-only")
+        return cmd_args
 
-    def _run_build_assets(self) -> None:
+    def _run_generate_videos(self) -> None:
         if self._current_ws is None:
             return
         self._save_current_meta()
+        states = [st for st, cb in self._video_checks.items() if cb.isChecked()]
+        if not states and not self.vid_transitions_cb.isChecked():
+            QMessageBox.warning(self, "未选择动作", "请至少勾选一个需要生成视频的状态或开启过渡视频。")
+            return
+        cmd_args = self.build_generate_videos_args()
+        prog, args = self._build_python_command(cmd_args, extra_pipeline=False)
+        self._start_pipeline_command(f"视频生成 ({self._current_ws.pet_name})", prog, args)
+
+    def build_assets_args(self) -> list[str]:
+        if self._current_ws is None:
+            return []
+        fmt = str(self.build_format_combo.currentData() or "png")
         cmd_args = [
             "pipeline.build_assets",
             "--pet-id",
             self._current_ws.pet_id,
             "--walk-facing",
             self.walk_facing_combo.currentText(),
+            "--format",
+            fmt,
         ]
+        if fmt == "webp":
+            cmd_args.extend(["--fps", "24"])
+        if self.build_transitions_cb.isChecked():
+            cmd_args.append("--build-transitions")
         matting = self.matting_combo.currentData()
         if isinstance(matting, str) and matting:
             cmd_args.extend(["--alpha-matting", matting])
@@ -1293,6 +1335,13 @@ class PipelineStudioPage(QWidget):
         only_states = self.only_states_edit.text().strip()
         if only_states:
             cmd_args.extend(["--states", only_states])
+        return cmd_args
+
+    def _run_build_assets(self) -> None:
+        if self._current_ws is None:
+            return
+        self._save_current_meta()
+        cmd_args = self.build_assets_args()
         prog, args = self._build_python_command(
             cmd_args,
             extra_pipeline=not self.skip_rembg_cb.isChecked(),

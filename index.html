@@ -1390,7 +1390,7 @@
           </p>
 
           <div class="hero-cta-group">
-            <a class="btn btn-primary btn-lg" id="hero-primary-dl" href="https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.1.0/XiaoMi-Pet-v1.1.0-Windows-x64.zip">
+            <a class="btn btn-primary btn-lg" id="hero-primary-dl" href="./downloads/XiaoMi-Pet-v1.1.0-Windows-x64.zip" download>
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
                 <polyline points="7 10 12 15 17 10" />
@@ -1512,7 +1512,7 @@
             </div>
             <p class="dl-note">内置小咪 + 小灰双猫，支持结伴散步、追鼠标真爪短时按住、0%–200% 体型调整、贴边躲藏与低打扰模式。</p>
             <div class="dl-actions">
-              <a class="btn btn-primary" data-field="url" href="https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.1.0/XiaoMi-Pet-v1.1.0-Windows-x64.zip">下载 Windows 版</a>
+              <a class="btn btn-primary" data-field="url" href="./downloads/XiaoMi-Pet-v1.1.0-Windows-x64.zip" download>下载 Windows 版</a>
               <button class="sha-btn" type="button" data-field="sha" data-sha="63aeedf6d6d9f4ac0ef0d16f7bc5b2e68bfa5277204c4710e6d63f838f7df7ad">复制 SHA-256 校验码</button>
             </div>
           </article>
@@ -1533,7 +1533,7 @@
             </div>
             <p class="dl-note">原生 arm64 双猫版，支持结伴散步、追鼠标遮挡、0%–200% 体型调整、贴边躲藏、低打扰与跨 Spaces 跟随。</p>
             <div class="dl-actions">
-              <a class="btn btn-primary" data-field="url" href="https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.1.0/XiaoMi-Pet-v1.1.0-macOS-AppleSilicon.zip">下载 M 系列 Mac 版</a>
+              <a class="btn btn-primary" data-field="url" href="./downloads/XiaoMi-Pet-v1.1.0-macOS-AppleSilicon.zip" download>下载 M 系列 Mac 版</a>
               <button class="sha-btn" type="button" data-field="sha" data-sha="ddaadce9d52982d47555cff6689aa4a68f7a27f25745f8a2562a959be576ca72">复制 SHA-256 校验码</button>
             </div>
           </article>
@@ -1556,7 +1556,7 @@
             </div>
             <p class="dl-note">与 M 系列版完全一致的双猫素材与交互体验，支持 <code class="inline-code">Control + 左键</code> 呼出菜单。</p>
             <div class="dl-actions">
-              <a class="btn btn-secondary" data-field="url" href="https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.1.0/XiaoMi-Pet-v1.1.0-macOS-Intel.zip">下载 Intel Mac 版</a>
+              <a class="btn btn-secondary" data-field="url" href="./downloads/XiaoMi-Pet-v1.1.0-macOS-Intel.zip" download>下载 Intel Mac 版</a>
               <button class="sha-btn" type="button" data-field="sha" data-sha="430469f4bcdaba1f14ad20e7fea159c6bbad866e41db67ceb031fc43001feb5f">复制 SHA-256 校验码</button>
             </div>
           </article>
@@ -1578,7 +1578,7 @@
             </div>
             <p class="dl-note">新增双猫同屏（小咪 + 小灰）、结伴散步与喂食围观、0%–200% 体型调整、贴边躲藏、低打扰模式与应用内追指尖小游戏；可直接覆盖 v1.0.1 安装升级。</p>
             <div class="dl-actions">
-              <a class="btn btn-primary" data-field="url" href="https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.1.0/XiaoMi-Pet-v1.1.0-Android.apk">下载 Android APK</a>
+              <a class="btn btn-primary" data-field="url" href="./downloads/XiaoMi-Pet-v1.1.0-Android.apk" download>下载 Android APK</a>
               <button class="sha-btn" type="button" data-field="sha" data-sha="df5955564f0cc57a40293e3839759f3c8509a0adb0dc2e06d88a0485f90188b4">复制 SHA-256 校验码</button>
             </div>
           </article>
@@ -1829,6 +1829,7 @@
       const REPO = "dayun25/xiaomi-desktop-pet";
       const RELEASES_API = `https://api.github.com/repos/${REPO}/releases?per_page=6`;
       const RELEASES_LATEST_API = `https://api.github.com/repos/${REPO}/releases/latest`;
+      const PAGES_MIRROR_MANIFEST = "./downloads/manifest.json";
       const ACTIONS_ANDROID_URL = `https://github.com/${REPO}/actions/workflows/build-android.yml`;
 
       // Complete manifest embedded so page works identically on GitHub Pages, local HTTP, and file://
@@ -1962,24 +1963,28 @@
             {
               name: "XiaoMi-Pet-v1.1.0-Android.apk",
               size: 11095435,
+              mirror_url: "./downloads/XiaoMi-Pet-v1.1.0-Android.apk",
               browser_download_url: `https://github.com/${REPO}/releases/download/v1.1.0/XiaoMi-Pet-v1.1.0-Android.apk`,
               digest: "sha256:df5955564f0cc57a40293e3839759f3c8509a0adb0dc2e06d88a0485f90188b4"
             },
             {
               name: "XiaoMi-Pet-v1.1.0-Windows-x64.zip",
               size: 41891188,
+              mirror_url: "./downloads/XiaoMi-Pet-v1.1.0-Windows-x64.zip",
               browser_download_url: `https://github.com/${REPO}/releases/download/v1.1.0/XiaoMi-Pet-v1.1.0-Windows-x64.zip`,
               digest: "sha256:63aeedf6d6d9f4ac0ef0d16f7bc5b2e68bfa5277204c4710e6d63f838f7df7ad"
             },
             {
               name: "XiaoMi-Pet-v1.1.0-macOS-AppleSilicon.zip",
               size: 35605365,
+              mirror_url: "./downloads/XiaoMi-Pet-v1.1.0-macOS-AppleSilicon.zip",
               browser_download_url: `https://github.com/${REPO}/releases/download/v1.1.0/XiaoMi-Pet-v1.1.0-macOS-AppleSilicon.zip`,
               digest: "sha256:ddaadce9d52982d47555cff6689aa4a68f7a27f25745f8a2562a959be576ca72"
             },
             {
               name: "XiaoMi-Pet-v1.1.0-macOS-Intel.zip",
               size: 38379176,
+              mirror_url: "./downloads/XiaoMi-Pet-v1.1.0-macOS-Intel.zip",
               browser_download_url: `https://github.com/${REPO}/releases/download/v1.1.0/XiaoMi-Pet-v1.1.0-macOS-Intel.zip`,
               digest: "sha256:430469f4bcdaba1f14ad20e7fea159c6bbad866e41db67ceb031fc43001feb5f"
             }
@@ -2663,6 +2668,15 @@
         });
       }
 
+      function resolveDownloadUrl(asset) {
+        if (!asset) return "";
+        const isHttp = window.location.protocol === "http:" || window.location.protocol === "https:";
+        if (isHttp && asset.mirror_url) {
+          return asset.mirror_url;
+        }
+        return asset.browser_download_url || asset.mirror_url || "";
+      }
+
       function applyReleaseToCards(latestRelease, detectedOs) {
         const tag = latestRelease.tag_name || "v1.1.0";
         document.getElementById("header-version").textContent = tag;
@@ -2702,8 +2716,10 @@
           const shaEl = card.querySelector('[data-field="sha"]');
 
           if (asset) {
-            if (urlEl) {
-              urlEl.href = asset.browser_download_url;
+            const bestUrl = resolveDownloadUrl(asset);
+            if (urlEl && bestUrl) {
+              urlEl.href = bestUrl;
+              urlEl.setAttribute("download", asset.name || "");
               urlEl.removeAttribute("target");
               if (p === "android") {
                 urlEl.textContent = "下载 Android APK";
@@ -2732,7 +2748,8 @@
 
         heroDetect.textContent = labelInfo.detect;
         if (chosenAsset) {
-          heroBtn.href = chosenAsset.browser_download_url;
+          heroBtn.href = resolveDownloadUrl(chosenAsset);
+          heroBtn.setAttribute("download", chosenAsset.name || "");
           heroLabel.textContent = `${labelInfo.hero} (${formatMB(chosenAsset.size)})`;
         } else if (detectedOs === "android") {
           heroBtn.href = ACTIONS_ANDROID_URL;
@@ -2776,46 +2793,68 @@
         }
       }
 
+      function mergeReleaseAssets(baseAssets, incomingAssets) {
+        const map = new Map();
+        for (const a of baseAssets || []) {
+          if (a && a.name) map.set(a.name, { ...a });
+        }
+        for (const a of incomingAssets || []) {
+          if (!a || !a.name) continue;
+          const prev = map.get(a.name) || {};
+          map.set(a.name, {
+            ...prev,
+            ...a,
+            mirror_url: a.mirror_url || prev.mirror_url || ""
+          });
+        }
+        return Array.from(map.values());
+      }
+
       async function syncGitHubReleases(detectedOs) {
-        // Immediate render from fallback so page never flickers or blocks
+        // Immediate render from fallback (using same-origin Pages mirror when hosted via HTTP/HTTPS)
         applyReleaseToCards(FALLBACK_RELEASES[0], detectedOs);
         renderChangelog(FALLBACK_RELEASES);
 
         try {
-          const [latestResult, listResult] = await Promise.allSettled([
+          const [mirrorResult, latestResult, listResult] = await Promise.allSettled([
+            fetchJsonWithTimeout(PAGES_MIRROR_MANIFEST, 4000),
             fetchJsonWithTimeout(RELEASES_LATEST_API, 5000),
             fetchJsonWithTimeout(RELEASES_API, 5000)
           ]);
 
-          const liveReleases = [];
+          const incomingReleases = [];
+          const hasMirror = mirrorResult.status === "fulfilled" && mirrorResult.value && mirrorResult.value.tag_name;
+          if (hasMirror) {
+            incomingReleases.push(mirrorResult.value);
+          }
           if (latestResult.status === "fulfilled" && latestResult.value && latestResult.value.tag_name && !latestResult.value.draft) {
-            liveReleases.push(latestResult.value);
+            incomingReleases.push(latestResult.value);
           }
           if (listResult.status === "fulfilled" && Array.isArray(listResult.value)) {
             for (const rel of listResult.value) {
               if (rel && rel.tag_name && !rel.draft) {
-                liveReleases.push(rel);
+                incomingReleases.push(rel);
               }
             }
           }
-          if (liveReleases.length === 0) return;
+          if (incomingReleases.length === 0) return;
 
-          // Merge fallback + live releases by tag_name (prefer live API metadata, never downgrade newer built-in release)
+          // Merge fallback + mirror + live releases by tag_name (preserve same-origin mirror_url, never downgrade)
           const byTag = new Map();
           for (const fb of FALLBACK_RELEASES) {
-            byTag.set(fb.tag_name, fb);
+            byTag.set(fb.tag_name, { ...fb, assets: mergeReleaseAssets([], fb.assets) });
           }
-          for (const live of liveReleases) {
-            const existing = byTag.get(live.tag_name);
+          for (const rel of incomingReleases) {
+            const existing = byTag.get(rel.tag_name);
             byTag.set(
-              live.tag_name,
+              rel.tag_name,
               existing
                 ? {
                     ...existing,
-                    ...live,
-                    assets: Array.isArray(live.assets) && live.assets.length > 0 ? live.assets : existing.assets
+                    ...rel,
+                    assets: mergeReleaseAssets(existing.assets, rel.assets)
                   }
-                : live
+                : { ...rel, assets: mergeReleaseAssets([], rel.assets) }
             );
           }
 
@@ -2831,8 +2870,9 @@
           applyReleaseToCards(latest, detectedOs);
           renderChangelog(merged);
           const totalDownloads = (latest.assets || []).reduce((sum, a) => sum + (a.download_count || 0), 0);
+          const mirrorActive = (latest.assets || []).some((a) => Boolean(a.mirror_url));
           const statusEl = document.getElementById("release-sync-status");
-          statusEl.innerHTML = `已实时同步 GitHub 最新版本 <strong>${latest.tag_name}</strong>（发布于 ${formatDate(latest.published_at)}${totalDownloads > 0 ? ` · 当前版本下载 ${totalDownloads} 次` : ""}）`;
+          statusEl.innerHTML = `当前最新版本 <strong>${latest.tag_name}</strong>（发布于 ${formatDate(latest.published_at)}${mirrorActive ? " · 已启用本站同源直链，无需直连 GitHub" : ""}${totalDownloads > 0 ? ` · GitHub 累计下载 ${totalDownloads} 次` : ""}）`;
         } catch (_) {
           // Silently retain built-in fallback release data
         }

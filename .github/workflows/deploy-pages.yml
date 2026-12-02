@@ -32,10 +32,12 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Assemble clean static site bundle
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           rm -rf _site
-          mkdir -p _site/assets/sprites
+          mkdir -p _site/assets/sprites _site/downloads
           cp index.html _site/index.html
           cp assets/manifest.json _site/assets/manifest.json
           cp -R assets/sprites/. _site/assets/sprites/
@@ -46,7 +48,49 @@ jobs:
             cp -R assets/pets/xiaohui/sprites/. _site/assets/pets/xiaohui/sprites/
             rm -f _site/assets/pets/xiaohui/sprites/contact_sheet.png
           fi
+
+          # Mirror latest Release installers into _site/downloads/ so users who can open GitHub Pages
+          # can download all packages directly from the same domain without reaching github.com
+          LATEST_JSON="$(gh api "repos/${{ github.repository }}/releases/latest" || true)"
+          if [ -n "$LATEST_JSON" ]; then
+            LATEST_TAG="$(printf '%s' "$LATEST_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("tag_name",""))')"
+            if [ -n "$LATEST_TAG" ]; then
+              echo "Mirroring release assets for $LATEST_TAG into _site/downloads/..."
+              gh release download "$LATEST_TAG" -R "${{ github.repository }}" --dir _site/downloads --clobber
+              printf '%s' "$LATEST_JSON" | python3 -c '
+import hashlib, json, pathlib, sys
+rel = json.load(sys.stdin)
+dl_dir = pathlib.Path("_site/downloads")
+mirrored = []
+for a in rel.get("assets", []):
+    name = a.get("name", "")
+    f = dl_dir / name
+    if f.is_file():
+        digest = a.get("digest") or ("sha256:" + hashlib.sha256(f.read_bytes()).hexdigest())
+        mirrored.append({
+            "name": name,
+            "size": f.stat().st_size,
+            "mirror_url": f"./downloads/{name}",
+            "browser_download_url": a.get("browser_download_url", ""),
+            "digest": digest,
+            "download_count": a.get("download_count", 0),
+        })
+out = {
+    "tag_name": rel.get("tag_name", ""),
+    "name": rel.get("name", ""),
+    "published_at": rel.get("published_at", ""),
+    "html_url": rel.get("html_url", ""),
+    "body": rel.get("body", ""),
+    "assets": mirrored,
+}
+(dl_dir / "manifest.json").write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+print(f"Mirrored {len(mirrored)} assets for {out[\"tag_name\"]}")
+'
+            fi
+          fi
+
           touch _site/.nojekyll
+          ls -lh _site/downloads/ || true
           du -sh _site
 
       - name: Setup GitHub Pages

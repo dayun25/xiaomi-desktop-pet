@@ -2,9 +2,23 @@ name: Build Standalone Offline macOS XiaoMi App (Apple Silicon + Intel)
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional GitHub Release tag to attach built macOS zips (e.g. v1.1.0)"
+        required: false
+        default: ""
+      attach_run_id:
+        description: "Optional existing workflow run ID to attach artifacts from without rebuilding"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  actions: read
 
 jobs:
   build-macos:
+    if: ${{ inputs.attach_run_id == '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -152,3 +166,27 @@ jobs:
         with:
           name: ${{ matrix.artifact_name }}
           path: dist/小咪桌宠-macOS-${{ matrix.arch_label }}.zip
+
+  attach-release:
+    needs: [build-macos]
+    if: ${{ always() && inputs.release_tag != '' && (inputs.attach_run_id != '' || needs.build-macos.result == 'success') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download macOS artifacts and upload to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag }}
+          RUN_ID: ${{ inputs.attach_run_id != '' && inputs.attach_run_id || github.run_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p dl/arm64 dl/x64
+          gh run download "$RUN_ID" -R "${{ github.repository }}" -n xiaomi-macos-arm64 -D dl/arm64
+          gh run download "$RUN_ID" -R "${{ github.repository }}" -n xiaomi-macos-x64 -D dl/x64
+          ARM_ZIP="$(find dl/arm64 -name '*.zip' | head -n 1)"
+          X64_ZIP="$(find dl/x64 -name '*.zip' | head -n 1)"
+          cp "$ARM_ZIP" "XiaoMi-Pet-${TAG}-macOS-AppleSilicon.zip"
+          cp "$X64_ZIP" "XiaoMi-Pet-${TAG}-macOS-Intel.zip"
+          sha256sum "XiaoMi-Pet-${TAG}-macOS-AppleSilicon.zip" "XiaoMi-Pet-${TAG}-macOS-Intel.zip"
+          gh release upload "$TAG" -R "${{ github.repository }}" --clobber \
+            "XiaoMi-Pet-${TAG}-macOS-AppleSilicon.zip#小咪桌宠 ${TAG} - macOS Apple 芯片版 (.zip)" \
+            "XiaoMi-Pet-${TAG}-macOS-Intel.zip#小咪桌宠 ${TAG} - macOS Intel 芯片版 (.zip)"

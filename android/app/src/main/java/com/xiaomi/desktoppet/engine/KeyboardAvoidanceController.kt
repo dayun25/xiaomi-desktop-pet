@@ -82,58 +82,34 @@ object KeyboardAvoidanceController {
     }
 
     /**
-     * Always routes keyboard-dodging cats to LEFT_EDGE and RIGHT_EDGE (never TOP_EDGE),
-     * preferring the side closer to each cat's current X so paths don't awkwardly cross.
+     * Always routes keyboard-dodging cats to LEFT_EDGE or RIGHT_EDGE (never TOP_EDGE),
+     * strictly picking the side closer to each cat's current X so cats never cross the screen.
+     * Multiple cats on the same side stack vertically cleanly without overlap.
      */
     fun chooseKeyboardDodgeAnchor(
         petX: Float,
         fullWidth: Int,
         safeBoundsAboveKeyboard: ScreenBounds,
-        occupiedAnchors: Set<HideAnchor>,
+        @Suppress("UNUSED_PARAMETER") occupiedAnchors: Set<HideAnchor> = emptySet(),
     ): HideAnchor {
         val midX = safeBoundsAboveKeyboard.left + safeBoundsAboveKeyboard.width * 0.5f
         val centerX = petX + fullWidth * 0.5f
-        val isLeftCloser = centerX < midX
-
-        val order = if (isLeftCloser) {
-            listOf(HideAnchor.LEFT_EDGE, HideAnchor.RIGHT_EDGE)
-        } else {
-            listOf(HideAnchor.RIGHT_EDGE, HideAnchor.LEFT_EDGE)
-        }
-        return order.firstOrNull { it !in occupiedAnchors } ?: order.first()
+        return if (centerX < midX) HideAnchor.LEFT_EDGE else HideAnchor.RIGHT_EDGE
     }
 
     /**
-     * Assigns LEFT_EDGE / RIGHT_EDGE to a list of dodging cats sorted by X so the leftmost cat
-     * glides cleanly to LEFT_EDGE and the rightmost cat glides cleanly to RIGHT_EDGE.
+     * Assigns LEFT_EDGE / RIGHT_EDGE to each dodging cat purely from its own current X position,
+     * allowing both cats to peek vertically stacked on the same side when both started on that side.
      */
     fun assignKeyboardSideAnchors(
         catsByX: List<Pair<String, Float>>,
         safeBoundsAboveKeyboard: ScreenBounds,
-        occupiedSideAnchors: Set<HideAnchor> = emptySet(),
+        @Suppress("UNUSED_PARAMETER") occupiedSideAnchors: Set<HideAnchor> = emptySet(),
     ): Map<String, HideAnchor> {
         val result = LinkedHashMap<String, HideAnchor>()
         if (catsByX.isEmpty()) return result
-        val used = LinkedHashSet(occupiedSideAnchors)
-
-        if (catsByX.size == 1) {
-            val (id, x) = catsByX.first()
-            result[id] = chooseKeyboardDodgeAnchor(x, 0, safeBoundsAboveKeyboard, used)
-            return result
-        }
-
-        val sorted = catsByX.sortedBy { it.second }
-        val leftId = sorted.first().first
-        val rightId = sorted.last().first
-        val leftAnchor = if (HideAnchor.LEFT_EDGE !in used) HideAnchor.LEFT_EDGE else HideAnchor.RIGHT_EDGE
-        used.add(leftAnchor)
-        val rightAnchor = if (HideAnchor.RIGHT_EDGE !in used) HideAnchor.RIGHT_EDGE else HideAnchor.LEFT_EDGE
-        result[leftId] = leftAnchor
-        result[rightId] = rightAnchor
-
-        for (i in 1 until sorted.size - 1) {
-            val (id, x) = sorted[i]
-            result[id] = chooseKeyboardDodgeAnchor(x, 0, safeBoundsAboveKeyboard, used)
+        for ((id, centerX) in catsByX) {
+            result[id] = chooseKeyboardDodgeAnchor(centerX, 0, safeBoundsAboveKeyboard)
         }
         return result
     }

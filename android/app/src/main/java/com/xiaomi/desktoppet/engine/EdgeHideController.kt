@@ -425,9 +425,13 @@ object EdgeHideController {
             else -> HideAnchor.RIGHT_EDGE
         }
 
-        if (preferred == HideAnchor.TOP_EDGE) {
-            // Multiple cats can hide side-by-side along the top edge without stacking.
-            return HideAnchor.TOP_EDGE
+        if (preferred == HideAnchor.TOP_EDGE ||
+            preferred == HideAnchor.LEFT_EDGE ||
+            preferred == HideAnchor.RIGHT_EDGE
+        ) {
+            // Multiple cats can hide cleanly along the same top/left/right edge
+            // (side edges stack vertically via resolveNonOverlappingSideY without overlapping).
+            return preferred
         }
 
         if (preferred !in occupiedAnchors) return preferred
@@ -439,6 +443,73 @@ object EdgeHideController {
             occupiedAnchors = occupiedAnchors,
             preferCorner = nearBottom,
         )
+    }
+
+    /**
+     * Picks the nearest side edge (LEFT_EDGE or RIGHT_EDGE) purely from the cat's current X,
+     * allowing multiple cats to peek from the same side instead of kicking across the screen.
+     */
+    fun nearestSideEdgeAnchor(
+        x: Float,
+        fullWidth: Int,
+        safeBounds: ScreenBounds,
+    ): HideAnchor {
+        val midX = safeBounds.left + safeBounds.width * 0.5f
+        val catCenterX = x + fullWidth * 0.5f
+        return if (catCenterX < midX) HideAnchor.LEFT_EDGE else HideAnchor.RIGHT_EDGE
+    }
+
+    /**
+     * Resolves a non-overlapping vertical Y coordinate for a cat hiding on LEFT_EDGE or RIGHT_EDGE
+     * when one or more other cats are already peeking on that same edge.
+     */
+    fun resolveNonOverlappingSideY(
+        desiredY: Int,
+        fullHeight: Int,
+        safeBounds: ScreenBounds,
+        occupiedVerticalRanges: List<IntRange>,
+        gapPx: Int = 12,
+    ): Int {
+        val safeH = fullHeight.coerceAtLeast(1)
+        val minY = safeBounds.top
+        val maxY = safeBounds.groundYFor(safeH).coerceAtLeast(minY)
+        val clamped = desiredY.coerceIn(minY, maxY)
+        if (occupiedVerticalRanges.isEmpty()) return clamped
+
+        val safeGap = gapPx.coerceAtLeast(0)
+        fun overlapsAny(y: Int): Boolean {
+            val top = y
+            val bottom = y + safeH
+            return occupiedVerticalRanges.any { r ->
+                top < (r.last + safeGap) && bottom > (r.first - safeGap)
+            }
+        }
+
+        if (!overlapsAny(clamped)) return clamped
+
+        val candidates = LinkedHashSet<Int>()
+        for (r in occupiedVerticalRanges) {
+            val above = r.first - safeGap - safeH
+            val below = r.last + safeGap
+            if (above in minY..maxY) candidates.add(above)
+            if (below in minY..maxY) candidates.add(below)
+        }
+        candidates.add(minY)
+        candidates.add(maxY)
+
+        val valid = candidates.filter { !overlapsAny(it) }
+        if (valid.isNotEmpty()) {
+            return valid.minByOrNull { abs(it - clamped) } ?: clamped
+        }
+
+        // Tight-space fallback: pick candidate with minimal overlap area.
+        return candidates.minByOrNull { y ->
+            val top = y
+            val bottom = y + safeH
+            occupiedVerticalRanges.sumOf { r ->
+                (minOf(bottom, r.last) - maxOf(top, r.first)).coerceAtLeast(0)
+            }
+        } ?: clamped
     }
 
     fun chooseFreeAnchor(

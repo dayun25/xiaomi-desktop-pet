@@ -743,6 +743,13 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 occupiedSideAnchors = occupiedSideAnchors,
             )
 
+            val sideBoundsAboveKb = boundsAboveKb.copy(
+                top = (boundsAboveKb.top + topBarClearancePx).coerceAtMost(boundsAboveKb.bottom - 100),
+                bottom = (imeTop - inputBarClearancePx).coerceIn(
+                    (boundsAboveKb.top + topBarClearancePx + 100).coerceAtMost(boundsAboveKb.bottom),
+                    boundsAboveKb.bottom,
+                ),
+            )
             toDodge.forEachIndexed { idx, c ->
                 if (!c.keyboardAutoDodged) {
                     c.keyboardAutoDodged = true
@@ -767,6 +774,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                     overrideY = dodgeY,
                     customDurationMs = EdgeHideController.KEYBOARD_DODGE_ANIM_MS,
                     customInOutEase = true,
+                    verticalBoundsOverride = sideBoundsAboveKb,
                 )
             }
             publishSnapshot()
@@ -813,6 +821,22 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             }
         }
         return set
+    }
+
+    private fun occupiedSideVerticalRanges(anchor: HideAnchor, excludePetId: String? = null): List<IntRange> {
+        if (anchor != HideAnchor.LEFT_EDGE && anchor != HideAnchor.RIGHT_EDGE) return emptyList()
+        val ranges = ArrayList<IntRange>()
+        for (c in controllers.values) {
+            if (c.petId == excludePetId) continue
+            if (!c.overlayAttached || c.hideStage == HideStage.NONE || c.hideAnchor != anchor) continue
+            val transition = c.activeHideTransition
+            val topY = transition?.toY?.roundToInt() ?: c.currentHideLayout?.windowY ?: c.petParams?.y ?: continue
+            val height = transition?.toHeight ?: c.currentHideLayout?.windowHeight ?: c.petParams?.height ?: continue
+            if (height > 0) {
+                ranges.add(topY..(topY + height))
+            }
+        }
+        return ranges
     }
 
     // ---- Social Coordination (Blocks 01 & 02) ----
@@ -1209,13 +1233,10 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         c.preKeyboardHideAnchor = null
         c.preKeyboardPosX = null
         val bounds = computeScreenBounds()
-        val anchor = EdgeHideController.chooseFreeAnchor(
-            preferredAnchor = preferredAnchor,
+        val anchor = preferredAnchor ?: EdgeHideController.nearestSideEdgeAnchor(
             x = c.physics.posX,
             fullWidth = c.currentFullWidth(),
             safeBounds = bounds,
-            occupiedAnchors = occupiedHideAnchors(excludePetId = petId),
-            preferCorner = false,
         )
         c.enterHide(anchor, HideStage.HIDDEN, persist = true, animate = true)
         publishSnapshot()
@@ -2343,15 +2364,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                             setState("stand")
                         } else if (!appConfig.lowDisturbanceMode && Random.nextFloat() < EDGE_AUTO_HIDE_CHANCE) {
                             val edgeAnchor = if (event.isLeftEdge) HideAnchor.LEFT_EDGE else HideAnchor.RIGHT_EDGE
-                            val free = EdgeHideController.chooseFreeAnchor(
-                                preferredAnchor = edgeAnchor,
-                                x = physics.posX,
-                                fullWidth = currentFullWidth(),
-                                safeBounds = bounds,
-                                occupiedAnchors = occupiedHideAnchors(excludePetId = petId),
-                                preferCorner = false,
-                            )
-                            enterHide(free, HideStage.HIDDEN, persist = true, animate = true)
+                            enterHide(edgeAnchor, HideStage.HIDDEN, persist = true, animate = true)
                         } else {
                             // Block 00: stop & rest at edge instead of bouncing right back.
                             val decision = scheduler.nextDecision(currentStateName, petState)
@@ -2403,6 +2416,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             overrideY: Int? = null,
             customDurationMs: Long? = null,
             customInOutEase: Boolean = false,
+            verticalBoundsOverride: ScreenBounds? = null,
         ) {
             if (!overlayAttached) return
             val view = petView ?: return
@@ -2430,6 +2444,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                         overrideY = overrideY,
                         customDurationMs = customDurationMs,
                         customInOutEase = customInOutEase,
+                        verticalBoundsOverride = verticalBoundsOverride,
                     )
                     return
                 }
@@ -2455,6 +2470,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                     overrideY = overrideY,
                     customDurationMs = customDurationMs,
                     customInOutEase = customInOutEase,
+                    verticalBoundsOverride = verticalBoundsOverride,
                 )
                 return
             }
@@ -2469,12 +2485,27 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             currentStateName = targetPose
             currentMetrics = computeMetricsFor(targetSpec, instanceConfig.scalePercent)
 
+            val rawDesiredY = overrideY ?: params.y
+            val resolvedY = if (anchor == HideAnchor.LEFT_EDGE || anchor == HideAnchor.RIGHT_EDGE) {
+                val occupiedRanges = occupiedSideVerticalRanges(anchor, excludePetId = petId)
+                val vBounds = verticalBoundsOverride ?: hideBounds
+                EdgeHideController.resolveNonOverlappingSideY(
+                    desiredY = rawDesiredY,
+                    fullHeight = currentMetrics.windowHeightPx,
+                    safeBounds = vBounds,
+                    occupiedVerticalRanges = occupiedRanges,
+                    gapPx = (10f * density).roundToInt(),
+                )
+            } else {
+                rawDesiredY
+            }
+
             val layout = EdgeHideController.computeLayout(
                 anchor = anchor,
                 stage = stage,
                 fullWidth = currentMetrics.windowWidthPx,
                 fullHeight = currentMetrics.windowHeightPx,
-                currentY = overrideY ?: params.y,
+                currentY = resolvedY,
                 safeBounds = hideBounds,
                 minExposedPx = minExposedWidthPx(),
                 availableStates = manifest.states.keys,
@@ -2531,6 +2562,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             overrideY: Int? = null,
             customDurationMs: Long? = null,
             customInOutEase: Boolean = false,
+            verticalBoundsOverride: ScreenBounds? = null,
         ) {
             if (!overlayAttached) return
             val params = petParams ?: return
@@ -2559,12 +2591,27 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             currentStateName = targetPose
             currentMetrics = computeMetricsFor(targetSpec, instanceConfig.scalePercent)
 
+            val rawDesiredY = overrideY ?: params.y
+            val resolvedY = if (anchor == HideAnchor.LEFT_EDGE || anchor == HideAnchor.RIGHT_EDGE) {
+                val occupiedRanges = occupiedSideVerticalRanges(anchor, excludePetId = petId)
+                val vBounds = verticalBoundsOverride ?: hideBounds
+                EdgeHideController.resolveNonOverlappingSideY(
+                    desiredY = rawDesiredY,
+                    fullHeight = currentMetrics.windowHeightPx,
+                    safeBounds = vBounds,
+                    occupiedVerticalRanges = occupiedRanges,
+                    gapPx = (10f * density).roundToInt(),
+                )
+            } else {
+                rawDesiredY
+            }
+
             val layout = EdgeHideController.computeLayout(
                 anchor = anchor,
                 stage = HideStage.HIDDEN,
                 fullWidth = currentMetrics.windowWidthPx,
                 fullHeight = currentMetrics.windowHeightPx,
-                currentY = overrideY ?: params.y,
+                currentY = resolvedY,
                 safeBounds = hideBounds,
                 minExposedPx = minExposedWidthPx(),
                 availableStates = manifest.states.keys,

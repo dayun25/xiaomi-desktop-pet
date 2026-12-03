@@ -72,6 +72,44 @@ class TopHideAndKeyboardAvoidanceTest {
             edgeThresholdPx = 84f,
         )
         assertEquals(HideAnchor.BOTTOM_LEFT_CORNER, cornerSnap)
+
+        // Second cat dragged to the SAME right edge -> stays on RIGHT_EDGE (never kicked to LEFT_EDGE!)
+        val sameSideRight = EdgeHideController.detectSnapAnchorOnDrop(
+            x = portraitSafe.right - 220f,
+            y = 1100f,
+            fullWidth = 220,
+            fullHeight = 220,
+            safeBounds = portraitSafe,
+            edgeThresholdPx = 84f,
+            occupiedAnchors = setOf(HideAnchor.RIGHT_EDGE),
+        )
+        assertEquals(HideAnchor.RIGHT_EDGE, sameSideRight)
+
+        // Second cat dragged to the SAME left edge -> stays on LEFT_EDGE
+        val sameSideLeft = EdgeHideController.detectSnapAnchorOnDrop(
+            x = portraitSafe.left.toFloat(),
+            y = 900f,
+            fullWidth = 220,
+            fullHeight = 220,
+            safeBounds = portraitSafe,
+            edgeThresholdPx = 84f,
+            occupiedAnchors = setOf(HideAnchor.LEFT_EDGE),
+        )
+        assertEquals(HideAnchor.LEFT_EDGE, sameSideLeft)
+
+        // Vertical anti-overlap stacks second cat cleanly above/below first cat on the same edge
+        val firstRange = 1000..1220
+        val resolvedY = EdgeHideController.resolveNonOverlappingSideY(
+            desiredY = 1050,
+            fullHeight = 220,
+            safeBounds = portraitSafe,
+            occupiedVerticalRanges = listOf(firstRange),
+            gapPx = 24,
+        )
+        assertTrue(
+            "Resolved Y ($resolvedY..${resolvedY + 220}) must not overlap $firstRange with 24px gap",
+            resolvedY + 220 <= firstRange.first - 24 || resolvedY >= firstRange.last + 24,
+        )
     }
 
     @Test
@@ -210,13 +248,30 @@ class TopHideAndKeyboardAvoidanceTest {
         assertFalse(secondAnchor.isCorner)
         assertFalse(secondAnchor.isTopEdge)
 
-        // Two cats assigned by X -> leftmost gets LEFT_EDGE, rightmost gets RIGHT_EDGE
-        val assigned = KeyboardAvoidanceController.assignKeyboardSideAnchors(
+        // Two cats assigned purely by each cat's own nearest side edge:
+        // One left + one right -> LEFT_EDGE + RIGHT_EDGE
+        val splitAssigned = KeyboardAvoidanceController.assignKeyboardSideAnchors(
             catsByX = listOf("xiaohui" to 780f, "xiaomi" to 240f),
             safeBoundsAboveKeyboard = aboveKb,
         )
-        assertEquals(HideAnchor.LEFT_EDGE, assigned["xiaomi"])
-        assertEquals(HideAnchor.RIGHT_EDGE, assigned["xiaohui"])
+        assertEquals(HideAnchor.LEFT_EDGE, splitAssigned["xiaomi"])
+        assertEquals(HideAnchor.RIGHT_EDGE, splitAssigned["xiaohui"])
+
+        // Both cats on the right half -> BOTH stay on RIGHT_EDGE (stacked vertically, never crossing!)
+        val sameRightAssigned = KeyboardAvoidanceController.assignKeyboardSideAnchors(
+            catsByX = listOf("xiaomi" to 700f, "xiaohui" to 860f),
+            safeBoundsAboveKeyboard = aboveKb,
+        )
+        assertEquals(HideAnchor.RIGHT_EDGE, sameRightAssigned["xiaomi"])
+        assertEquals(HideAnchor.RIGHT_EDGE, sameRightAssigned["xiaohui"])
+
+        // Both cats on the left half -> BOTH stay on LEFT_EDGE
+        val sameLeftAssigned = KeyboardAvoidanceController.assignKeyboardSideAnchors(
+            catsByX = listOf("xiaomi" to 180f, "xiaohui" to 320f),
+            safeBoundsAboveKeyboard = aboveKb,
+        )
+        assertEquals(HideAnchor.LEFT_EDGE, sameLeftAssigned["xiaomi"])
+        assertEquals(HideAnchor.LEFT_EDGE, sameLeftAssigned["xiaohui"])
 
         // Side Y sits cleanly ABOVE the input bar (keyboardTopPx - inputBarClearance)
         val inputBarClearance = 204

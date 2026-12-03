@@ -183,4 +183,56 @@ class TouchChaseEngineTest {
         assertNull(afterBg.holdX)
         assertTrue(afterBg.hearts.isEmpty())
     }
+
+    @Test
+    fun pounceRandomizesSideProfileStylesAndAdvancesFrameProgress() {
+        val engine = TouchChaseEngine(density = 2f, rng = Random(7))
+        engine.configureArena(1080f, 1400f, 200f, 200f, 40f, resetCatPosition = true)
+        engine.configurePounceStyles(listOf("pounce_leap", "pounce_reach", "play_fight"))
+
+        val seenStyles = mutableSetOf<String>()
+        val seenDirs = mutableSetOf<String>()
+        val firstJumpProgress = mutableListOf<Float>()
+
+        for (jumpIdx in 0 until 6) {
+            val goRight = jumpIdx % 2 == 0
+            val catCenter = engine.snapshot().catX + 100f
+            val aimX = (catCenter + if (goRight) 180f else -180f).coerceIn(80f, 1000f)
+            val aimY = 620f
+            val dodgeX = if (goRight) 60f else 1020f
+
+            engine.onFingerDownOrMove(aimX, aimY)
+            var launched = false
+            for (stepIdx in 0 until 200) {
+                val st = engine.step(0.02f)
+                if (jumpIdx == 0 && (st.phase == TouchChasePhase.CROUCHING || st.phase == TouchChasePhase.POUNCING)) {
+                    st.frameProgress?.let { firstJumpProgress.add(it) }
+                }
+                if (!launched && st.phase == TouchChasePhase.POUNCING) {
+                    launched = true
+                    seenStyles.add(st.pounceStyle)
+                    if (st.pounceStyle == "pounce_leap" || st.pounceStyle == "pounce_reach") {
+                        val suffix = if (goRight) "_right" else "_left"
+                        assertTrue("Expected $suffix for ${st.poseState}", st.poseState.endsWith(suffix))
+                        seenDirs.add(suffix)
+                    }
+                    // Dodge away so cat misses and recovers cleanly for next jump
+                    engine.onFingerDownOrMove(dodgeX, 200f)
+                }
+                if (launched && st.phase == TouchChasePhase.MISSED) {
+                    // Step through sulk + cooldown
+                    repeat(70) { engine.step(0.02f) }
+                    break
+                }
+            }
+            assertTrue("Expected jump #$jumpIdx to launch", launched)
+        }
+
+        assertTrue("Expected pounce_leap in $seenStyles", "pounce_leap" in seenStyles)
+        assertTrue("Expected pounce_reach in $seenStyles", "pounce_reach" in seenStyles)
+        assertEquals(setOf("_right", "_left"), seenDirs)
+        assertTrue("Expected multi-frame progress across jump", firstJumpProgress.size >= 10)
+        assertTrue("Expected progress to start low", firstJumpProgress.first() < 0.25f)
+        assertTrue("Expected progress to advance near end", firstJumpProgress.last() > 0.70f)
+    }
 }

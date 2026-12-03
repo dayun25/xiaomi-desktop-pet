@@ -10,6 +10,7 @@ Implements Block 03 (追鼠标与爪尖遮挡):
 from __future__ import annotations
 
 import math
+import random
 import time
 from typing import Any, Callable
 
@@ -405,10 +406,12 @@ class MouseChaseController:
         ground_reach_margin_px: float = DEFAULT_GROUND_REACH_MARGIN_PX,
         on_finished: Callable[[str], None] | None = None,
         paw_anchor_frac: tuple[float, float] | None = None,
+        rng: random.Random | None = None,
     ) -> None:
         self._window = window
         self._cursor_hold = cursor_hold
         self._clock = clock if clock is not None else time.monotonic
+        self._rng = rng if rng is not None else random.Random()
         self._enable_real_cursor_hold = bool(enable_real_cursor_hold)
         self._configured_hit_radius_px = float(hit_radius_px) if hit_radius_px is not None else None
         self._hold_duration_sec = max(0.05, float(hold_duration_sec))
@@ -441,6 +444,10 @@ class MouseChaseController:
         self._crouch_progress: float = 0.0
         self._missed_elapsed: float = 0.0
         self._caught_midair: bool = False
+        self._active_pounce_style: str = ""
+        self._last_pounce_style: str = ""
+        self._pounce_elapsed_sec: float = 0.0
+        self._pounce_total_flight_sec: float = 0.55
 
     @property
     def phase(self) -> str:
@@ -474,15 +481,48 @@ class MouseChaseController:
     def misses_count(self) -> int:
         return self._misses_count
 
+    @property
+    def active_pounce_style(self) -> str:
+        return self._active_pounce_style
+
+    def _is_directional_pounce_style(self, style: str | None = None) -> bool:
+        s = self._active_pounce_style if style is None else style
+        return s in ("pounce_leap", "pounce_reach")
+
+    def override_frame_index(self, frame_count: int) -> int | None:
+        """Return arc-synchronized frame index for multi-frame crouch/pounce progression."""
+        if frame_count <= 1:
+            return None
+        if self._phase == "crouching" and self._is_directional_pounce_style():
+            crouch_end = min(2, frame_count - 1)
+            p = max(0.0, min(1.0, self._crouch_progress))
+            return min(frame_count - 1, max(0, int(round(p * crouch_end))))
+        if self._phase == "pouncing":
+            flight_t = max(0.18, self._pounce_total_flight_sec)
+            p = max(0.0, min(1.0, self._pounce_elapsed_sec / flight_t))
+            if self._is_directional_pounce_style():
+                start_idx = min(2, frame_count - 1)
+                span = max(0, (frame_count - 1) - start_idx)
+                return min(frame_count - 1, start_idx + int(round(p * span)))
+            return min(frame_count - 1, int(round(p * (frame_count - 1))))
+        return None
+
     def visual_transform(self) -> tuple[float, float, float]:
         """Return (scale_x, scale_y, rotation_deg) for lively crouch, pounce, and missed feedback."""
+        dedicated = self._is_directional_pounce_style()
         if self._phase == "crouching":
             p = max(0.0, min(1.0, self._crouch_progress))
             eased = p * p
+            if dedicated:
+                return (1.0 + 0.06 * eased, 1.0 - 0.09 * eased, 0.0)
             return (1.0 + 0.12 * eased, 1.0 - 0.18 * eased, 0.0)
         if self._phase == "pouncing":
-            raw_deg = math.degrees(math.atan2(self._pounce_vy, max(180.0, abs(self._pounce_vx)))) * 0.42
-            clamped = max(-22.0, min(20.0, raw_deg))
+            raw_deg = math.degrees(math.atan2(self._pounce_vy, max(180.0, abs(self._pounce_vx))))
+            if dedicated:
+                clamped = max(-10.0, min(10.0, raw_deg * 0.22))
+                rot = clamped if self._facing_right else -clamped
+                return (0.98, 1.03, rot)
+            clamped = max(-22.0, min(20.0, raw_deg * 0.42))
             rot = clamped if self._facing_right else -clamped
             return (0.95, 1.07, rot)
         if self._phase == "falling":
@@ -607,7 +647,58 @@ class MouseChaseController:
             except TypeError:
                 spawner(count)
 
+    def _available_pounce_styles(self) -> list[str]:
+        manifest = getattr(self._window, "manifest", None)
+        has_state = getattr(manifest, "has_state", None) if manifest is not None else None
+        if not callable(has_state):
+            return ["fall"]
+        styles: list[str] = []
+        if has_state("pounce_leap_right") and has_state("pounce_leap_left"):
+            styles.append("pounce_leap")
+        if has_state("pounce_reach_right") and has_state("pounce_reach_left"):
+            styles.append("pounce_reach")
+        if has_state("play_fight"):
+            styles.append("play_fight")
+        if not styles:
+            styles.append("fall")
+        return styles
+
+    def _choose_pounce_style(self, dx_abs: float, dy_up: float) -> str:
+        styles = self._available_pounce_styles()
+        if len(styles) == 1:
+            chosen = styles[0]
+        else:
+            steep = dx_abs < max(1.0, dy_up) * 0.45
+            base_weights = (
+                {"pounce_reach": 0.56, "pounce_leap": 0.34, "play_fight": 0.10}
+                if steep
+                else {"pounce_leap": 0.58, "pounce_reach": 0.34, "play_fight": 0.08}
+            )
+            weights: list[float] = []
+            for s in styles:
+                w = base_weights.get(s, 0.25)
+                if s == self._last_pounce_style:
+                    w *= 0.4
+                weights.append(max(0.01, w))
+            total = sum(weights)
+            roll = self._rng.random() * total
+            acc = 0.0
+            chosen = styles[-1]
+            for s, w in zip(styles, weights):
+                acc += w
+                if roll <= acc:
+                    chosen = s
+                    break
+        self._active_pounce_style = chosen
+        self._last_pounce_style = chosen
+        return chosen
+
     def _pounce_pose_state(self) -> str:
+        if self._is_directional_pounce_style():
+            suffix = "right" if self._facing_right else "left"
+            return f"{self._active_pounce_style}_{suffix}"
+        if self._active_pounce_style:
+            return self._active_pounce_style
         manifest = getattr(self._window, "manifest", None)
         if manifest is not None and callable(getattr(manifest, "has_state", None)):
             if manifest.has_state("play_fight"):
@@ -720,6 +811,9 @@ class MouseChaseController:
         self._crouch_progress = 0.0
         self._missed_elapsed = 0.0
         self._caught_midair = False
+        self._active_pounce_style = ""
+        self._pounce_elapsed_sec = 0.0
+        self._pounce_total_flight_sec = 0.55
         self._caught_global_pos = None
         self._last_exit_reason = None
         self._pause_autonomous()
@@ -935,7 +1029,8 @@ class MouseChaseController:
                 self._pounce_aim_pos = (cx, cy)
                 if abs(cx - center_x) > 1.0:
                     self._facing_right = cx >= center_x
-            self._set_window_state("stand")
+            crouch_pose = self._pounce_pose_state() if self._is_directional_pounce_style() else "stand"
+            self._set_window_state(crouch_pose)
             self._pause_autonomous()
 
             if elapsed >= DEFAULT_CROUCH_DURATION_SEC:
@@ -962,6 +1057,8 @@ class MouseChaseController:
                 self._pounce_vx = vx
                 self._pounce_vy = vy
                 self._pounce_ground_y = ground_y
+                self._pounce_elapsed_sec = 0.0
+                self._pounce_total_flight_sec = max(0.28, (-2.0 * vy) / gravity)
                 self._crouch_progress = 0.0
                 pose = self._pounce_pose_state()
                 self._set_window_state(pose)
@@ -971,6 +1068,7 @@ class MouseChaseController:
                     "phase": "pouncing",
                     "action": "pounce_launch",
                     "state": pose,
+                    "pounce_style": self._active_pounce_style,
                     "x": wx,
                     "y": ground_y,
                     "aim_pos": (aim_x, aim_y),
@@ -983,7 +1081,8 @@ class MouseChaseController:
             return {
                 "phase": "crouching",
                 "action": "crouching",
-                "state": "stand",
+                "state": crouch_pose,
+                "pounce_style": self._active_pounce_style,
                 "x": wx,
                 "y": ground_y,
                 "crouch_progress": self._crouch_progress,
@@ -993,6 +1092,7 @@ class MouseChaseController:
 
         if self._phase == "pouncing":
             safe_dt = max(0.0, min(0.08, float(dt)))
+            self._pounce_elapsed_sec += safe_dt
             gravity = DEFAULT_POUNCE_GRAVITY_PX_PER_SEC2
             next_x = max(min_x, min(max_x, wx + self._pounce_vx * safe_dt))
             next_y = wy + self._pounce_vy * safe_dt + 0.5 * gravity * safe_dt * safe_dt
@@ -1003,7 +1103,10 @@ class MouseChaseController:
                 if self._pounce_vy < 0.0:
                     self._pounce_vy = 0.0
 
-            pose = "fall" if self._pounce_vy > 110.0 else self._pounce_pose_state()
+            if self._is_directional_pounce_style():
+                pose = self._pounce_pose_state()
+            else:
+                pose = "fall" if self._pounce_vy > 110.0 else self._pounce_pose_state()
             self._set_window_state(pose)
             self._pause_autonomous()
             self._set_window_position(next_x, min(ground_y, next_y))
@@ -1075,6 +1178,7 @@ class MouseChaseController:
                 "phase": "pouncing",
                 "action": "pouncing",
                 "state": pose,
+                "pounce_style": self._active_pounce_style,
                 "x": next_x,
                 "y": next_y,
                 "paw_pos": paw_air,
@@ -1236,13 +1340,16 @@ class MouseChaseController:
             self._crouch_started_at = current_time
             self._crouch_progress = 0.0
             self._pounce_aim_pos = (cx, cy)
-            self._set_window_state("stand")
+            self._choose_pounce_style(abs(cx - center_x), max(1.0, (ground_y + wh * 0.5) - cy))
+            crouch_pose = self._pounce_pose_state() if self._is_directional_pounce_style() else "stand"
+            self._set_window_state(crouch_pose)
             self._pause_autonomous()
             self._request_repaint()
             return {
                 "phase": "crouching",
                 "action": "crouching",
-                "state": "stand",
+                "state": crouch_pose,
+                "pounce_style": self._active_pounce_style,
                 "x": wx,
                 "y": ground_y,
                 "crouch_progress": 0.0,
@@ -1293,6 +1400,9 @@ class MouseChaseController:
         self._crouch_progress = 0.0
         self._missed_elapsed = 0.0
         self._caught_midair = False
+        self._active_pounce_style = ""
+        self._pounce_elapsed_sec = 0.0
+        self._pounce_total_flight_sec = 0.55
         self._caught_global_pos = None
         self._last_exit_reason = str(reason)
 

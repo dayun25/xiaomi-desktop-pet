@@ -89,6 +89,10 @@ data class PetManifest(
             "beg" to listOf("beg", "stand", "sleep"),
             "groom" to listOf("groom", "patpat", "stand", "sleep"),
             "play_fight" to listOf("play_fight", "patpat", "stand", "sleep"),
+            "pounce_leap_right" to listOf("pounce_leap_right", "pounce_leap_left", "play_fight", "fall", "stand"),
+            "pounce_leap_left" to listOf("pounce_leap_left", "pounce_leap_right", "play_fight", "fall", "stand"),
+            "pounce_reach_right" to listOf("pounce_reach_right", "pounce_reach_left", "play_fight", "fall", "stand"),
+            "pounce_reach_left" to listOf("pounce_reach_left", "pounce_reach_right", "play_fight", "fall", "stand"),
         )
     }
 }

@@ -698,6 +698,81 @@ def test_high_cursor_pounce_dodged_triggers_missed_sulk_then_resumes() -> None:
     assert win._pos_y == pytest.approx(ground_y)
 
 
+def test_pounce_selects_multiple_side_profile_styles_and_advances_frames_across_arc() -> None:
+    """With directional pounce sprites available, controller varies styles randomly, matches left/right facing, and steps through multiple frames per jump."""
+    import random
+    from types import SimpleNamespace
+
+    manifest = SimpleNamespace(
+        has_state=lambda s: s
+        in (
+            "stand",
+            "walk_left",
+            "walk_right",
+            "fall",
+            "sulk",
+            "play_fight",
+            "pounce_leap_right",
+            "pounce_leap_left",
+            "pounce_reach_right",
+            "pounce_reach_left",
+        )
+    )
+    clock = FakeClock(900.0)
+    avail = (0, 0, 1920, 1040)
+    ground_y = 1040.0 - 184.0
+    win = FakePetWindow(x=700.0, y=ground_y, width=184, height=184, scale=0.72, manifest=manifest)
+    ctrl = MouseChaseController(
+        win,
+        cursor_hold=WinCursorHold(backend=FakeWin32Backend(), enabled=False),
+        clock=clock,
+        rng=random.Random(7),
+    )
+    assert ctrl.start() is True
+
+    seen_styles: set[str] = set()
+    seen_dirs: set[str] = set()
+    first_jump_frames: list[int] = []
+
+    # Run 6 dodged jumps alternating right & left to verify variety, facing direction, and multi-frame arc.
+    for jump_idx in range(6):
+        go_right = (jump_idx % 2 == 0)
+        aim_x = win._pos_x + (220.0 if go_right else -120.0)
+        aim_y = 480.0
+        dodged_x = 1800.0 if not go_right else 100.0
+        cursor = (aim_x, aim_y)
+        launched = False
+
+        for _ in range(180):
+            clock.advance(0.02)
+            res = ctrl.step(0.02, cursor, avail_rect=avail, screen_dpr=1.0, window_is_foreground=True)
+            if res["phase"] in ("crouching", "pouncing") and jump_idx == 0:
+                idx = ctrl.override_frame_index(8)
+                if idx is not None:
+                    first_jump_frames.append(idx)
+            if res["action"] == "pounce_launch":
+                launched = True
+                style = res["pounce_style"]
+                state = res["state"]
+                seen_styles.add(style)
+                if style in ("pounce_leap", "pounce_reach"):
+                    expected_suffix = "_right" if go_right else "_left"
+                    assert state.endswith(expected_suffix), f"Expected {expected_suffix}, got {state}"
+                    seen_dirs.add(expected_suffix)
+                cursor = (dodged_x, 220.0)
+            elif res["action"] == "missed_recovered":
+                # Advance past pounce cooldown before next jump
+                clock.advance(0.40)
+                break
+        assert launched is True
+
+    assert "pounce_leap" in seen_styles
+    assert "pounce_reach" in seen_styles
+    assert seen_dirs == {"_right", "_left"}
+    assert len(set(first_jump_frames)) >= 5, f"Expected multi-frame progression, got {first_jump_frames}"
+    assert first_jump_frames == sorted(first_jump_frames)
+
+
 def test_refuses_to_start_when_low_disturbance_zero_scale_or_hidden() -> None:
     win_dnd = FakePetWindow(low_disturbance_mode=True)
     ctrl_dnd = MouseChaseController(win_dnd)

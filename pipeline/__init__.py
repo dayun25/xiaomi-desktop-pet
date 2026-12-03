@@ -16,7 +16,16 @@ ICON_SIZE: tuple[int, int] = (128, 128)
 CONTACT_SHEET_REL_PATH = "sprites/contact_sheet.png"
 BOTTOM_MARGIN = 4
 
-NON_GROUNDED_STATES: frozenset[str] = frozenset({"drag", "fall"})
+NON_GROUNDED_STATES: frozenset[str] = frozenset(
+    {
+        "drag",
+        "fall",
+        "pounce_leap_right",
+        "pounce_leap_left",
+        "pounce_reach_right",
+        "pounce_reach_left",
+    }
+)
 
 
 @dataclass(frozen=True)

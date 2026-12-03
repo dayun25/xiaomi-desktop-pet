@@ -95,6 +95,26 @@ STATE_MOTION_PROMPTS: dict[str, str] = {
         "for treats, gives a tiny eager lip lick, then smoothly lowers its front paw back onto the "
         "ground and settles cleanly into the exact starting sitting pose."
     ),
+    "pounce_leap": (
+        "The side-profile cat facing right performs an energetic, athletic feline pounce leap "
+        "staying strictly centered in the middle of the frame with generous empty margin around "
+        "its entire body and fluffy tail on all four sides: it first coils in place into a low "
+        "hunting crouch with hindquarters tensed and ears forward, then springs powerfully upward "
+        "and slightly forward in side profile with its body stretched long, both front paws "
+        "reaching far forward and upward into empty air, hind legs extended back and fluffy tail "
+        "curved behind inside the frame, then swipes its front paws downward at the peak and "
+        "smoothly tucks its legs back down to land cleanly in the exact starting pose. Empty studio "
+        "air only, nothing near the paws."
+    ),
+    "pounce_reach": (
+        "The side-profile cat facing right performs a playful upright high-reach jump swat "
+        "staying strictly centered in the middle of the frame with generous empty margin around "
+        "its entire body and tail: it shifts weight onto its hind legs, rears up tall in 3/4 side "
+        "profile looking eagerly upward, springs off the ground into mid-air while batting and "
+        "pawing rapidly upward into empty air with both front paws (one paw higher than the other), "
+        "fluffy tail curved for balance, then gently drops back onto all four paws returning cleanly "
+        "to the exact starting pose. Empty studio air only, nothing near the paws."
+    ),
 }
 
 STATE_VIDEO_PROMPTS: dict[str, str] = {

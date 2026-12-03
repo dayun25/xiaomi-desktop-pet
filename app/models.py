@@ -28,6 +28,10 @@ STATE_FALLBACK_CHAINS: dict[str, tuple[str, ...]] = {
     "beg": ("beg", "stand", "sleep"),
     "groom": ("groom", "patpat", "stand", "sleep"),
     "play_fight": ("play_fight", "patpat", "stand", "sleep"),
+    "pounce_leap_right": ("pounce_leap_right", "pounce_leap_left", "play_fight", "fall", "stand"),
+    "pounce_leap_left": ("pounce_leap_left", "pounce_leap_right", "play_fight", "fall", "stand"),
+    "pounce_reach_right": ("pounce_reach_right", "pounce_reach_left", "play_fight", "fall", "stand"),
+    "pounce_reach_left": ("pounce_reach_left", "pounce_reach_right", "play_fight", "fall", "stand"),
 }
 
 EASTER_STATE_NAMES: tuple[str, ...] = (

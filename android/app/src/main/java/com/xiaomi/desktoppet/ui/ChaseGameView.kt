@@ -146,7 +146,7 @@ class ChaseGameView @JvmOverloads constructor(
             if (statsChanged) {
                 onStatsChanged?.invoke(state.catchCount, state.missCount, state.phase)
             }
-            advanceAnimationIfNeeded(state.poseState)
+            advanceAnimationIfNeeded(state)
             invalidate()
             handler.postDelayed(this, TICK_INTERVAL_MS)
         }
@@ -160,6 +160,19 @@ class ChaseGameView @JvmOverloads constructor(
         manifest = petManifest
         scalePercent = if (petScalePercent > 0) petScalePercent.coerceIn(1, 200) else 72
         pendingInitialCatX = initialCatX
+        val pounceStyles = buildList {
+            if (petManifest.hasState("pounce_leap_right") && petManifest.hasState("pounce_leap_left")) {
+                add("pounce_leap")
+            }
+            if (petManifest.hasState("pounce_reach_right") && petManifest.hasState("pounce_reach_left")) {
+                add("pounce_reach")
+            }
+            if (petManifest.hasState("play_fight")) {
+                add("play_fight")
+            }
+            if (isEmpty()) add("fall")
+        }
+        engine.configurePounceStyles(pounceStyles)
         pawFurPaint.color = if (petManifest.petId.contains("hui", ignoreCase = true)) {
             Color.parseColor("#AEB6BF")
         } else {
@@ -229,21 +242,27 @@ class ChaseGameView @JvmOverloads constructor(
         latestState = engine.snapshot()
     }
 
-    private fun advanceAnimationIfNeeded(targetPose: String) {
+    private fun advanceAnimationIfNeeded(state: TouchChaseState) {
         val m = manifest ?: return
         val now = System.currentTimeMillis()
+        val targetPose = state.poseState
         if (targetPose != currentPose) {
             currentPose = targetPose
             frameIndex = 0
             lastFrameSwitchMs = now
             reconfigureArena(resetCat = false)
-            return
         }
         val spec = m.resolveState(currentPose)
+        val count = spec.frames.size.coerceAtLeast(1)
+        val progress = state.frameProgress
+        if (progress != null) {
+            frameIndex = (progress.coerceIn(0f, 1f) * (count - 1)).roundToInt().coerceIn(0, count - 1)
+            lastFrameSwitchMs = now
+            return
+        }
         val intervalMs = (1000.0 / spec.fps.coerceAtLeast(1f)).roundToInt().coerceAtLeast(24)
         if (now - lastFrameSwitchMs >= intervalMs) {
             lastFrameSwitchMs = now
-            val count = spec.frames.size.coerceAtLeast(1)
             frameIndex = (frameIndex + 1) % count
         }
     }

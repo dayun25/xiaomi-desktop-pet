@@ -363,6 +363,94 @@
       ],
       "move_vx": 0.0,
       "display_scale": 1.0
+    },
+    "pounce_leap_right": {
+      "label": "向右侧面飞扑",
+      "frames": [
+        "sprites/pounce_leap_right/pounce_leap_right_0.png",
+        "sprites/pounce_leap_right/pounce_leap_right_1.png",
+        "sprites/pounce_leap_right/pounce_leap_right_2.png",
+        "sprites/pounce_leap_right/pounce_leap_right_3.png",
+        "sprites/pounce_leap_right/pounce_leap_right_4.png",
+        "sprites/pounce_leap_right/pounce_leap_right_5.png",
+        "sprites/pounce_leap_right/pounce_leap_right_6.png",
+        "sprites/pounce_leap_right/pounce_leap_right_7.png"
+      ],
+      "fps": 10.0,
+      "loop": false,
+      "repeat": 1,
+      "anchor_offset": [
+        0,
+        0
+      ],
+      "move_vx": 0.0,
+      "display_scale": 1.16
+    },
+    "pounce_leap_left": {
+      "label": "向左侧面飞扑",
+      "frames": [
+        "sprites/pounce_leap_left/pounce_leap_left_0.png",
+        "sprites/pounce_leap_left/pounce_leap_left_1.png",
+        "sprites/pounce_leap_left/pounce_leap_left_2.png",
+        "sprites/pounce_leap_left/pounce_leap_left_3.png",
+        "sprites/pounce_leap_left/pounce_leap_left_4.png",
+        "sprites/pounce_leap_left/pounce_leap_left_5.png",
+        "sprites/pounce_leap_left/pounce_leap_left_6.png",
+        "sprites/pounce_leap_left/pounce_leap_left_7.png"
+      ],
+      "fps": 10.0,
+      "loop": false,
+      "repeat": 1,
+      "anchor_offset": [
+        0,
+        0
+      ],
+      "move_vx": 0.0,
+      "display_scale": 1.16
+    },
+    "pounce_reach_right": {
+      "label": "向右高空捞爪扑",
+      "frames": [
+        "sprites/pounce_reach_right/pounce_reach_right_0.png",
+        "sprites/pounce_reach_right/pounce_reach_right_1.png",
+        "sprites/pounce_reach_right/pounce_reach_right_2.png",
+        "sprites/pounce_reach_right/pounce_reach_right_3.png",
+        "sprites/pounce_reach_right/pounce_reach_right_4.png",
+        "sprites/pounce_reach_right/pounce_reach_right_5.png",
+        "sprites/pounce_reach_right/pounce_reach_right_6.png",
+        "sprites/pounce_reach_right/pounce_reach_right_7.png"
+      ],
+      "fps": 10.0,
+      "loop": false,
+      "repeat": 1,
+      "anchor_offset": [
+        0,
+        0
+      ],
+      "move_vx": 0.0,
+      "display_scale": 1.16
+    },
+    "pounce_reach_left": {
+      "label": "向左高空捞爪扑",
+      "frames": [
+        "sprites/pounce_reach_left/pounce_reach_left_0.png",
+        "sprites/pounce_reach_left/pounce_reach_left_1.png",
+        "sprites/pounce_reach_left/pounce_reach_left_2.png",
+        "sprites/pounce_reach_left/pounce_reach_left_3.png",
+        "sprites/pounce_reach_left/pounce_reach_left_4.png",
+        "sprites/pounce_reach_left/pounce_reach_left_5.png",
+        "sprites/pounce_reach_left/pounce_reach_left_6.png",
+        "sprites/pounce_reach_left/pounce_reach_left_7.png"
+      ],
+      "fps": 10.0,
+      "loop": false,
+      "repeat": 1,
+      "anchor_offset": [
+        0,
+        0
+      ],
+      "move_vx": 0.0,
+      "display_scale": 1.16
     }
   }
 }

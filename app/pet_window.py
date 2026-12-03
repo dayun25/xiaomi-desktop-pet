@@ -1776,6 +1776,8 @@ class PetWindow(QWidget):
         frame_count = len(self._current_spec.frames)
         if frame_count <= 0:
             return
+        if self.mouse_chase.is_active and self.mouse_chase.override_frame_index(frame_count) is not None:
+            return
 
         next_index = self._frame_index + 1
         if next_index >= frame_count:
@@ -2364,7 +2366,15 @@ class PetWindow(QWidget):
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
         if self._scale_pct > 0:
-            pixmap = self._load_pixmap(self._current_spec, self._frame_index)
+            override_idx = (
+                self.mouse_chase.override_frame_index(len(self._current_spec.frames))
+                if self.mouse_chase.is_active
+                else None
+            )
+            pixmap = self._load_pixmap(
+                self._current_spec,
+                self._frame_index if override_idx is None else override_idx,
+            )
             if not pixmap.isNull():
                 draw_x, draw_y, draw_w, draw_h = self._draw_rect_for_spec(self._current_spec)
                 tilt_deg = self.current_peek_tilt_degrees()
@@ -2379,7 +2389,7 @@ class PetWindow(QWidget):
                     or abs(chase_rot) > 1e-3
                 )
                 flip_cat = self._social_facing_flip and not self._current_state_name.startswith(
-                    ("edge_peek_", "walk_")
+                    ("edge_peek_", "walk_", "pounce_")
                 )
                 if flip_cat or abs(tilt_deg) > 1e-3 or has_chase_xform:
                     painter.save()

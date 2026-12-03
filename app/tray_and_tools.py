@@ -940,7 +940,10 @@ class TrayAndMenuController(QObject):
                     error=str(exc) or exc.__class__.__name__,
                 )
             if not self._closed:
-                self._update_result_ready.emit(result, manual)
+                try:
+                    self._update_result_ready.emit(result, manual)
+                except RuntimeError:
+                    pass
 
         thread = threading.Thread(
             target=_worker,

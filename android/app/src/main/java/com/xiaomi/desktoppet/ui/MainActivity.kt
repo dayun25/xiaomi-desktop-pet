@@ -1021,7 +1021,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showUpdateAvailableDialog(currentVersion: String, release: ReleaseInfo) {
-        if (isFinishing || isDestroyed) return
+        if (isFinishing || isDestroyed || !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+            return
+        }
         val message = buildString {
             append(release.name)
             append("\n当前版本：v")

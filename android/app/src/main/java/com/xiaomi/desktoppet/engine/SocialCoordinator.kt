@@ -890,7 +890,7 @@ class SocialCoordinator(
         if (
             canTriggerDuoEaster(fed.scalePercent, spectator.scalePercent, duoMinScaleRatio, duoMaxScaleRatio) &&
             "duo_meal" in availableDuoScenes &&
-            rng.nextFloat() < (duoEasterProbability * 0.6f).coerceIn(0f, 1f)
+            rng.nextFloat() < duoEasterProbability.coerceIn(0f, 1f)
         ) {
             return startDuoEaster("duo_meal", fed, spectator, now)
         }
@@ -1055,6 +1055,7 @@ class SocialCoordinator(
         val approacherFlip = shouldFlipToFace(approacherCenterX, partnerCenterX)
         val partnerFlip = shouldFlipToFace(partnerCenterX, approacherCenterX)
         val approacherPose = if ("groom" in approacher.availableStates) "groom" else "patpat"
+        val partnerPose = if ("groom" in partner.availableStates) "groom" else "patpat"
         activeScene = SocialScene.Nuzzle(
             approacherId = approacher.petId,
             partnerId = partner.petId,
@@ -1068,7 +1069,7 @@ class SocialCoordinator(
             SocialCommand.SetFacingFlip(partner.petId, partnerFlip),
             SocialCommand.BringToFront(approacher.petId),
             SocialCommand.StopAndPose(approacher.petId, approacherPose, durationSec = durationSec),
-            SocialCommand.StopAndPose(partner.petId, "patpat", durationSec = durationSec),
+            SocialCommand.StopAndPose(partner.petId, partnerPose, durationSec = durationSec),
             SocialCommand.SpawnHearts(approacher.petId, count = 3),
             SocialCommand.SpawnHearts(partner.petId, count = 3),
         )
@@ -1903,7 +1904,7 @@ class SocialCoordinator(
         const val PLAY_FIGHT_APPROACH_TIMEOUT_MS = 10_000L
 
         const val DUO_EASTER_DURATION_MS = 4_500L
-        const val DEFAULT_DUO_EASTER_PROBABILITY = 0.35f
+        const val DEFAULT_DUO_EASTER_PROBABILITY = 1.0f
         const val DEFAULT_DUO_MIN_SCALE_RATIO = 0.85f
         const val DEFAULT_DUO_MAX_SCALE_RATIO = 1.15f
 

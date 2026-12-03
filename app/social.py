@@ -96,7 +96,7 @@ PLAY_FIGHT_Z_TOGGLE_SEC = 0.45
 PLAY_FIGHT_APPROACH_SPEED_PX_PER_SEC = 78.0
 PLAY_FIGHT_APPROACH_TIMEOUT_SEC = 14.0
 
-DUO_EASTER_PROBABILITY = 0.55
+DUO_EASTER_PROBABILITY = 1.0
 DUO_SCENE_DEFAULT_DURATION_SEC = 4.0
 
 PEEK_PLAY_INWARD_HEAD_RATIO = 1.2
@@ -1211,7 +1211,7 @@ class SocialCoordinator(QObject):
                         immediate=True,
                         acting_id=pet_id,
                     )
-                elif scene.phase == "watching" and state_name != "stand":
+                elif scene.phase == "watching" and state_name not in ("stand", "beg"):
                     if not (state_name == "feed" and scene.lick_until is not None):
                         self._end_scene(
                             now=t,
@@ -1476,26 +1476,27 @@ class SocialCoordinator(QObject):
         scene.ends_at = now + scene.watch_duration_sec
         scene.last_speed_px_per_sec = 0.0
 
+        watch_pose = "beg" if self._win_has_state(partner, "beg") else "stand"
         has_clear = callable(getattr(partner, "clear_social_override", None))
         if was_walking:
             self._clear_override(
                 scene.partner_id,
                 partner,
-                wait_grounded_frame=True,
+                wait_grounded_frame=(watch_pose == "stand"),
                 resume_autonomous=False,
             )
-            if not has_clear and self._win_state(partner) != "stand":
+            if watch_pose != "stand" or (not has_clear and self._win_state(partner) != "stand"):
                 self._set_state_guarded(
                     scene.partner_id,
                     partner,
-                    "stand",
+                    watch_pose,
                     autonomous_duration_sec=scene.watch_duration_sec + 1.0,
                 )
-        elif self._win_state(partner) != "stand":
+        elif self._win_state(partner) != watch_pose:
             self._set_state_guarded(
                 scene.partner_id,
                 partner,
-                "stand",
+                watch_pose,
                 autonomous_duration_sec=scene.watch_duration_sec + 1.0,
             )
 
@@ -2212,11 +2213,12 @@ class SocialCoordinator(QObject):
         )
         self._apply_facing_each_other(primary_win, partner_win)
         self._raise_window(partner_win)
+        primary_nuzzle_state = "groom" if self._win_has_state(primary_win, "groom") else "patpat"
         partner_nuzzle_state = "groom" if self._win_has_state(partner_win, "groom") else "patpat"
         self._set_state_guarded(
             scene.primary_id,
             primary_win,
-            "patpat",
+            primary_nuzzle_state,
             autonomous_duration_sec=NUZZLE_DURATION_SEC + 1.0,
         )
         self._set_state_guarded(

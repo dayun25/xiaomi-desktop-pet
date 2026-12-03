@@ -115,6 +115,37 @@ STATE_MOTION_PROMPTS: dict[str, str] = {
         "fluffy tail curved for balance, then gently drops back onto all four paws returning cleanly "
         "to the exact starting pose. Empty studio air only, nothing near the paws."
     ),
+    "groom_side": (
+        "The sitting cat remains locked in strict 90-degree flat profile facing strictly right "
+        "throughout EVERY SINGLE FRAME (nose pointing strictly 3 o'clock right, only one side eye "
+        "visible in profile, NEVER turning head or glancing toward the camera even slightly), "
+        "centered with generous empty margin around its body and tail: it gently leans its head "
+        "and neck straight forward to the right with eyes softly squinted shut, makes two gentle "
+        "affectionate forward nuzzling/licking motions strictly to the right into empty studio air "
+        "as if affectionately grooming a cat sitting directly to its right, then smoothly pulls its "
+        "head straight back to the exact starting profile pose. Empty studio air only, no other cat, "
+        "nothing near the nose or paws."
+    ),
+    "play_fight_side": (
+        "The sitting cat remains locked in strict 90-degree flat profile facing strictly right "
+        "throughout EVERY SINGLE FRAME (nose pointing strictly 3 o'clock right, NEVER turning toward "
+        "the camera), centered with generous empty margin around its body and tail: leaning slightly "
+        "back on its haunches in a playful sparring stance, it smoothly and continuously alternates "
+        "left and right front-paw playful swats forward to the right across the loop and smoothly "
+        "returns to the exact starting paw and tail pose at the end. Keep its fluffy tail curled "
+        "compactly near its hindquarters inside the middle of the frame (NEVER straightening or "
+        "reaching toward the left frame edge). Empty studio air only, no other cat, nothing near the paws."
+    ),
+    "beg_side": (
+        "The sitting cat remains strictly in 90-degree side profile facing right throughout the entire "
+        "loop (head and gaze strictly toward the right edge, NEVER turning toward the camera), "
+        "centered with generous empty margin around its body and tail: it leans attentively forward "
+        "to the right with bright expectant eyes and perked ears looking strictly to the right, "
+        "smoothly lifts one front paw slightly forward-right in an eager begging gesture and gives "
+        "a cute little eager lip lick facing right, then gently lowers its paw back onto the floor "
+        "returning cleanly to the exact starting side-profile sitting pose. Empty studio air only, "
+        "no bowls, no food, nothing near the paws."
+    ),
 }
 
 STATE_VIDEO_PROMPTS: dict[str, str] = {

@@ -321,7 +321,7 @@
         0
       ],
       "move_vx": 0.0,
-      "display_scale": 0.94
+      "display_scale": 0.85
     },
     "groom": {
       "label": "舔毛洗脸",
@@ -342,7 +342,7 @@
         0
       ],
       "move_vx": 0.0,
-      "display_scale": 0.96
+      "display_scale": 0.79
     },
     "play_fight": {
       "label": "打闹扑腾",
@@ -363,7 +363,7 @@
         0
       ],
       "move_vx": 0.0,
-      "display_scale": 0.92
+      "display_scale": 0.81
     },
     "pounce_leap_right": {
       "label": "向右侧面飞扑",

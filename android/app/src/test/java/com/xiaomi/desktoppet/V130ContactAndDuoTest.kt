@@ -168,7 +168,7 @@ class V130ContactAndDuoTest {
         assertNotEquals("Cats should face opposite directions toward each other", flips["xiaomi"], flips["xiaohui"])
         assertTrue(nuzzleArrive.any { it is SocialCommand.BringToFront && it.petId == nuzzleScene.approacherId })
         assertTrue(nuzzleArrive.any { it is SocialCommand.StopAndPose && it.petId == "xiaomi" && it.poseState == "groom" })
-        assertTrue(nuzzleArrive.any { it is SocialCommand.StopAndPose && it.petId == "xiaohui" && it.poseState == "patpat" })
+        assertTrue(nuzzleArrive.any { it is SocialCommand.StopAndPose && it.petId == "xiaohui" && it.poseState == "groom" })
         assertEquals(2, nuzzleArrive.filterIsInstance<SocialCommand.SpawnHearts>().size)
 
         // Cancel clears facing flip for both cats!

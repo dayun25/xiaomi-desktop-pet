@@ -322,7 +322,7 @@
         0
       ],
       "move_vx": 0.0,
-      "display_scale": 0.94
+      "display_scale": 1.01
     },
     "play_fight": {
       "label": "打闹扑腾",
@@ -343,7 +343,7 @@
         0
       ],
       "move_vx": 0.0,
-      "display_scale": 0.91
+      "display_scale": 0.95
     },
     "beg": {
       "label": "守嘴讨吃",
@@ -364,7 +364,7 @@
         0
       ],
       "move_vx": 0.0,
-      "display_scale": 1.0
+      "display_scale": 0.93
     },
     "pounce_leap_right": {
       "label": "向右侧面飞扑",

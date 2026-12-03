@@ -88,6 +88,13 @@ STATE_MOTION_PROMPTS: dict[str, str] = {
         "The airborne cat stays centered mid-air preparing to land: legs gently reach downward, "
         "fluffy tail sways slightly for balance, ears stay steady, returning cleanly to the starting pose."
     ),
+    "beg": (
+        "The sitting cat stays in place on the flat ground looking up expectantly at the camera "
+        "with big round hopeful eyes and ears perked forward: it gently tilts its head slightly "
+        "upward and smoothly raises one front paw toward chest level in an adorable begging gesture "
+        "for treats, gives a tiny eager lip lick, then smoothly lowers its front paw back onto the "
+        "ground and settles cleanly into the exact starting sitting pose."
+    ),
 }
 
 STATE_VIDEO_PROMPTS: dict[str, str] = {

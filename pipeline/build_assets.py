@@ -42,6 +42,7 @@ STATE_FIT_BOUNDS: dict[str, tuple[int, int]] = {
     "drag": (140, 198),
     "fall": (168, 168),
     "feed": (152, 152),
+    "beg": (160, 160),
     "sulk": (166, 136),
     "easter_sploot": (210, 128),
     "easter_belly": (206, 118),

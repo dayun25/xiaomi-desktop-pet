@@ -303,6 +303,63 @@ def resolve_perch_follow(
     return (int(perch_x), int(perch_y))
 
 
+class _Win32Rect(ctypes.Structure):
+    _fields_ = [
+        ("left", ctypes.c_long),
+        ("top", ctypes.c_long),
+        ("right", ctypes.c_long),
+        ("bottom", ctypes.c_long),
+    ]
+
+
+_WIN32_USER32: Any | None = None
+_WIN32_DWMAPI: Any | None = None
+_WIN32_DWMAPI_LOADED = False
+
+
+def _get_win32_libs() -> tuple[Any, Any | None]:
+    """Return module-private Win32 WinDLL handles so argtypes never collide globally."""
+    global _WIN32_USER32, _WIN32_DWMAPI, _WIN32_DWMAPI_LOADED
+    if _WIN32_USER32 is None:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.IsWindowVisible.argtypes = [ctypes.c_void_p]
+        user32.IsWindowVisible.restype = ctypes.c_int
+        user32.IsIconic.argtypes = [ctypes.c_void_p]
+        user32.IsIconic.restype = ctypes.c_int
+        user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+        user32.GetWindowThreadProcessId.restype = ctypes.c_ulong
+        user32.GetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        user32.GetWindowLongW.restype = ctypes.c_long
+        user32.GetClassNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+        user32.GetClassNameW.restype = ctypes.c_int
+        user32.GetWindowTextLengthW.argtypes = [ctypes.c_void_p]
+        user32.GetWindowTextLengthW.restype = ctypes.c_int
+        user32.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+        user32.GetWindowTextW.restype = ctypes.c_int
+        user32.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(_Win32Rect)]
+        user32.GetWindowRect.restype = ctypes.c_int
+        user32.EnumWindows.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        user32.EnumWindows.restype = ctypes.c_int
+        _WIN32_USER32 = user32
+
+    if not _WIN32_DWMAPI_LOADED:
+        _WIN32_DWMAPI_LOADED = True
+        try:
+            dwmapi = ctypes.WinDLL("dwmapi", use_last_error=True)
+            dwmapi.DwmGetWindowAttribute.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_uint32,
+                ctypes.c_void_p,
+                ctypes.c_uint32,
+            ]
+            dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
+            _WIN32_DWMAPI = dwmapi
+        except Exception:
+            _WIN32_DWMAPI = None
+
+    return _WIN32_USER32, _WIN32_DWMAPI
+
+
 def _enumerate_windows_win32(
     exclude_hwnds: Collection[int] = (),
     *,
@@ -312,17 +369,8 @@ def _enumerate_windows_win32(
     if sys.platform != "win32":
         return []
 
-    class _RECT(ctypes.Structure):
-        _fields_ = [
-            ("left", ctypes.c_long),
-            ("top", ctypes.c_long),
-            ("right", ctypes.c_long),
-            ("bottom", ctypes.c_long),
-        ]
-
     try:
-        user32 = ctypes.windll.user32
-        dwmapi = getattr(ctypes.windll, "dwmapi", None)
+        user32, dwmapi = _get_win32_libs()
     except Exception:
         return []
 
@@ -377,7 +425,7 @@ def _enumerate_windows_win32(
             if not title:
                 return True
 
-            rect = _RECT()
+            rect = _Win32Rect()
             if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
                 return True
             if rect.right <= rect.left or rect.bottom <= rect.top:

@@ -73,8 +73,8 @@ class TouchChaseOverlay(
         topInsetPx: Int,
         bottomInsetPx: Int,
         onDismiss: (petId: String, finalCatX: Float) -> Unit,
-    ) {
-        show(
+    ): Boolean {
+        return show(
             primaryPet = ChaseOverlayPet(manifest, scalePercent, initialCatX),
             secondaryPet = null,
             initialMode = DualChaseMode.CO_POUNCE,
@@ -100,7 +100,7 @@ class TouchChaseOverlay(
         onModeChanged: ((DualChaseMode) -> Unit)? = null,
         onCatchEvent: ((petId: String, x: Float, y: Float) -> Unit)? = null,
         onDismiss: (finalPositions: Map<String, Float>) -> Unit,
-    ) {
+    ): Boolean {
         dismiss()
 
         val hasDual = secondaryPet != null
@@ -348,6 +348,7 @@ class TouchChaseOverlay(
             secondaryPetId = secondaryPet?.manifest?.petId
             onDismissPositionsCallback = onDismiss
             gameView.startLoop()
+            return true
         } catch (_: Exception) {
             gameView.cancelImmediately()
             rootView = null
@@ -355,6 +356,7 @@ class TouchChaseOverlay(
             activePetId = null
             secondaryPetId = null
             onDismissPositionsCallback = null
+            return false
         }
     }
 

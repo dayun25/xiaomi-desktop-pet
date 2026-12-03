@@ -78,6 +78,11 @@ jobs:
             rm -f build/staged_assets/duo/contact_sheet.png
           fi
 
+          if [ -d assets/sfx ]; then
+            mkdir -p build/staged_assets/sfx
+            cp -R assets/sfx/. build/staged_assets/sfx/
+          fi
+
           # Use PyQt6 6.10.0 for broad macOS 12+ compatibility on both arm64 & x86_64
           uv run --python 3.12 --no-project --with "PyQt6==6.10.0" --with pyinstaller pyinstaller \
             --noconfirm --clean --windowed --onedir \

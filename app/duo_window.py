@@ -200,6 +200,7 @@ class DuoSceneWindow(QWidget):
         self._always_on_top: bool = bool(always_on_top)
         self._click_through: bool = False
         self._active: bool = False
+        self._fading_out: bool = False
         self._active_spec: DuoSceneSpec | None = None
         self._active_scale: float = 1.0
         self._frame_index: int = 0
@@ -426,6 +427,7 @@ class DuoSceneWindow(QWidget):
         scale: float,
         avail_rect: QRect,
         duration_sec: float = DEFAULT_DUO_DURATION_SEC,
+        initial_opacity: float = 1.0,
     ) -> bool:
         """Start playing a combined duo scene centered at `center_x` on `ground_y`."""
         spec = self.manifest.get_scene(scene_key)
@@ -444,6 +446,7 @@ class DuoSceneWindow(QWidget):
         self._hearts.clear()
 
         self._active = True
+        self._fading_out = False
         self._active_spec = spec
         self._active_scale = float(scale)
         self._frame_index = 0
@@ -472,16 +475,38 @@ class DuoSceneWindow(QWidget):
         if spec.hearts:
             self._spawn_hearts(count=3)
 
-        self.setWindowOpacity(1.0)
+        self.setWindowOpacity(max(0.0, min(1.0, float(initial_opacity))))
         self.show()
         self.raise_()
         self.update()
         return True
 
+    def begin_fade_out(
+        self,
+        duration_ms: int = 150,
+        on_finished: Callable[[], None] | None = None,
+    ) -> None:
+        """Stop timers and smoothly fade out while keeping the last frame rendered."""
+        self._active = False
+        self._fading_out = True
+        self._anim_timer.stop()
+        self._finish_timer.stop()
+        self._fx_timer.stop()
+        self._hearts.clear()
+
+        def _cleanup() -> None:
+            self._fading_out = False
+            self._active_spec = None
+            if on_finished is not None:
+                on_finished()
+
+        self.fade_out(duration_ms, on_finished=_cleanup)
+
     def stop_scene(self, reason: str = "completed") -> None:
         """Stop playback immediately, hide the overlay, and emit `scene_finished(reason)`."""
         was_active = self._active
         self._active = False
+        self._fading_out = False
         self._active_spec = None
         self._cancel_fade_animation()
         self._anim_timer.stop()
@@ -540,7 +565,7 @@ class DuoSceneWindow(QWidget):
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
         spec = self._active_spec
-        if self._active and spec is not None and spec.frames:
+        if (self._active or self._fading_out) and spec is not None and spec.frames:
             pixmap = self._load_pixmap(spec, self._frame_index)
             if not pixmap.isNull():
                 dpr = max(1.0, float(pixmap.devicePixelRatio()))

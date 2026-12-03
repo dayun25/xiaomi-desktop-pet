@@ -1754,6 +1754,9 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         endActiveDuoOverlay(immediate = true)
 
         val primaryWasAttached = primary.overlayAttached
+        val primaryPrevX = primary.physics.posX
+        val secondaryWasHidden = secondary != null && secondary.hideStage != HideStage.NONE
+        val secondaryPrevX = secondary?.physics?.posX
         if (primaryWasAttached) {
             primary.petView?.visibility = View.GONE
         }
@@ -1790,7 +1793,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                     fromDrag = true,
                 )
             } else {
-                sec.activeHideTransition = null
+                sec.clearTransientHideStateForStand()
                 sec.petView?.visibility = View.GONE
             }
         }
@@ -1847,7 +1850,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             target.setState("stand")
         }
 
-        touchChaseOverlay?.show(
+        val shown = touchChaseOverlay?.show(
             primaryPet = primaryOverlayPet,
             secondaryPet = secondaryOverlayPet,
             initialMode = initialMode,
@@ -1867,8 +1870,15 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             onDismiss = { finalPositions ->
                 restoreChasingPet(primary, finalPositions[primary.petId])
                 if (secondary != null) {
-                    if (currentDualMode == DualChaseMode.CO_POUNCE) {
-                        restoreChasingPet(secondary, finalPositions[secondary.petId])
+                    if (currentDualMode == DualChaseMode.CO_POUNCE || !secondaryWasHidden) {
+                        restoreChasingPet(
+                            secondary,
+                            if (currentDualMode == DualChaseMode.CO_POUNCE) {
+                                finalPositions[secondary.petId]
+                            } else {
+                                secondaryPrevX
+                            },
+                        )
                     } else if (secondary.overlayAttached && secondary.instanceConfig.isEffectivelyVisible) {
                         secondary.petView?.visibility = if (sceneAutoHidden) View.INVISIBLE else View.VISIBLE
                         if (secondary.hideStage == HideStage.PEEKING) {
@@ -1880,7 +1890,18 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 }
                 publishSnapshot()
             },
-        )
+        ) == true
+        if (!shown) {
+            restoreChasingPet(primary, primaryPrevX)
+            if (secondary != null) {
+                if (!secondaryWasHidden) {
+                    restoreChasingPet(secondary, secondaryPrevX)
+                } else if (secondary.overlayAttached && secondary.instanceConfig.isEffectivelyVisible) {
+                    secondary.petView?.visibility = if (sceneAutoHidden) View.INVISIBLE else View.VISIBLE
+                }
+            }
+            publishSnapshot()
+        }
     }
 
     private fun handleReminder(title: String, message: String) {

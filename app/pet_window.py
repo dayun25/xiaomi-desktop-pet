@@ -1063,6 +1063,7 @@ class PetWindow(QWidget):
         self._scaled_cache.clear()
 
         if clamped_pct == 0:
+            self.clear_perch_state()
             self._duo_temporarily_hidden = False
             self._social_facing_flip = False
             self.mouse_chase.handle_scale_changed(0.0)
@@ -2143,11 +2144,29 @@ class PetWindow(QWidget):
                 pass
         return excluded
 
+    def _win32_rect_to_logical(self, rect: ExternalWindowRect) -> ExternalWindowRect:
+        """Convert Win32 physical pixel coordinates into Qt logical DIPs on HiDPI displays."""
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        dpr = max(1.0, float(screen.devicePixelRatio())) if screen is not None else 1.0
+        if abs(dpr - 1.0) < 0.01:
+            return rect
+        return ExternalWindowRect(
+            hwnd=rect.hwnd,
+            title=rect.title,
+            left=round(rect.left / dpr),
+            top=round(rect.top / dpr),
+            right=round(rect.right / dpr),
+            bottom=round(rect.bottom / dpr),
+        )
+
     def _query_external_windows(self) -> list[ExternalWindowRect]:
-        return enumerate_visible_windows(
+        windows = enumerate_visible_windows(
             exclude_hwnds=self._collect_exclude_hwnds(),
             window_provider=self._external_windows_provider,
         )
+        if self._external_windows_provider is None and sys.platform == "win32":
+            return [self._win32_rect_to_logical(w) for w in windows]
+        return windows
 
     def clear_perch_state(self) -> None:
         """Stop following an external window top edge."""

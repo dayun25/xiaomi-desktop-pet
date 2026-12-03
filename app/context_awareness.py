@@ -149,12 +149,14 @@ class _MONITORINFO(ctypes.Structure):
 _MONITOR_DEFAULTTONEAREST = 2
 
 
-def _query_win32_foreground_snapshot() -> ForegroundWindowSnapshot | None:
-    """Query Win32 foreground window geometry and monitor rect safely via ctypes."""
-    if sys.platform != "win32":
-        return None
-    try:
-        user32 = ctypes.windll.user32
+_WIN32_USER32: Any | None = None
+
+
+def _get_win32_user32() -> Any:
+    """Return a module-private user32 WinDLL instance with explicit 64-bit argtypes."""
+    global _WIN32_USER32
+    if _WIN32_USER32 is None:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
         user32.GetForegroundWindow.argtypes = []
         user32.GetForegroundWindow.restype = ctypes.c_void_p
 
@@ -181,6 +183,16 @@ def _query_win32_foreground_snapshot() -> ForegroundWindowSnapshot | None:
 
         user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_MONITORINFO)]
         user32.GetMonitorInfoW.restype = ctypes.c_int
+        _WIN32_USER32 = user32
+    return _WIN32_USER32
+
+
+def _query_win32_foreground_snapshot() -> ForegroundWindowSnapshot | None:
+    """Query Win32 foreground window geometry and monitor rect safely via ctypes."""
+    if sys.platform != "win32":
+        return None
+    try:
+        user32 = _get_win32_user32()
 
         hwnd = user32.GetForegroundWindow()
         if not hwnd:

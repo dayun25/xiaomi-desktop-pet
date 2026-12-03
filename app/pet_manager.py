@@ -863,6 +863,7 @@ class PetManager(QObject):
         avg_scale = duo_average_scale(scale_pct_a, scale_pct_b)
         avail = win_a._current_screen_geometry()
 
+        fade_ms = max(0, int(fade_duration_ms))
         ok = self.duo_window.start_scene(
             scene_key,
             center_x=center_x,
@@ -870,11 +871,11 @@ class PetManager(QObject):
             scale=avg_scale,
             avail_rect=avail,
             duration_sec=duration_sec,
+            initial_opacity=0.0 if fade_ms > 0 else 1.0,
         )
         if not ok:
             return False
 
-        fade_ms = max(0, int(fade_duration_ms))
         self._active_duo_pair = (primary_id, partner_id)
         self._active_duo_center_x = center_x
         self.duo_window.fade_in(fade_ms)
@@ -898,13 +899,7 @@ class PetManager(QObject):
         effective_fade = 0 if reason in ("restarted", "stopped") else max(0, int(fade_duration_ms))
         if self.duo_window is not None and self.duo_window.is_active:
             if effective_fade > 0:
-                self.duo_window._active = False
-                self.duo_window._active_spec = None
-                self.duo_window._anim_timer.stop()
-                self.duo_window._finish_timer.stop()
-                self.duo_window._fx_timer.stop()
-                self.duo_window._hearts.clear()
-                self.duo_window.fade_out(effective_fade)
+                self.duo_window.begin_fade_out(effective_fade)
                 self._on_duo_window_finished(reason, fade_duration_ms=effective_fade)
             else:
                 self.duo_window.stop_scene(reason)

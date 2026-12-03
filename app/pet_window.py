@@ -7,11 +7,22 @@ import ctypes.util
 import math
 import random
 import sys
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from PyQt6.QtCore import QEvent, QPoint, QRect, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import (
+    QEasingCurve,
+    QEvent,
+    QPoint,
+    QPropertyAnimation,
+    QRect,
+    QRectF,
+    Qt,
+    QTimer,
+    pyqtSignal,
+)
 from PyQt6.QtGui import (
     QColor,
     QCursor,
@@ -32,6 +43,7 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import QWidget
 
+from app.accessories import get_accessory_spec, paint_accessory
 from app.behaviors import BehaviorDecision, BehaviorScheduler, affection_response_level
 from app.config import (
     DEFAULT_CONFIG_PATH,
@@ -58,12 +70,20 @@ from app.edge_hide import (
     ease_out_cubic,
     peek_tilt_degrees,
     peek_tilt_pivot_local,
+    resolve_non_overlapping_side_y,
     should_snap_to_edge_on_drop,
 )
 from app.models import PetManifest, PetState, StateSpec
 from app.mouse_chase import MouseChaseController
 from app.silhouette import compute_screen_body_rect, get_manifest_silhouette
 from app.win_cursor_hold import WinCursorHold
+from app.window_perch import (
+    ExternalWindowRect,
+    PerchState,
+    enumerate_visible_windows,
+    find_perch_candidate,
+    resolve_perch_follow,
+)
 
 DRAG_THRESHOLD_PX = 6.0
 GRAVITY_PX_PER_SEC2 = 1800.0
@@ -345,6 +365,7 @@ class PetWindow(QWidget):
     drag_started = pyqtSignal()
     fed = pyqtSignal(str)
     patted = pyqtSignal()
+    begged = pyqtSignal()
     user_interacted = pyqtSignal(str)
     hide_state_changed = pyqtSignal(str)
     mouse_game_finished = pyqtSignal(str)
@@ -405,6 +426,7 @@ class PetWindow(QWidget):
 
         # Block 06 edge/corner hide state & smooth transition animation
         self._hide_anchor: str | None = None
+        self._hide_target_y: int | None = None
         self._is_peeking: bool = False
         self._last_hide_placement: EdgeHidePlacement | None = None
         self._hide_approach_phase: str = ""  # "" | "walking" | "sliding" | "recall_sliding" | "recall_walking"
@@ -413,6 +435,17 @@ class PetWindow(QWidget):
         self._peek_progress: float = 0.0
         self._recall_walk_target_x: float | None = None
         self._recall_walk_dir: str = ""
+
+        # v1.4.0 UX: click-through, fade animations, accessory overlay, window-top perching, same-side stacking
+        self._click_through: bool = not bool(self.config.touch_interactive)
+        self._fade_anim: QPropertyAnimation | None = None
+        self._fade_token: int = 0
+        self._accessory_id: str = self.config.get_pet_accessory_id(self.pet_id)
+        self._perch_state: PerchState | None = None
+        self._exclude_hwnds_provider: Callable[[], Collection[int]] | None = None
+        self._external_windows_provider: Callable[[], Sequence[ExternalWindowRect]] | None = None
+        self._side_occupied_ranges_provider: Callable[[str], Sequence[tuple[int, int]]] | None = None
+        self._external_chase_driver: bool = False
 
         # Block 07 low-disturbance mode state
         self._low_disturbance: bool = bool(self.config.low_disturbance_mode)
@@ -484,6 +517,10 @@ class PetWindow(QWidget):
         self._dnd_return_timer = QTimer(self)
         self._dnd_return_timer.setSingleShot(True)
         self._dnd_return_timer.timeout.connect(self._settle_for_low_disturbance)
+
+        self._perch_timer = QTimer(self)
+        self._perch_timer.setInterval(66)  # ~15 Hz window-top follow polling
+        self._perch_timer.timeout.connect(self._on_perch_follow_tick)
 
         self._decay_timer = QTimer(self)
         self._decay_timer.setInterval(DECAY_INTERVAL_MS)
@@ -571,25 +608,160 @@ class PetWindow(QWidget):
     def is_duo_hidden(self) -> bool:
         return self._duo_temporarily_hidden
 
-    def set_duo_hidden(self, hidden: bool) -> None:
+    @property
+    def is_click_through(self) -> bool:
+        return self._click_through
+
+    @property
+    def accessory_id(self) -> str:
+        return self._accessory_id
+
+    @property
+    def perch_state(self) -> PerchState | None:
+        return self._perch_state
+
+    @property
+    def is_perched(self) -> bool:
+        return self._perch_state is not None
+
+    def set_accessory(self, accessory_id: str, *, persist: bool = True) -> str:
+        """Set the active vector sticker accessory for this cat and repaint."""
+        resolved = get_accessory_spec(accessory_id).id
+        self._accessory_id = resolved
+        if persist:
+            self.config.set_pet_accessory_id(self.pet_id, resolved)
+            self.save_config()
+        self.update()
+        return resolved
+
+    def set_click_through(self, enabled: bool) -> None:
+        """Toggle OS-level click-through (`WindowTransparentForInput`) safely."""
+        new_value = bool(enabled)
+        has_flag = bool(self.windowFlags() & Qt.WindowType.WindowTransparentForInput)
+        if self._click_through == new_value and has_flag == new_value:
+            return
+        self._click_through = new_value
+        was_visible = self.isVisible()
+        current_opacity = float(self.windowOpacity())
+        self._apply_window_flags()
+        if was_visible:
+            self.setWindowOpacity(current_opacity)
+            self.show()
+
+    def _cancel_fade_animation(self) -> None:
+        """Cancel any active opacity animation and invalidate pending callbacks."""
+        self._fade_token += 1
+        anim = self._fade_anim
+        self._fade_anim = None
+        if anim is not None:
+            try:
+                anim.finished.disconnect()
+            except (TypeError, RuntimeError):
+                pass
+            anim.stop()
+            anim.deleteLater()
+
+    def fade_in(self, duration_ms: int = 150) -> None:
+        """Smoothly fade window opacity to 1.0 over `duration_ms` (offscreen-safe)."""
+        self._cancel_fade_animation()
+        token = self._fade_token
+        dur = max(0, int(duration_ms))
+
+        if dur == 0:
+            self.setWindowOpacity(1.0)
+            if not self.isVisible():
+                self.show()
+            return
+
+        current_opacity = max(0.0, min(1.0, float(self.windowOpacity())))
+        if self.isVisible() and current_opacity < 0.99:
+            start_val = current_opacity
+        else:
+            start_val = 0.0
+            self.setWindowOpacity(0.0)
+            if not self.isVisible():
+                self.show()
+
+        anim = QPropertyAnimation(self, b"windowOpacity", self)
+        anim.setDuration(dur)
+        anim.setStartValue(start_val)
+        anim.setEndValue(1.0)
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        def _on_done() -> None:
+            if token != self._fade_token:
+                return
+            self._fade_anim = None
+            self.setWindowOpacity(1.0)
+
+        anim.finished.connect(_on_done)
+        self._fade_anim = anim
+        anim.start()
+
+    def fade_out(
+        self,
+        duration_ms: int = 150,
+        on_finished: Callable[[], None] | None = None,
+    ) -> None:
+        """Smoothly fade window opacity to 0.0, hide window, then invoke `on_finished`."""
+        self._cancel_fade_animation()
+        token = self._fade_token
+        dur = max(0, int(duration_ms))
+
+        def _complete() -> None:
+            if token != self._fade_token:
+                return
+            self._fade_anim = None
+            self.hide()
+            self.setWindowOpacity(1.0)
+            if on_finished is not None:
+                on_finished()
+
+        current_opacity = max(0.0, min(1.0, float(self.windowOpacity())))
+        if dur == 0 or not self.isVisible() or current_opacity <= 0.01:
+            _complete()
+            return
+
+        anim = QPropertyAnimation(self, b"windowOpacity", self)
+        anim.setDuration(dur)
+        anim.setStartValue(current_opacity)
+        anim.setEndValue(0.0)
+        anim.setEasingCurve(QEasingCurve.Type.InCubic)
+        anim.finished.connect(_complete)
+        self._fade_anim = anim
+        anim.start()
+
+    def set_duo_hidden(self, hidden: bool, *, fade_duration_ms: int = 0) -> None:
         """Temporarily hide or restore this solo window for a Plan 2 combined Duo Easter scene.
 
         Does NOT modify `config.is_pet_visible(pet_id)` and does NOT emit `visibility_changed`.
         """
         flag = bool(hidden)
+        dur = max(0, int(fade_duration_ms))
         if flag:
             self._duo_temporarily_hidden = True
+            self.clear_perch_state()
             self._dragging = False
             self._left_pressed = False
             self._social_facing_flip = False
             self.pause_autonomous_behavior()
             if self.bubble.isVisible():
                 self.bubble.hide()
-            self.hide()
+            if dur > 0:
+                self.fade_out(dur)
+            else:
+                self._cancel_fade_animation()
+                self.hide()
+                self.setWindowOpacity(1.0)
         else:
             self._duo_temporarily_hidden = False
             if self.config.is_pet_visible(self.pet_id, default=True) and self._scale_pct > 0:
-                self.show()
+                if dur > 0:
+                    self.fade_in(dur)
+                else:
+                    self._cancel_fade_animation()
+                    self.setWindowOpacity(1.0)
+                    self.show()
                 if not self._low_disturbance:
                     self.resume_autonomous_behavior()
                 self._sync_motion_timer()
@@ -600,6 +772,8 @@ class PetWindow(QWidget):
             flags |= Qt.WindowType.Tool
         if self.config.always_on_top:
             flags |= Qt.WindowType.WindowStaysOnTopHint
+        if self._click_through:
+            flags |= Qt.WindowType.WindowTransparentForInput
         self.setWindowFlags(flags)
 
     def _sync_macos_window(self) -> None:
@@ -795,6 +969,7 @@ class PetWindow(QWidget):
 
     def recall_to_corner(self, announce: bool = True, *, present: bool = True) -> None:
         """Move pet to the bottom-right area above the primary taskbar."""
+        self.clear_perch_state()
         self._dragging = False
         self._left_pressed = False
         self._clear_hide_state(persist=True, emit=True)
@@ -832,6 +1007,8 @@ class PetWindow(QWidget):
             else:
                 self.hide()
         else:
+            self.clear_perch_state()
+            self._cancel_fade_animation()
             self._dragging = False
             self._left_pressed = False
             self._social_facing_flip = False
@@ -944,6 +1121,7 @@ class PetWindow(QWidget):
             or self._low_disturbance
             or self._hide_anchor is not None
             or bool(self._hide_approach_phase)
+            or self._perch_state is not None
         )
 
     def _schedule_autonomous_timer(self, duration_sec: float) -> None:
@@ -1100,6 +1278,7 @@ class PetWindow(QWidget):
     def _clear_hide_state(self, *, persist: bool, emit: bool) -> None:
         had_anchor = self._hide_anchor is not None
         self._hide_anchor = None
+        self._hide_target_y = None
         self._is_peeking = False
         self._peek_progress = 0.0
         self._last_hide_placement = None
@@ -1111,6 +1290,27 @@ class PetWindow(QWidget):
             self.config.set_pet_hide_anchor(self.pet_id, None)
         if emit and had_anchor:
             self.hide_state_changed.emit("")
+
+    def _resolve_side_y_for_anchor(
+        self,
+        anchor: str,
+        preferred_y: int,
+        win_h: int,
+    ) -> int:
+        avail = self._current_screen_geometry()
+        avail_tuple = (avail.left(), avail.top(), avail.width(), avail.height())
+        occupied: Sequence[tuple[int, int]] = ()
+        if self._side_occupied_ranges_provider is not None:
+            try:
+                occupied = self._side_occupied_ranges_provider(anchor)
+            except Exception:
+                occupied = ()
+        return resolve_non_overlapping_side_y(
+            preferred_y,
+            win_h,
+            avail_tuple,
+            occupied,
+        )
 
     def _compute_hide_placement_for(
         self,
@@ -1202,12 +1402,17 @@ class PetWindow(QWidget):
         if self._hide_anchor is None or self._scale_pct <= 0:
             return None
         target_state, use_dedicated = self._edge_hide_state_for(self._hide_anchor)
+        side_y = (
+            self._hide_target_y
+            if (self._hide_anchor in EDGE_ANCHORS and self._hide_target_y is not None)
+            else (self.y() if self._hide_anchor in EDGE_ANCHORS else None)
+        )
         placement = self._compute_hide_placement_for(
             self._hide_anchor,
             peek=self._is_peeking,
             state_name=target_state,
             use_dedicated=use_dedicated,
-            current_window_y=self.y() if self._hide_anchor in EDGE_ANCHORS else None,
+            current_window_y=side_y,
         )
         self._set_position(placement.window_x, placement.window_y)
         self.setMask(QRegion(*placement.visible_rect_local))
@@ -1255,8 +1460,10 @@ class PetWindow(QWidget):
         persist: bool = True,
         low_disturbance: bool = False,
         animate: bool = True,
+        preferred_y: int | None = None,
     ) -> EdgeHidePlacement:
         """Tuck cat onto the given screen edge or corner with smooth walk/slide and tight mask."""
+        self.clear_perch_state()
         if self.mouse_chase.is_active:
             self.stop_mouse_chase("hidden")
         self.clear_social_override(wait_grounded_frame=False, resume_autonomous=False)
@@ -1278,12 +1485,24 @@ class PetWindow(QWidget):
             if self._scale_pct > 0
             else (self.width(), self.height())
         )
+        if anchor in EDGE_ANCHORS:
+            base_y = int(preferred_y) if preferred_y is not None else self.y()
+            resolved_side_y: int | None = self._resolve_side_y_for_anchor(
+                anchor,
+                base_y,
+                target_size[1],
+            )
+            self._hide_target_y = resolved_side_y
+        else:
+            resolved_side_y = None
+            self._hide_target_y = None
+
         placement = self._compute_hide_placement_for(
             anchor,
             peek=False,
             state_name=target_state,
             use_dedicated=use_dedicated,
-            current_window_y=self.y() if anchor in EDGE_ANCHORS else None,
+            current_window_y=resolved_side_y,
             win_size=target_size,
         )
 
@@ -1317,7 +1536,7 @@ class PetWindow(QWidget):
                     peek=False,
                     state_name=target_state,
                     use_dedicated=use_dedicated,
-                    current_window_y=self.y() if anchor in EDGE_ANCHORS else None,
+                    current_window_y=resolved_side_y,
                 )
                 self._last_hide_placement = placement
                 self._hide_slide_anim = _HideSlideAnim(
@@ -1559,6 +1778,7 @@ class PetWindow(QWidget):
         flag = bool(enabled)
         self._low_disturbance = flag
         if flag:
+            self.clear_perch_state()
             self._social_facing_flip = False
             self.mouse_chase.handle_low_disturbance_changed(True)
             self.clear_social_override(wait_grounded_frame=False, resume_autonomous=False)
@@ -1613,6 +1833,7 @@ class PetWindow(QWidget):
             return (False, "当前体型为 0%，请先调大体型再玩追鼠标小游戏。")
         if not self.isVisible():
             return (False, "当前猫咪已隐藏，请先显示到桌面再玩追鼠标小游戏。")
+        self.clear_perch_state()
         if self._hide_anchor is not None:
             self.recall_from_hide(emit_interaction=False, animate=False)
         self.clear_social_override(wait_grounded_frame=False, resume_autonomous=False)
@@ -1711,6 +1932,8 @@ class PetWindow(QWidget):
         if bubble_text:
             self.show_bubble(bubble_text)
         self.state_changed.emit(self._current_state_name)
+        if self._current_state_name == "beg":
+            self.begged.emit()
         self.update()
 
     def _return_to_stand(self) -> None:
@@ -1726,7 +1949,7 @@ class PetWindow(QWidget):
             self._current_state_name in ("walk_left", "walk_right", "fall")
             or bool(self._hearts)
             or self._social_override_active
-            or self.mouse_chase.is_active
+            or (self.mouse_chase.is_active and not self._external_chase_driver)
             or bool(self._hide_approach_phase)
             or self._hide_slide_anim is not None
         )
@@ -1889,6 +2112,7 @@ class PetWindow(QWidget):
 
     def start_fall(self) -> None:
         """Enter gravity fall from the current window position."""
+        self.clear_perch_state()
         self._cancel_recall_transition()
         self.set_state("fall")
         self._fall_start_y = float(self.y())
@@ -1896,6 +2120,146 @@ class PetWindow(QWidget):
         self._pos_y = float(self.y())
         self._fall_vy = 0.0
         self._bounce_count = 0
+
+    # ------------------------------------------------------------------
+    # v1.4.0: External Window-Top Perching
+    # ------------------------------------------------------------------
+
+    def _collect_exclude_hwnds(self) -> set[int]:
+        excluded: set[int] = set()
+        try:
+            excluded.add(int(self.winId()))
+        except Exception:
+            pass
+        try:
+            excluded.add(int(self.bubble.winId()))
+        except Exception:
+            pass
+        if self._exclude_hwnds_provider is not None:
+            try:
+                for hwnd in self._exclude_hwnds_provider():
+                    excluded.add(int(hwnd))
+            except Exception:
+                pass
+        return excluded
+
+    def _query_external_windows(self) -> list[ExternalWindowRect]:
+        return enumerate_visible_windows(
+            exclude_hwnds=self._collect_exclude_hwnds(),
+            window_provider=self._external_windows_provider,
+        )
+
+    def clear_perch_state(self) -> None:
+        """Stop following an external window top edge."""
+        self._perch_timer.stop()
+        self._perch_state = None
+
+    def try_perch_on_drop(
+        self,
+        *,
+        windows: Sequence[ExternalWindowRect] | None = None,
+    ) -> bool:
+        """Try to land on an external window top edge right after a drag drop."""
+        if (
+            not bool(self.config.window_perch_enabled)
+            or self._low_disturbance
+            or self._scale_pct <= 0
+            or self._hide_anchor is not None
+        ):
+            return False
+
+        avail = self._current_screen_geometry()
+        visible_windows = (
+            list(windows) if windows is not None else self._query_external_windows()
+        )
+        if not visible_windows:
+            return False
+
+        candidate = find_perch_candidate(
+            float(self.x()),
+            float(self.y()),
+            self.width(),
+            self.height(),
+            visible_windows,
+            exclude_hwnds=self._collect_exclude_hwnds(),
+            screen_rect=avail,
+        )
+        if candidate is None:
+            return False
+
+        self._pending_dnd_settle = False
+        self._cancel_recall_transition()
+        self._perch_state = PerchState.from_candidate(
+            candidate,
+            pet_w=self.width(),
+            pet_h=self.height(),
+        )
+        self.set_state("stand")
+        # Align feet cleanly onto target window top edge after switching from drag -> stand size.
+        win_rect = candidate.window
+        perch_w = self.width()
+        perch_h = self.height()
+        if win_rect.width >= perch_w:
+            perch_x = max(win_rect.left, min(win_rect.right - perch_w, candidate.perch_x))
+        else:
+            perch_x = round(win_rect.left + (win_rect.width - perch_w) * 0.5)
+        perch_y = int(win_rect.top) - perch_h
+        self._perch_state = PerchState(
+            hwnd=int(win_rect.hwnd),
+            offset_x=int(perch_x) - int(win_rect.left),
+            pet_w=perch_w,
+            pet_h=perch_h,
+            title=win_rect.title,
+            last_window_rect=win_rect,
+        )
+        self._set_position(perch_x, perch_y)
+        self._perch_timer.start()
+        return True
+
+    def step_perch_follow(
+        self,
+        *,
+        windows: Sequence[ExternalWindowRect] | None = None,
+    ) -> bool:
+        """Synchronize perched window position (~15Hz); fall back to ground if target disappears."""
+        if self._perch_state is None:
+            self._perch_timer.stop()
+            return False
+
+        if not bool(self.config.window_perch_enabled):
+            self.clear_perch_state()
+            self.start_fall()
+            return False
+
+        if (
+            not self.isVisible()
+            or self._dragging
+            or self._hide_anchor is not None
+            or self.mouse_chase.is_active
+            or self._low_disturbance
+            or self._duo_temporarily_hidden
+        ):
+            self.clear_perch_state()
+            return False
+
+        self._perch_state.pet_w = max(1, self.width())
+        self._perch_state.pet_h = max(1, self.height())
+        avail = self._current_screen_geometry()
+        current_windows = (
+            list(windows) if windows is not None else self._query_external_windows()
+        )
+        next_pos = resolve_perch_follow(self._perch_state, current_windows, avail)
+        if next_pos is None:
+            self.clear_perch_state()
+            self.start_fall()
+            return False
+
+        nx, ny = next_pos
+        self._set_position(nx, ny)
+        return True
+
+    def _on_perch_follow_tick(self) -> None:
+        self.step_perch_follow()
 
     def _step_hide_transition(self, dt: float, avail: QRect, ground_y: float) -> bool:
         """Advance smooth walk-to-edge, slide-in, peek/tuck, and recall animations."""
@@ -1924,7 +2288,11 @@ class PetWindow(QWidget):
                     peek=self._is_peeking,
                     state_name=target_state,
                     use_dedicated=use_dedicated,
-                    current_window_y=round(ground_y) if anchor in EDGE_ANCHORS else None,
+                    current_window_y=(
+                        self._hide_target_y
+                        if (anchor in EDGE_ANCHORS and self._hide_target_y is not None)
+                        else (round(ground_y) if anchor in EDGE_ANCHORS else None)
+                    ),
                 )
                 self._last_hide_placement = placement
                 self._hide_slide_anim = _HideSlideAnim(
@@ -2012,7 +2380,8 @@ class PetWindow(QWidget):
         ground_y = float(self._ground_y_for(avail))
 
         if self.mouse_chase.is_active:
-            self.step_mouse_chase(dt)
+            if not self._external_chase_driver:
+                self.step_mouse_chase(dt)
         elif self._step_hide_transition(dt, avail, ground_y):
             pass
         elif self._current_state_name == "fall":
@@ -2251,6 +2620,7 @@ class PetWindow(QWidget):
             distance = math.hypot(delta.x(), delta.y())
             if not self._dragging and distance > DRAG_THRESHOLD_PX:
                 self._dragging = True
+                self.clear_perch_state()
                 self._cancel_hide_transition()
                 if self._hide_anchor is not None:
                     self._clear_hide_state(persist=True, emit=True)
@@ -2305,8 +2675,11 @@ class PetWindow(QWidget):
                         snap_anchor,
                         persist=not self._low_disturbance,
                         low_disturbance=self._low_disturbance,
+                        preferred_y=self.y(),
                     )
                     self.user_interacted.emit("hide_edge")
+                elif self.try_perch_on_drop():
+                    pass
                 else:
                     self.start_fall()
             elif self._suppress_next_release:
@@ -2415,6 +2788,18 @@ class PetWindow(QWidget):
                 else:
                     painter.drawPixmap(draw_x, draw_y, pixmap)
 
+                if self._accessory_id and self._accessory_id != "none":
+                    facing_right = not (
+                        self._current_state_name.endswith("_left") or flip_cat
+                    )
+                    paint_accessory(
+                        painter,
+                        self._accessory_id,
+                        QRectF(float(draw_x), float(draw_y), float(draw_w), float(draw_h)),
+                        state_name=self._current_state_name,
+                        facing_right=facing_right,
+                    )
+
             if self.mouse_chase.is_active:
                 self.mouse_chase.paint_overlay(painter)
 
@@ -2435,6 +2820,8 @@ class PetWindow(QWidget):
         painter.drawPath(path)
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        self._cancel_fade_animation()
+        self.clear_perch_state()
         self.mouse_chase.handle_window_closed()
         self._anim_timer.stop()
         self._motion_timer.stop()

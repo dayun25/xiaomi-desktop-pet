@@ -7,8 +7,10 @@ import random
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from typing import Any
 
+from app.context_awareness import DayPeriod, adjust_behavior_weights, classify_day_period
 from app.models import EASTER_STATE_NAMES, PetState
 
 BUBBLE_LINES: dict[str, tuple[str, ...]] = {
@@ -213,6 +215,7 @@ class BehaviorScheduler:
         rng: random.Random | None = None,
         pet_name: str = "小咪",
         clock: Callable[[], float] | None = None,
+        now_provider: Callable[[], datetime] | None = None,
     ) -> None:
         self._available: set[str] | None = (
             set(available_states) if available_states is not None else None
@@ -220,6 +223,20 @@ class BehaviorScheduler:
         self.rng = rng if rng is not None else random.Random()
         self.pet_name = pet_name.strip() if isinstance(pet_name, str) and pet_name.strip() else "小咪"
         self.clock: Callable[[], float] = clock if clock is not None else time.monotonic
+        self._now_provider: Callable[[], datetime] | None = now_provider
+
+    def _resolve_day_period(
+        self,
+        *,
+        now: datetime | None = None,
+        day_period: DayPeriod | None = None,
+    ) -> DayPeriod:
+        if day_period is not None:
+            return day_period
+        current = now if now is not None else (
+            self._now_provider() if self._now_provider is not None else None
+        )
+        return classify_day_period(current)
 
     def _is_available(self, state_name: str) -> bool:
         return self._available is None or state_name in self._available
@@ -279,10 +296,13 @@ class BehaviorScheduler:
         max_x: float | None = None,
         current_x: float | None = None,
         width: float | None = None,
+        now_dt: datetime | None = None,
+        day_period: DayPeriod | None = None,
     ) -> dict[str, float]:
         """Compute finite successor weights for current_state given PetState and optional walk room."""
         is_hungry = pet_state.hunger < HUNGER_LOW_THRESHOLD
         is_happy = pet_state.mood >= MOOD_HIGH_THRESHOLD
+        period = self._resolve_day_period(now=now_dt, day_period=day_period)
 
         if current_state in TRANSIENT_ACTION_STATES:
             return {"stand": 1.0} if self._is_available("stand") else self._fallback_any_weights()
@@ -300,7 +320,8 @@ class BehaviorScheduler:
                 weights["stand"] = raw["stand"]
             if rest_state is not None:
                 weights[rest_state] = weights.get(rest_state, 0.0) + raw["easter_sploot"]
-            return weights or self._fallback_any_weights()
+            adjusted = {s: w for s, w in adjust_behavior_weights(weights, period).items() if w > 0.0}
+            return adjusted or self._fallback_any_weights()
 
         if current_state in REST_STATE_NAMES:
             if is_hungry:
@@ -317,7 +338,8 @@ class BehaviorScheduler:
                 weights["sleep"] = weights.get("sleep", 0.0) + sleep_w
             if self._is_available("stand"):
                 weights["stand"] = weights.get("stand", 0.0) + stand_w
-            return weights or self._fallback_any_weights()
+            adjusted = {s: w for s, w in adjust_behavior_weights(weights, period).items() if w > 0.0}
+            return adjusted or self._fallback_any_weights()
 
         if current_state == "sleep":
             if is_hungry:
@@ -327,7 +349,8 @@ class BehaviorScheduler:
             else:
                 raw_sleep = {"sleep": 0.45, "stand": 0.55}
             weights = {s: w for s, w in raw_sleep.items() if self._is_available(s)}
-            return weights or self._fallback_any_weights()
+            adjusted = {s: w for s, w in adjust_behavior_weights(weights, period).items() if w > 0.0}
+            return adjusted or self._fallback_any_weights()
 
         # Default / "stand" finite successor table
         if is_hungry:
@@ -370,6 +393,8 @@ class BehaviorScheduler:
                 fb = self._fallback_rest_state("easter_sploot")
                 if fb is not None:
                     remapped[fb] = remapped.get(fb, 0.0) + weight
+
+        remapped = adjust_behavior_weights(remapped, period)
 
         # Adjust walk direction weights using available horizontal screen room
         if (
@@ -476,6 +501,8 @@ class BehaviorScheduler:
         current_x: float | None = None,
         width: float | None = None,
         walk_speed_px_s: float = DEFAULT_WALK_SPEED_PX_S,
+        now_dt: datetime | None = None,
+        day_period: DayPeriod | None = None,
     ) -> BehaviorDecision:
         """Decide the next autonomous state, duration, walk target, and continuation flag."""
         is_hungry = pet_state.hunger < HUNGER_LOW_THRESHOLD
@@ -487,6 +514,8 @@ class BehaviorScheduler:
             max_x=max_x,
             current_x=current_x,
             width=width,
+            now_dt=now_dt,
+            day_period=day_period,
         )
         states = list(weights.keys())
         probs = [weights[s] for s in states]
@@ -647,6 +676,7 @@ def simulate_single_cat(
         available_states=available_states,
         rng=rng,
         clock=lambda: now,
+        now_provider=lambda: datetime(2026, 1, 1, 12, 0),
     )
 
     current_state = initial_state

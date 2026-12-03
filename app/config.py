@@ -11,6 +11,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.accessories import CompanionStats, get_accessory_spec
+
 APP_NAME = "小咪"
 APP_CENTER_TITLE = "猫咪中心"
 SINGLE_INSTANCE_KEY = "xiaomi_desktop_pet_instance_v1"
@@ -200,6 +202,9 @@ def _parse_pets_map(value: Any) -> dict[str, dict[str, Any]]:
         parsed_anchor = _parse_hide_anchor(entry.get("hide_anchor"))
         if parsed_anchor is not None:
             norm["hide_anchor"] = parsed_anchor
+        raw_acc = entry.get("accessory_id")
+        if isinstance(raw_acc, str) and raw_acc.strip():
+            norm["accessory_id"] = get_accessory_spec(raw_acc).id
         cleaned[pid] = norm
     return cleaned
 
@@ -217,6 +222,13 @@ class UserConfig:
     low_disturbance_mode: bool = False
     auto_check_updates: bool = True
     ignored_update_version: str = ""
+    touch_interactive: bool = True
+    window_perch_enabled: bool = True
+    auto_hide_fullscreen: bool = True
+    sound_fx_enabled: bool = False
+    companion_stats: dict[str, Any] = field(
+        default_factory=lambda: CompanionStats().to_dict()
+    )
     pets: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -239,6 +251,19 @@ class UserConfig:
             if isinstance(self.ignored_update_version, str)
             else ""
         )
+        self.touch_interactive = (
+            self.touch_interactive if isinstance(self.touch_interactive, bool) else True
+        )
+        self.window_perch_enabled = (
+            self.window_perch_enabled if isinstance(self.window_perch_enabled, bool) else True
+        )
+        self.auto_hide_fullscreen = (
+            self.auto_hide_fullscreen if isinstance(self.auto_hide_fullscreen, bool) else True
+        )
+        self.sound_fx_enabled = (
+            self.sound_fx_enabled if isinstance(self.sound_fx_enabled, bool) else False
+        )
+        self.companion_stats = CompanionStats.from_dict(self.companion_stats).to_dict()
         self.pets = _parse_pets_map(self.pets)
 
     def get_pet_entry(self, pet_id: str) -> dict[str, Any]:
@@ -317,6 +342,24 @@ class UserConfig:
         else:
             entry["hide_anchor"] = parsed
 
+    def get_pet_accessory_id(self, pet_id: str) -> str:
+        entry = self.pets.get(pet_id)
+        if isinstance(entry, dict) and isinstance(entry.get("accessory_id"), str):
+            return get_accessory_spec(entry["accessory_id"]).id
+        return "none"
+
+    def set_pet_accessory_id(self, pet_id: str, accessory_id: str) -> str:
+        resolved = get_accessory_spec(accessory_id).id
+        entry = self.get_pet_entry(pet_id)
+        entry["accessory_id"] = resolved
+        return resolved
+
+    def get_companion_stats(self) -> CompanionStats:
+        return CompanionStats.from_dict(self.companion_stats)
+
+    def set_companion_stats(self, stats: CompanionStats) -> None:
+        self.companion_stats = stats.to_dict()
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
@@ -350,6 +393,27 @@ class UserConfig:
                 if isinstance(data.get("ignored_update_version"), str)
                 else ""
             ),
+            touch_interactive=(
+                data["touch_interactive"]
+                if isinstance(data.get("touch_interactive"), bool)
+                else True
+            ),
+            window_perch_enabled=(
+                data["window_perch_enabled"]
+                if isinstance(data.get("window_perch_enabled"), bool)
+                else True
+            ),
+            auto_hide_fullscreen=(
+                data["auto_hide_fullscreen"]
+                if isinstance(data.get("auto_hide_fullscreen"), bool)
+                else True
+            ),
+            sound_fx_enabled=(
+                data["sound_fx_enabled"]
+                if isinstance(data.get("sound_fx_enabled"), bool)
+                else False
+            ),
+            companion_stats=CompanionStats.from_dict(data.get("companion_stats")).to_dict(),
             pets=_parse_pets_map(data.get("pets")),
         )
 

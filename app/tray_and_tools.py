@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import threading
+import time
 import webbrowser
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ from PyQt6.QtGui import (
     QAction,
     QColor,
     QDesktopServices,
+    QFont,
     QIcon,
     QPainter,
     QPainterPath,
@@ -27,7 +29,6 @@ from PyQt6.QtWidgets import (
     QLabel,
     QMenu,
     QMessageBox,
-    QProgressDialog,
     QPushButton,
     QSlider,
     QSpinBox,
@@ -37,6 +38,8 @@ from PyQt6.QtWidgets import (
     QWidgetAction,
 )
 
+from app.accessories import ACCESSORY_CATALOG, CompanionStats, is_accessory_unlocked
+from app.autostart import is_autostart_enabled, set_autostart_enabled
 from app.behaviors import BehaviorScheduler
 from app.config import APP_NAME, SCALE_PCT_MAX, SCALE_PCT_MIN
 from app.pet_window import PetWindow
@@ -392,6 +395,10 @@ class TrayAndMenuController(QObject):
         open_manager_callback: Any | None = None,
         open_pipeline_callback: Any | None = None,
         update_checker: Any | None = None,
+        update_preparer: Any | None = None,
+        update_launcher: Any | None = None,
+        autostart_getter: Any | None = None,
+        autostart_setter: Any | None = None,
     ) -> None:
         super().__init__(parent)
         self.pet_window = pet_window
@@ -400,6 +407,18 @@ class TrayAndMenuController(QObject):
         self._open_manager_callback = open_manager_callback
         self._open_pipeline_callback = open_pipeline_callback
         self._update_checker = update_checker if update_checker is not None else check_for_update
+        self._update_preparer = (
+            update_preparer if update_preparer is not None else stage_and_prepare_self_update
+        )
+        self._update_launcher = (
+            update_launcher if update_launcher is not None else launch_staged_self_update
+        )
+        self._autostart_getter = (
+            autostart_getter if autostart_getter is not None else is_autostart_enabled
+        )
+        self._autostart_setter = (
+            autostart_setter if autostart_setter is not None else set_autostart_enabled
+        )
         self.last_notice_message: str | None = None
         self.last_update_result: UpdateCheckResult | None = None
         self._size_dialog: SizeAdjustDialog | None = None
@@ -407,7 +426,12 @@ class TrayAndMenuController(QObject):
         self._update_check_in_progress: bool = False
         self._update_download_in_progress: bool = False
         self._update_cancel_event: threading.Event | None = None
-        self._update_progress_dialog: QProgressDialog | None = None
+        self._update_downloading_release: ReleaseInfo | None = None
+        self._update_download_status_text: str = ""
+        self._update_last_bytes: int = 0
+        self._update_last_ts: float = 0.0
+        self._update_speed_bps: float = 0.0
+        self._staged_update: tuple[ReleaseInfo, Path, Path, Any] | None = None
         self._startup_update_timer: QTimer | None = None
 
         self.tools = (
@@ -434,17 +458,30 @@ class TrayAndMenuController(QObject):
         self._per_pet_size_menu: QMenu | None = None
         self._per_pet_size_actions: dict[str, QAction] = {}
         self._play_menu: QMenu
+        self._feather_wand_single_action: QAction | None = None
+        self._feather_wand_dual_action: QAction | None = None
+        self._feather_wand_stop_action: QAction | None = None
         self._mouse_chase_action: QAction
         self._duo_easter_action: QAction | None = None
+        self._companion_menu: QMenu
+        self._companion_summary_action: QAction | None = None
         self._edge_hide_action: QAction
         self._corner_hide_action: QAction
         self._low_disturbance_action: QAction
+        self._touch_interactive_action: QAction
+        self._window_perch_action: QAction
+        self._auto_hide_fullscreen_action: QAction
+        self._autostart_action: QAction
+        self._sound_fx_action: QAction
         self._always_on_top_action: QAction
         self._pomodoro_action: QAction
         self._water_action: QAction
         self._hide_active_action: QAction | None = None
         self._recall_action: QAction
+        self._install_ready_update_action: QAction
+        self._install_ready_separator: QAction
         self._check_update_action: QAction
+        self._cancel_update_download_action: QAction
         self._auto_update_action: QAction
         self._pets_toggle_menu: QMenu | None = None
         self._active_header_action: QAction | None = None
@@ -468,6 +505,13 @@ class TrayAndMenuController(QObject):
             self.pet_manager.pet_visibility_changed.connect(lambda _pid, _v: self._on_pets_changed())
             self.pet_manager.pet_scale_changed.connect(self._on_pet_scale_changed)
             self.pet_manager.low_disturbance_changed.connect(self._sync_low_disturbance_action)
+            self.pet_manager.companion_stats_changed.connect(self._sync_companion_menu)
+            self.pet_manager.accessory_changed.connect(lambda _p, _a: self._sync_companion_menu())
+            self.pet_manager.touch_interactive_changed.connect(self._sync_experience_actions)
+            self.pet_manager.window_perch_changed.connect(self._sync_experience_actions)
+            self.pet_manager.auto_hide_fullscreen_changed.connect(self._sync_experience_actions)
+            self.pet_manager.sound_fx_changed.connect(self._sync_experience_actions)
+            self.pet_manager.feather_wand_changed.connect(lambda _active: self._sync_feather_wand_actions())
         else:
             self.pet_window.context_menu_requested.connect(self.show_context_menu)
             self.pet_window.pet_stats_changed.connect(self.update_tooltip)
@@ -480,6 +524,9 @@ class TrayAndMenuController(QObject):
         self._sync_tool_actions()
         self._sync_multi_pet_menu()
         self._sync_per_pet_size_menu()
+        self._sync_companion_menu()
+        self._sync_experience_actions()
+        self._sync_feather_wand_actions()
         self._sync_low_disturbance_action(bool(self.pet_window.config.low_disturbance_mode))
 
     def _target_window(self) -> PetWindow:
@@ -488,6 +535,16 @@ class TrayAndMenuController(QObject):
         return self.pet_window
 
     def _build_menu(self) -> None:
+        # 0. Pinned top action for ready background update (hidden until downloaded & verified)
+        self._install_ready_update_action = self.menu.addAction("")
+        ready_font = QFont(self._install_ready_update_action.font())
+        ready_font.setBold(True)
+        self._install_ready_update_action.setFont(ready_font)
+        self._install_ready_update_action.setVisible(False)
+        self._install_ready_update_action.triggered.connect(self.apply_ready_update)
+        self._install_ready_separator = self.menu.addSeparator()
+        self._install_ready_separator.setVisible(False)
+
         if self.pet_manager is not None:
             self._active_header_action = self.menu.addAction(
                 f"当前猫咪：{self.pet_window.manifest.pet_name}"
@@ -504,8 +561,17 @@ class TrayAndMenuController(QObject):
         feed_cucumber = feed_menu.addAction("喂黄瓜粒")
         feed_cucumber.triggered.connect(lambda: self._target_window().feed("cucumber"))
 
-        # 2. 陪它玩 (Block 03 & v1.3.0 Duo Easter)
+        # 2. 陪它玩 (Block 03, v1.3.0 Duo Easter, v1.4.0 Feather Wand)
         self._play_menu = self.menu.addMenu("陪它玩")
+        if self.pet_manager is not None:
+            self._feather_wand_single_action = self._play_menu.addAction("🪶 羽毛逗猫棒（单猫）")
+            self._feather_wand_single_action.triggered.connect(self._start_feather_wand_single)
+            self._feather_wand_dual_action = self._play_menu.addAction("🪶 羽毛逗猫棒（双猫同场）")
+            self._feather_wand_dual_action.triggered.connect(self._start_feather_wand_dual)
+            self._feather_wand_stop_action = self._play_menu.addAction("⏹ 停止逗猫棒")
+            self._feather_wand_stop_action.triggered.connect(self._stop_feather_wand)
+            self._feather_wand_stop_action.setVisible(False)
+            self._play_menu.addSeparator()
         self._mouse_chase_action = self._play_menu.addAction("追鼠标")
         self._mouse_chase_action.triggered.connect(self._toggle_mouse_chase)
         if self.pet_manager is not None:
@@ -549,7 +615,7 @@ class TrayAndMenuController(QObject):
                 pipe_action = self.menu.addAction("🛠️ 生成流水线")
                 pipe_action.triggered.connect(lambda: self._open_pipeline_callback(None))
 
-        # 5. 陪伴小工具
+        # 5. 陪伴小工具 & 陪伴统计/饰品
         tools_menu = self.menu.addMenu("陪伴小工具")
         self._pomodoro_action = tools_menu.addAction(
             f"开始番茄钟 ({self.tools.work_min}/{self.tools.break_min} 分钟)"
@@ -563,12 +629,39 @@ class TrayAndMenuController(QObject):
         self._water_action.setChecked(self.tools.water_enabled)
         self._water_action.toggled.connect(self.tools.set_water_reminder)
 
-        # 6. 低打扰模式 (Block 07)
+        self._companion_menu = self.menu.addMenu("陪伴统计与饰品")
+
+        # 6. 低打扰模式 & 体验开关 (Block 07 & v1.4.0)
         self.menu.addSeparator()
         self._low_disturbance_action = self.menu.addAction("低打扰模式")
         self._low_disturbance_action.setCheckable(True)
         self._low_disturbance_action.setChecked(bool(self.pet_window.config.low_disturbance_mode))
         self._low_disturbance_action.toggled.connect(self._set_low_disturbance_mode)
+
+        self._touch_interactive_action = self.menu.addAction("允许点击交互")
+        self._touch_interactive_action.setCheckable(True)
+        self._touch_interactive_action.setChecked(bool(self._config().touch_interactive))
+        self._touch_interactive_action.toggled.connect(self._set_touch_interactive)
+
+        self._window_perch_action = self.menu.addAction("允许蹲在窗口顶边")
+        self._window_perch_action.setCheckable(True)
+        self._window_perch_action.setChecked(bool(self._config().window_perch_enabled))
+        self._window_perch_action.toggled.connect(self._set_window_perch_enabled)
+
+        self._auto_hide_fullscreen_action = self.menu.addAction("全屏时自动贴边躲藏")
+        self._auto_hide_fullscreen_action.setCheckable(True)
+        self._auto_hide_fullscreen_action.setChecked(bool(self._config().auto_hide_fullscreen))
+        self._auto_hide_fullscreen_action.toggled.connect(self._set_auto_hide_fullscreen)
+
+        self._autostart_action = self.menu.addAction("开机自动启动")
+        self._autostart_action.setCheckable(True)
+        self._autostart_action.setChecked(self._safe_is_autostart_enabled())
+        self._autostart_action.toggled.connect(self._set_autostart_enabled)
+
+        self._sound_fx_action = self.menu.addAction("轻声拟真音效（默认关）")
+        self._sound_fx_action.setCheckable(True)
+        self._sound_fx_action.setChecked(bool(self._config().sound_fx_enabled))
+        self._sound_fx_action.toggled.connect(self._set_sound_fx_enabled)
 
         # 7. 显示与窗口 (Block 05 & Block 06)
         display_menu = self.menu.addMenu("显示与窗口")
@@ -609,6 +702,10 @@ class TrayAndMenuController(QObject):
         self._check_update_action = self.menu.addAction("检查更新")
         self._check_update_action.triggered.connect(self.check_for_updates_manual)
 
+        self._cancel_update_download_action = self.menu.addAction("取消下载更新")
+        self._cancel_update_download_action.setVisible(False)
+        self._cancel_update_download_action.triggered.connect(self.cancel_in_app_update)
+
         self._auto_update_action = self.menu.addAction("启动时自动检查更新")
         self._auto_update_action.setCheckable(True)
         self._auto_update_action.setChecked(bool(self._config().auto_check_updates))
@@ -629,6 +726,8 @@ class TrayAndMenuController(QObject):
                 win.setWindowIcon(build_pet_icon(win.manifest.icon))
         self._sync_multi_pet_menu()
         self._sync_per_pet_size_menu()
+        self._sync_companion_menu()
+        self._sync_feather_wand_actions()
         self.update_tooltip()
 
     def _on_pet_scale_changed(self, pet_id: str, scale_pct: int) -> None:
@@ -714,6 +813,176 @@ class TrayAndMenuController(QObject):
         self._low_disturbance_action.setChecked(bool(enabled))
         self._low_disturbance_action.blockSignals(False)
         self._sync_duo_easter_action()
+        self._sync_feather_wand_actions()
+
+    def _safe_is_autostart_enabled(self) -> bool:
+        try:
+            return bool(self._autostart_getter())
+        except Exception:
+            return False
+
+    def _sync_experience_actions(self, *_args: Any) -> None:
+        cfg = self._config()
+        for action, checked in (
+            (self._touch_interactive_action, bool(cfg.touch_interactive)),
+            (self._window_perch_action, bool(cfg.window_perch_enabled)),
+            (self._auto_hide_fullscreen_action, bool(cfg.auto_hide_fullscreen)),
+            (self._autostart_action, self._safe_is_autostart_enabled()),
+            (self._sound_fx_action, bool(cfg.sound_fx_enabled)),
+        ):
+            action.blockSignals(True)
+            action.setChecked(checked)
+            action.blockSignals(False)
+
+    def _sync_feather_wand_actions(self) -> None:
+        if self.pet_manager is None:
+            return
+        visible_count = sum(
+            1
+            for pid, win in self.pet_manager.windows.items()
+            if self.pet_manager.is_effectively_visible(pid) and win.isVisible()
+        )
+        dnd = bool(self.pet_manager.config.low_disturbance_mode)
+        wand_active = bool(self.pet_manager.is_feather_wand_active)
+        if self._feather_wand_single_action is not None:
+            self._feather_wand_single_action.setEnabled(visible_count >= 1 and not dnd)
+        if self._feather_wand_dual_action is not None:
+            self._feather_wand_dual_action.setVisible(visible_count >= 2)
+            self._feather_wand_dual_action.setEnabled(visible_count >= 2 and not dnd)
+        if self._feather_wand_stop_action is not None:
+            self._feather_wand_stop_action.setVisible(wand_active)
+            self._feather_wand_stop_action.setEnabled(wand_active)
+
+    def _current_companion_stats(self) -> CompanionStats:
+        if self.pet_manager is not None:
+            return self.pet_manager.companion_stats
+        return self._config().get_companion_stats().with_date_rollover()
+
+    def _sync_companion_menu(self) -> None:
+        self._companion_menu.clear()
+        stats = self._current_companion_stats()
+        days = stats.companion_days()
+        tier = stats.affinity_tier()
+        summary = (
+            f"已陪伴 {days} 天 · Lv.{tier.level} {tier.title} "
+            f"· 今日 摸{stats.today_pats}/喂{stats.today_feeds}/扑{stats.today_catches}"
+        )
+        self._companion_summary_action = self._companion_menu.addAction(summary)
+        self._companion_summary_action.setEnabled(False)
+        self._companion_menu.addSeparator()
+
+        if self.pet_manager is not None:
+            pets = list(self.pet_manager.windows.items())
+        else:
+            pets = [(self.pet_window.pet_id, self.pet_window)]
+
+        for pid, win in pets:
+            current_acc = (
+                self.pet_manager.get_pet_accessory(pid)
+                if self.pet_manager is not None
+                else win.accessory_id
+            )
+            pet_sub = self._companion_menu.addMenu(f"{win.manifest.pet_name} 的饰品")
+            for spec in ACCESSORY_CATALOG:
+                prefix = f"{spec.emoji} " if spec.emoji else ""
+                unlocked = is_accessory_unlocked(spec.id, tier.level)
+                if unlocked:
+                    act = pet_sub.addAction(f"{prefix}{spec.label}")
+                    act.setCheckable(True)
+                    act.setChecked(current_acc == spec.id)
+                    act.triggered.connect(
+                        lambda _checked=False, p=pid, a=spec.id: self._select_pet_accessory(p, a)
+                    )
+                else:
+                    act = pet_sub.addAction(f"{prefix}{spec.label}（Lv.{spec.unlock_level} 解锁）")
+                    act.setEnabled(False)
+
+    def _select_pet_accessory(self, pet_id: str, accessory_id: str) -> None:
+        if self.pet_manager is not None:
+            self.pet_manager.set_pet_accessory(pet_id, accessory_id)
+        else:
+            self.pet_window.set_accessory(accessory_id, persist=True)
+        self._sync_companion_menu()
+
+    def _set_touch_interactive(self, enabled: bool) -> None:
+        flag = bool(enabled)
+        if self.pet_manager is not None:
+            self.pet_manager.set_touch_interactive(flag)
+        else:
+            self.pet_window.config.touch_interactive = flag
+            self.pet_window.set_click_through(not flag)
+            self.pet_window.save_config()
+
+    def _set_window_perch_enabled(self, enabled: bool) -> None:
+        flag = bool(enabled)
+        if self.pet_manager is not None:
+            self.pet_manager.set_window_perch_enabled(flag)
+        else:
+            self.pet_window.config.window_perch_enabled = flag
+            if not flag and self.pet_window.is_perched:
+                self.pet_window.clear_perch_state()
+                self.pet_window.start_fall()
+            self.pet_window.save_config()
+
+    def _set_auto_hide_fullscreen(self, enabled: bool) -> None:
+        flag = bool(enabled)
+        if self.pet_manager is not None:
+            self.pet_manager.set_auto_hide_fullscreen(flag)
+        else:
+            self.pet_window.config.auto_hide_fullscreen = flag
+            self.pet_window.save_config()
+
+    def _set_autostart_enabled(self, enabled: bool) -> None:
+        flag = bool(enabled)
+        try:
+            ok = bool(self._autostart_setter(flag))
+        except Exception:
+            ok = False
+        if not ok:
+            self._sync_experience_actions()
+
+    def _set_sound_fx_enabled(self, enabled: bool) -> None:
+        flag = bool(enabled)
+        if self.pet_manager is not None:
+            self.pet_manager.set_sound_fx_enabled(flag)
+        else:
+            self.pet_window.config.sound_fx_enabled = flag
+            self.pet_window.save_config()
+
+    def _start_feather_wand_single(self) -> None:
+        if self.pet_manager is None:
+            return
+        target = self._target_window()
+        ok, err = self.pet_manager.start_feather_wand_chase([target.pet_id])
+        self._notify_play_error("羽毛逗猫棒", ok, err)
+        self._sync_feather_wand_actions()
+
+    def _start_feather_wand_dual(self) -> None:
+        if self.pet_manager is None:
+            return
+        ok, err = self.pet_manager.start_feather_wand_chase(None)
+        self._notify_play_error("双猫羽毛逗猫棒", ok, err)
+        self._sync_feather_wand_actions()
+
+    def _stop_feather_wand(self) -> None:
+        if self.pet_manager is None:
+            return
+        self.pet_manager.stop_feather_wand_chase("user_stopped")
+        self._sync_feather_wand_actions()
+
+    def _notify_play_error(self, title: str, ok: bool, err: str | None) -> None:
+        if ok or not err:
+            return
+        self.last_notice_message = err
+        if self.tray_icon is not None and self.tray_icon.isVisible():
+            self.tray_icon.showMessage(f"{APP_NAME} · {title}", err, self.icon, 3500)
+        elif not _is_headless_qt():
+            box = QMessageBox()
+            box.setIcon(QMessageBox.Icon.Information)
+            box.setWindowTitle(title)
+            box.setText(err)
+            box.setModal(False)
+            box.show()
 
     def _sync_active_pet_actions(self) -> None:
         target = self._target_window()
@@ -866,11 +1135,19 @@ class TrayAndMenuController(QObject):
                 1 for pid in self.pet_manager.windows if self.pet_manager.is_effectively_visible(pid)
             )
             total_n = len(self.pet_manager.windows)
-            return f"桌面宠物：{names}（显示 {visible_n}/{total_n} 只）"
-        name = self.pet_window.manifest.pet_name or APP_NAME
-        mood = self.pet_window.pet_state.mood
-        hunger = self.pet_window.pet_state.hunger
-        return f"{name} - 桌面宠物（心情 {mood} | 饱食 {hunger}）"
+            base = f"桌面宠物：{names}（显示 {visible_n}/{total_n} 只）"
+        else:
+            name = self.pet_window.manifest.pet_name or APP_NAME
+            mood = self.pet_window.pet_state.mood
+            hunger = self.pet_window.pet_state.hunger
+            base = f"{name} - 桌面宠物（心情 {mood} | 饱食 {hunger}）"
+
+        if self._update_download_in_progress and self._update_download_status_text:
+            return f"{base}\n{self._update_download_status_text}"
+        if self._staged_update is not None:
+            rel = self._staged_update[0]
+            return f"{base}\n更新已就绪：立即重启安装 v{rel.version}"
+        return base
 
     def update_tooltip(self) -> None:
         if self.tray_icon is not None:
@@ -992,7 +1269,7 @@ class TrayAndMenuController(QObject):
         box.setInformativeText(release.notes)
         btn_auto_update = None
         if self_update_supported:
-            btn_auto_update = box.addButton("立即更新并重启", QMessageBox.ButtonRole.AcceptRole)
+            btn_auto_update = box.addButton("后台静默下载更新", QMessageBox.ButtonRole.AcceptRole)
             btn_download = box.addButton("浏览器下载", QMessageBox.ButtonRole.ActionRole)
         else:
             btn_download = box.addButton("立即下载", QMessageBox.ButtonRole.AcceptRole)
@@ -1011,30 +1288,28 @@ class TrayAndMenuController(QObject):
             self.ignore_update_version(release.version)
 
     def _start_in_app_update(self, release: ReleaseInfo) -> None:
+        """Start non-blocking background silent update download without modal progress dialogs."""
         if self._update_download_in_progress or self._closed:
             return
         self._update_download_in_progress = True
+        self._update_downloading_release = release
+        self._staged_update = None
+        self._install_ready_update_action.setVisible(False)
+        self._install_ready_separator.setVisible(False)
         cancel_event = threading.Event()
         self._update_cancel_event = cancel_event
 
-        if not _is_headless_qt():
-            dlg = QProgressDialog(
-                f"正在下载 {APP_NAME} v{release.version} 安装包…",
-                "取消",
-                0,
-                100,
-            )
-            dlg.setWindowTitle(f"{APP_NAME} · 正在更新")
-            dlg.setWindowIcon(self.icon)
-            dlg.setWindowModality(Qt.WindowModality.NonModal)
-            dlg.setAutoClose(False)
-            dlg.setAutoReset(False)
-            dlg.setMinimumDuration(0)
-            dlg.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
-            dlg.setValue(0)
-            dlg.canceled.connect(cancel_event.set)
-            dlg.show()
-            self._update_progress_dialog = dlg
+        now = time.monotonic()
+        self._update_last_bytes = 0
+        self._update_last_ts = now
+        self._update_speed_bps = 0.0
+        self._update_download_status_text = f"正在下载 v{release.version} (0%)"
+        self._check_update_action.setText(self._update_download_status_text)
+        self._check_update_action.setEnabled(False)
+        self._cancel_update_download_action.setVisible(True)
+        self.update_tooltip()
+
+        preparer = self._update_preparer
 
         def _worker() -> None:
             def _progress(downloaded: int, total: int) -> None:
@@ -1045,7 +1320,7 @@ class TrayAndMenuController(QObject):
                         pass
 
             try:
-                staging_dir, payload_path, target = stage_and_prepare_self_update(
+                staging_dir, payload_path, target = preparer(
                     release,
                     progress_cb=_progress,
                     cancel_event=cancel_event,
@@ -1081,32 +1356,46 @@ class TrayAndMenuController(QObject):
             daemon=True,
         ).start()
 
-    def _close_update_progress_dialog(self) -> None:
-        dlg = self._update_progress_dialog
-        self._update_progress_dialog = None
-        if dlg is not None:
-            try:
-                dlg.close()
-                dlg.deleteLater()
-            except RuntimeError:
-                pass
+    def cancel_in_app_update(self) -> None:
+        """Request cancellation of the active silent background update download."""
+        if self._update_cancel_event is not None:
+            self._update_cancel_event.set()
+            self.last_notice_message = "正在取消更新下载…"
 
     def _on_update_download_progress(self, downloaded: Any, total: Any) -> None:
-        dlg = self._update_progress_dialog
-        if dlg is None or self._closed:
+        if not self._update_download_in_progress or self._closed:
             return
         dl = max(0, int(downloaded))
         tot = max(0, int(total))
-        dl_mb = dl / (1024 * 1024)
+        now = time.monotonic()
+        dt = now - self._update_last_ts
+        if dt >= 0.25 and dl >= self._update_last_bytes:
+            inst_speed = (dl - self._update_last_bytes) / dt
+            self._update_speed_bps = (
+                inst_speed
+                if self._update_speed_bps <= 0.0
+                else (self._update_speed_bps * 0.65 + inst_speed * 0.35)
+            )
+            self._update_last_bytes = dl
+            self._update_last_ts = now
+
+        ver = (
+            self._update_downloading_release.version
+            if self._update_downloading_release is not None
+            else ""
+        )
+        speed_mb = self._update_speed_bps / (1024 * 1024)
+        speed_part = f" · {speed_mb:.1f} MB/s" if speed_mb >= 0.05 else ""
         if tot > 0:
             pct = min(99, max(0, int(dl * 100 / tot)))
-            tot_mb = tot / (1024 * 1024)
-            dlg.setMaximum(100)
-            dlg.setValue(pct)
-            dlg.setLabelText(f"正在下载更新：{dl_mb:.1f} MB / {tot_mb:.1f} MB ({pct}%)")
+            status = f"正在下载 v{ver} ({pct}%{speed_part})"
         else:
-            dlg.setMaximum(0)
-            dlg.setLabelText(f"正在下载更新：{dl_mb:.1f} MB…")
+            dl_mb = dl / (1024 * 1024)
+            status = f"正在下载 v{ver} ({dl_mb:.1f} MB{speed_part})"
+
+        self._update_download_status_text = status
+        self._check_update_action.setText(status)
+        self.update_tooltip()
 
     def _on_update_download_ready(
         self,
@@ -1117,29 +1406,68 @@ class TrayAndMenuController(QObject):
     ) -> None:
         self._update_download_in_progress = False
         self._update_cancel_event = None
+        self._update_downloading_release = None
+        self._update_download_status_text = ""
+        self._cancel_update_download_action.setVisible(False)
+        self._check_update_action.setText("检查更新")
+        self._check_update_action.setEnabled(True)
         if self._closed:
             return
-        if self._update_progress_dialog is not None:
-            self._update_progress_dialog.setMaximum(100)
-            self._update_progress_dialog.setValue(100)
-            self._update_progress_dialog.setLabelText("校验通过，正在应用更新并重启…")
+
+        self._staged_update = (release, staging_dir, payload_path, target)
+        self._install_ready_update_action.setText(f"立即重启安装 v{release.version}")
+        self._install_ready_update_action.setVisible(True)
+        self._install_ready_separator.setVisible(True)
+        self.last_notice_message = f"v{release.version} 已在后台下载并校验完成，可立即重启安装"
+        self.update_tooltip()
+        if self.tray_icon is not None and self.tray_icon.isVisible():
+            self.tray_icon.showMessage(
+                f"{APP_NAME} · 更新已就绪",
+                f"新版本 v{release.version} 已下载并校验通过，点击托盘菜单「立即重启安装 v{release.version}」即可完成升级。",
+                self.icon,
+                6000,
+            )
+
+    def apply_ready_update(self) -> bool:
+        """Launch the staged OS self-updater script and exit cleanly."""
+        if self._staged_update is None or self._closed:
+            return False
+        release, staging_dir, payload_path, target = self._staged_update
         try:
-            launch_staged_self_update(staging_dir, payload_path, target)
+            self._update_launcher(staging_dir, payload_path, target)
         except Exception as exc:
-            self._close_update_progress_dialog()
             self._on_update_download_failed(release, f"启动更新程序失败：{exc}", False)
-            return
-        self._close_update_progress_dialog()
+            return False
+        self._staged_update = None
+        self._install_ready_update_action.setVisible(False)
+        self._install_ready_separator.setVisible(False)
         self.last_notice_message = f"正在重启升级至 v{release.version}"
         self._request_quit()
+        return True
 
     def _on_update_download_failed(self, release: ReleaseInfo, reason: str, cancelled: bool) -> None:
         self._update_download_in_progress = False
         self._update_cancel_event = None
-        self._close_update_progress_dialog()
-        if self._closed or cancelled:
+        self._update_downloading_release = None
+        self._update_download_status_text = ""
+        self._cancel_update_download_action.setVisible(False)
+        self._check_update_action.setText("检查更新")
+        self._check_update_action.setEnabled(True)
+        self.update_tooltip()
+        if self._closed:
+            return
+        if cancelled:
+            self.last_notice_message = "已取消下载更新"
             return
         self.last_notice_message = f"自动更新失败：{reason}"
+        if self.tray_icon is not None and self.tray_icon.isVisible():
+            self.tray_icon.showMessage(
+                f"{APP_NAME} · 更新失败",
+                f"v{release.version} 下载未能完成：{reason}",
+                self.icon,
+                5000,
+            )
+            return
         if _is_headless_qt():
             return
         box = QMessageBox()
@@ -1200,6 +1528,9 @@ class TrayAndMenuController(QObject):
         self._sync_tool_actions()
         self._sync_multi_pet_menu()
         self._sync_per_pet_size_menu()
+        self._sync_companion_menu()
+        self._sync_experience_actions()
+        self._sync_feather_wand_actions()
         self._sync_active_pet_actions()
         self._sync_low_disturbance_action(bool(self._target_window().config.low_disturbance_mode))
         self._sync_auto_update_action()
@@ -1262,7 +1593,6 @@ class TrayAndMenuController(QObject):
         if self._update_cancel_event is not None:
             self._update_cancel_event.set()
             self._update_cancel_event = None
-        self._close_update_progress_dialog()
         if self._startup_update_timer is not None:
             self._startup_update_timer.stop()
         self.tools.stop_all()

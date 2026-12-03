@@ -15,6 +15,7 @@ interface PetKeyValueStore {
     fun getString(key: String, default: String? = null): String?
     fun getBoolean(key: String, default: Boolean = false): Boolean
     fun getInt(key: String, default: Int = 0): Int
+    fun getLong(key: String, default: Long = 0L): Long
     fun getFloat(key: String, default: Float = 0f): Float
     fun edit(block: Editor.() -> Unit)
 
@@ -22,6 +23,7 @@ interface PetKeyValueStore {
         fun putString(key: String, value: String?): Editor
         fun putBoolean(key: String, value: Boolean): Editor
         fun putInt(key: String, value: Int): Editor
+        fun putLong(key: String, value: Long): Editor
         fun putFloat(key: String, value: Float): Editor
         fun remove(key: String): Editor
     }
@@ -36,6 +38,7 @@ class InMemoryPetKeyValueStore(
     override fun getString(key: String, default: String?): String? = map[key] as? String ?: default
     override fun getBoolean(key: String, default: Boolean): Boolean = map[key] as? Boolean ?: default
     override fun getInt(key: String, default: Int): Int = (map[key] as? Number)?.toInt() ?: default
+    override fun getLong(key: String, default: Long): Long = (map[key] as? Number)?.toLong() ?: default
     override fun getFloat(key: String, default: Float): Float = (map[key] as? Number)?.toFloat() ?: default
 
     override fun edit(block: PetKeyValueStore.Editor.() -> Unit) {
@@ -51,6 +54,11 @@ class InMemoryPetKeyValueStore(
             }
 
             override fun putInt(key: String, value: Int): PetKeyValueStore.Editor {
+                map[key] = value
+                return this
+            }
+
+            override fun putLong(key: String, value: Long): PetKeyValueStore.Editor {
                 map[key] = value
                 return this
             }
@@ -76,6 +84,7 @@ private class SharedPreferencesPetStore(
     override fun getString(key: String, default: String?): String? = prefs.getString(key, default)
     override fun getBoolean(key: String, default: Boolean): Boolean = prefs.getBoolean(key, default)
     override fun getInt(key: String, default: Int): Int = prefs.getInt(key, default)
+    override fun getLong(key: String, default: Long): Long = prefs.getLong(key, default)
     override fun getFloat(key: String, default: Float): Float = prefs.getFloat(key, default)
 
     override fun edit(block: PetKeyValueStore.Editor.() -> Unit) {
@@ -93,6 +102,11 @@ private class SharedPreferencesPetStore(
 
             override fun putInt(key: String, value: Int): PetKeyValueStore.Editor {
                 spEditor.putInt(key, value)
+                return this
+            }
+
+            override fun putLong(key: String, value: Long): PetKeyValueStore.Editor {
+                spEditor.putLong(key, value)
                 return this
             }
 
@@ -216,6 +230,9 @@ class PetPreferencesRepository(
             pomodoroWorkMin = store.getInt(KEY_POMODORO_WORK_MIN, 25),
             pomodoroBreakMin = store.getInt(KEY_POMODORO_BREAK_MIN, 5),
             waterReminderEnabled = store.getBoolean(KEY_WATER_ENABLED, false),
+            autoCheckUpdates = store.getBoolean(KEY_AUTO_CHECK_UPDATES, true),
+            ignoredUpdateVersion = store.getString(KEY_IGNORED_UPDATE_VERSION, "") ?: "",
+            lastUpdateCheckMs = store.getLong(KEY_LAST_UPDATE_CHECK_MS, 0L),
             pets = petsMap,
         ).clamped()
 
@@ -253,6 +270,9 @@ class PetPreferencesRepository(
             putInt(KEY_POMODORO_WORK_MIN, safe.pomodoroWorkMin)
             putInt(KEY_POMODORO_BREAK_MIN, safe.pomodoroBreakMin)
             putBoolean(KEY_WATER_ENABLED, safe.waterReminderEnabled)
+            putBoolean(KEY_AUTO_CHECK_UPDATES, safe.autoCheckUpdates)
+            putString(KEY_IGNORED_UPDATE_VERSION, safe.ignoredUpdateVersion)
+            putLong(KEY_LAST_UPDATE_CHECK_MS, safe.lastUpdateCheckMs)
             // Keep legacy mirror for xiaomi updated.
             putFloat(KEY_SCALE, xiaomi.scaleFactor)
             if (xiaomi.lastPosX != null && xiaomi.lastPosY != null) {
@@ -261,6 +281,24 @@ class PetPreferencesRepository(
                 putInt(KEY_LAST_POS_Y, xiaomi.lastPosY)
             } else {
                 putBoolean(KEY_HAS_LAST_POS, false)
+            }
+        }
+    }
+
+    fun saveUpdateSettings(
+        autoCheckUpdates: Boolean? = null,
+        ignoredUpdateVersion: String? = null,
+        lastUpdateCheckMs: Long? = null,
+    ) {
+        store.edit {
+            if (autoCheckUpdates != null) {
+                putBoolean(KEY_AUTO_CHECK_UPDATES, autoCheckUpdates)
+            }
+            if (ignoredUpdateVersion != null) {
+                putString(KEY_IGNORED_UPDATE_VERSION, ignoredUpdateVersion.trim())
+            }
+            if (lastUpdateCheckMs != null) {
+                putLong(KEY_LAST_UPDATE_CHECK_MS, lastUpdateCheckMs.coerceAtLeast(0L))
             }
         }
     }
@@ -337,6 +375,9 @@ class PetPreferencesRepository(
         const val KEY_POMODORO_WORK_MIN = "pomodoro_work_min"
         const val KEY_POMODORO_BREAK_MIN = "pomodoro_break_min"
         const val KEY_WATER_ENABLED = "water_enabled"
+        const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
+        const val KEY_IGNORED_UPDATE_VERSION = "ignored_update_version"
+        const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms"
 
         fun stateKeyFor(petId: String): String = "pet_state_json_$petId"
     }

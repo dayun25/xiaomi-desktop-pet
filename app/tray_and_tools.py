@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
+import webbrowser
 from pathlib import Path
 from typing import Any
 
-from PyQt6.QtCore import QObject, QPoint, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QObject, QPoint, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import (
     QAction,
     QColor,
+    QDesktopServices,
     QIcon,
     QPainter,
     QPainterPath,
@@ -36,6 +39,13 @@ from PyQt6.QtWidgets import (
 from app.behaviors import BehaviorScheduler
 from app.config import APP_NAME, SCALE_PCT_MAX, SCALE_PCT_MIN
 from app.pet_window import PetWindow
+from app.updater import (
+    RELEASE_PAGE_URL,
+    ReleaseInfo,
+    UpdateCheckResult,
+    check_for_update,
+)
+from app.version import APP_VERSION
 
 
 def build_pet_icon(icon_path: Path | None) -> QIcon:
@@ -362,6 +372,7 @@ class TrayAndMenuController(QObject):
     """Manages system tray icon, multi-cat show/hide menus, and per-cat context menus."""
 
     quit_requested = pyqtSignal()
+    _update_result_ready = pyqtSignal(object, bool)
 
     def __init__(
         self,
@@ -372,6 +383,7 @@ class TrayAndMenuController(QObject):
         pet_manager: Any | None = None,
         open_manager_callback: Any | None = None,
         open_pipeline_callback: Any | None = None,
+        update_checker: Any | None = None,
     ) -> None:
         super().__init__(parent)
         self.pet_window = pet_window
@@ -379,8 +391,13 @@ class TrayAndMenuController(QObject):
         self._active_window: PetWindow = pet_window
         self._open_manager_callback = open_manager_callback
         self._open_pipeline_callback = open_pipeline_callback
+        self._update_checker = update_checker if update_checker is not None else check_for_update
         self.last_notice_message: str | None = None
+        self.last_update_result: UpdateCheckResult | None = None
         self._size_dialog: SizeAdjustDialog | None = None
+        self._closed: bool = False
+        self._update_check_in_progress: bool = False
+        self._startup_update_timer: QTimer | None = None
 
         self.tools = (
             tools
@@ -416,9 +433,12 @@ class TrayAndMenuController(QObject):
         self._water_action: QAction
         self._hide_active_action: QAction | None = None
         self._recall_action: QAction
+        self._check_update_action: QAction
+        self._auto_update_action: QAction
         self._pets_toggle_menu: QMenu | None = None
         self._active_header_action: QAction | None = None
         self._build_menu()
+        self._update_result_ready.connect(self._on_update_result_ready)
 
         self.tray_icon: QSystemTrayIcon | None = None
         if QSystemTrayIcon.isSystemTrayAvailable():
@@ -569,6 +589,16 @@ class TrayAndMenuController(QObject):
 
         self._recall_action = display_menu.addAction("把小咪召回桌面")
         self._recall_action.triggered.connect(self._recall_target)
+
+        # 8. 检查更新
+        self.menu.addSeparator()
+        self._check_update_action = self.menu.addAction("检查更新")
+        self._check_update_action.triggered.connect(self.check_for_updates_manual)
+
+        self._auto_update_action = self.menu.addAction("启动时自动检查更新")
+        self._auto_update_action.setCheckable(True)
+        self._auto_update_action.setChecked(bool(self._config().auto_check_updates))
+        self._auto_update_action.toggled.connect(self._set_auto_check_updates)
 
         self.menu.addSeparator()
         quit_label = (
@@ -837,12 +867,171 @@ class TrayAndMenuController(QObject):
                 self._active_window = win
         self.show_context_menu(global_pos)
 
+    def _config(self) -> Any:
+        if self.pet_manager is not None:
+            return self.pet_manager.config
+        return self.pet_window.config
+
+    def _save_config(self) -> None:
+        if self.pet_manager is not None:
+            self.pet_manager.save_config()
+        else:
+            self.pet_window.save_config()
+
+    def _sync_auto_update_action(self) -> None:
+        self._auto_update_action.blockSignals(True)
+        self._auto_update_action.setChecked(bool(self._config().auto_check_updates))
+        self._auto_update_action.blockSignals(False)
+
+    def _set_auto_check_updates(self, enabled: bool) -> None:
+        self._config().auto_check_updates = bool(enabled)
+        self._save_config()
+
+    def ignore_update_version(self, version: str) -> None:
+        self._config().ignored_update_version = version.strip()
+        self._save_config()
+
+    def schedule_startup_update_check(self, delay_ms: int = 4000) -> None:
+        """Schedule a one-shot background silent update check shortly after launch."""
+        if self._closed or not self._config().auto_check_updates:
+            return
+        if self._startup_update_timer is None:
+            self._startup_update_timer = QTimer(self)
+            self._startup_update_timer.setSingleShot(True)
+            self._startup_update_timer.timeout.connect(
+                lambda: self.check_for_updates(manual=False)
+            )
+        self._startup_update_timer.start(max(100, int(delay_ms)))
+
+    def check_for_updates_manual(self) -> None:
+        self.check_for_updates(manual=True)
+
+    def check_for_updates(self, *, manual: bool = False) -> bool:
+        """Run an update check on a daemon thread without blocking the Qt main thread."""
+        if self._closed:
+            return False
+        if self._update_check_in_progress:
+            if manual:
+                self.last_notice_message = "正在检查更新，请稍候…"
+                if self.tray_icon is not None and self.tray_icon.isVisible():
+                    self.tray_icon.showMessage(
+                        f"{APP_NAME} · 检查更新",
+                        self.last_notice_message,
+                        self.icon,
+                        2500,
+                    )
+            return False
+
+        self._update_check_in_progress = True
+        ignored_version = str(self._config().ignored_update_version or "")
+        checker = self._update_checker
+
+        def _worker() -> None:
+            try:
+                result = checker(
+                    current_version=APP_VERSION,
+                    ignored_version=ignored_version,
+                    respect_ignored=not manual,
+                )
+            except Exception as exc:  # pragma: no cover - defensive guard
+                result = UpdateCheckResult(
+                    status="error",
+                    current_version=APP_VERSION,
+                    error=str(exc) or exc.__class__.__name__,
+                )
+            if not self._closed:
+                self._update_result_ready.emit(result, manual)
+
+        thread = threading.Thread(
+            target=_worker,
+            name="xiaomi-update-check",
+            daemon=True,
+        )
+        thread.start()
+        return True
+
+    def _open_external_url(self, url: str) -> bool:
+        if QDesktopServices.openUrl(QUrl(url)):
+            return True
+        try:
+            return bool(webbrowser.open(url))
+        except Exception:
+            return False
+
+    def _show_update_available_dialog(self, release: ReleaseInfo) -> None:
+        if _is_headless_qt():
+            return
+        box = QMessageBox()
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setWindowIcon(self.icon)
+        box.setWindowTitle(f"{APP_NAME} · 发现新版本")
+        box.setText(
+            f"发现新版本：{release.name}\n"
+            f"当前版本：v{APP_VERSION}  →  最新版本：v{release.version}"
+        )
+        box.setInformativeText(release.notes)
+        btn_download = box.addButton("立即下载", QMessageBox.ButtonRole.AcceptRole)
+        btn_ignore = box.addButton("忽略此版本", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton("稍后再说", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(btn_download)
+        box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+        box.exec()
+
+        clicked = box.clickedButton()
+        if clicked == btn_download:
+            self._open_external_url(release.download_url)
+        elif clicked == btn_ignore:
+            self.ignore_update_version(release.version)
+
+    def _on_update_result_ready(self, result: UpdateCheckResult, manual: bool) -> None:
+        self._update_check_in_progress = False
+        self.last_update_result = result
+        if self._closed:
+            return
+
+        if result.status == "available" and result.release is not None:
+            self.last_notice_message = f"发现新版本 v{result.release.version}"
+            self._show_update_available_dialog(result.release)
+            return
+
+        if result.status in ("up_to_date", "ignored"):
+            if manual:
+                msg = f"当前已是最新版本（v{result.current_version}），无需更新。"
+                self.last_notice_message = msg
+                if not _is_headless_qt():
+                    box = QMessageBox()
+                    box.setIcon(QMessageBox.Icon.Information)
+                    box.setWindowIcon(self.icon)
+                    box.setWindowTitle(f"{APP_NAME} · 检查更新")
+                    box.setText(msg)
+                    box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+                    box.exec()
+            return
+
+        if manual:
+            detail = result.error or "请检查网络连接后重试。"
+            msg = f"检查更新失败（当前版本 v{result.current_version}）。\n{detail}"
+            self.last_notice_message = msg
+            if not _is_headless_qt():
+                box = QMessageBox()
+                box.setIcon(QMessageBox.Icon.Warning)
+                box.setWindowIcon(self.icon)
+                box.setWindowTitle(f"{APP_NAME} · 检查更新失败")
+                box.setText(msg)
+                btn_page = box.addButton("打开发布页", QMessageBox.ButtonRole.ActionRole)
+                box.addButton("关闭", QMessageBox.ButtonRole.AcceptRole)
+                box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+                box.exec()
+                if box.clickedButton() == btn_page:
+                    self._open_external_url(RELEASE_PAGE_URL)
+
     def show_context_menu(self, global_pos: QPoint) -> None:
         self._sync_tool_actions()
         self._sync_multi_pet_menu()
         self._sync_per_pet_size_menu()
         self._sync_active_pet_actions()
         self._sync_low_disturbance_action(bool(self._target_window().config.low_disturbance_mode))
+        self._sync_auto_update_action()
         target = self._target_window()
         if sys.platform == "darwin":
             target.raise_()
@@ -898,6 +1087,9 @@ class TrayAndMenuController(QObject):
             app.quit()
 
     def cleanup(self) -> None:
+        self._closed = True
+        if self._startup_update_timer is not None:
+            self._startup_update_timer.stop()
         self.tools.stop_all()
         if self._size_dialog is not None:
             self._size_dialog.close()

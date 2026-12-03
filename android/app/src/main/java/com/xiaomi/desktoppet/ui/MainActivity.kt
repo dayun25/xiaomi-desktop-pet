@@ -24,6 +24,7 @@ import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.google.android.material.switchmaterial.SwitchMaterial
@@ -31,6 +32,9 @@ import com.xiaomi.desktoppet.R
 import com.xiaomi.desktoppet.data.PetPreferencesRepository
 import com.xiaomi.desktoppet.engine.HideStage
 import com.xiaomi.desktoppet.engine.PomodoroPhase
+import com.xiaomi.desktoppet.engine.ReleaseInfo
+import com.xiaomi.desktoppet.engine.UpdateCheckResult
+import com.xiaomi.desktoppet.engine.UpdateChecker
 import com.xiaomi.desktoppet.model.ManifestParser
 import com.xiaomi.desktoppet.model.PetInstanceConfig
 import com.xiaomi.desktoppet.model.PetManifest
@@ -40,6 +44,7 @@ import com.xiaomi.desktoppet.overlay.PetKeyboardBus
 import com.xiaomi.desktoppet.overlay.PetOverlayService
 import com.xiaomi.desktoppet.overlay.PetRuntimeBus
 import com.xiaomi.desktoppet.overlay.PetRuntimeSnapshot
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
@@ -70,10 +75,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var switchBubble: SwitchMaterial
     private lateinit var switchAvoidKeyboard: SwitchMaterial
     private lateinit var switchTouchInteractive: SwitchMaterial
+    private lateinit var tvAppVersion: TextView
+    private lateinit var switchAutoCheckUpdates: SwitchMaterial
+    private lateinit var btnCheckUpdate: TextView
 
     private val petCardHolders = LinkedHashMap<String, PetCardHolder>()
     private var suppressCallbacks = false
     private var latestSnapshot: PetRuntimeSnapshot = PetRuntimeSnapshot()
+    private val updateCheckInProgress = AtomicBoolean(false)
+    private var autoUpdateTriggeredThisSession = false
 
     private val notifPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -115,6 +125,7 @@ class MainActivity : AppCompatActivity() {
         }
         latestSnapshot = initial
         renderSnapshot(initial)
+        maybeRunAutoUpdateCheck()
     }
 
     override fun onStart() {
@@ -191,6 +202,12 @@ class MainActivity : AppCompatActivity() {
         switchBubble = findViewById(R.id.switchBubble)
         switchAvoidKeyboard = findViewById(R.id.switchAvoidKeyboard)
         switchTouchInteractive = findViewById(R.id.switchTouchInteractive)
+        tvAppVersion = findViewById(R.id.tvAppVersion)
+        switchAutoCheckUpdates = findViewById(R.id.switchAutoCheckUpdates)
+        btnCheckUpdate = findViewById(R.id.btnCheckUpdate)
+        val ver = currentAppVersion()
+        tvAppVersion.text = "当前版本 v$ver"
+        btnCheckUpdate.text = "检查更新（当前 v$ver）"
     }
 
     private fun loadAvatarFromAssets() {
@@ -650,6 +667,15 @@ class MainActivity : AppCompatActivity() {
                 renderSnapshot(latestSnapshot)
             }
         }
+
+        switchAutoCheckUpdates.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressCallbacks) return@setOnCheckedChangeListener
+            repository.saveUpdateSettings(autoCheckUpdates = isChecked)
+        }
+
+        btnCheckUpdate.setOnClickListener {
+            runUpdateCheck(manual = true)
+        }
     }
 
     private fun onPetVisibleChanged(petId: String, visible: Boolean) {
@@ -769,6 +795,7 @@ class MainActivity : AppCompatActivity() {
         switchBubble.isChecked = snapshot.appConfig.bubbleEnabled
         switchAvoidKeyboard.isChecked = snapshot.appConfig.avoidKeyboard
         switchTouchInteractive.isChecked = snapshot.appConfig.touchInteractive
+        switchAutoCheckUpdates.isChecked = repository.loadAppConfig().autoCheckUpdates
 
         for ((petId, holder) in petCardHolders) {
             val pet = snapshot.pet(petId) ?: continue
@@ -900,6 +927,134 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {
             openAppDetailsSettings()
         }
+    }
+
+    private fun currentAppVersion(): String {
+        return try {
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(packageName, 0)
+            }
+            info.versionName?.takeIf { it.isNotBlank() } ?: "1.3.3"
+        } catch (_: Exception) {
+            "1.3.3"
+        }
+    }
+
+    private fun maybeRunAutoUpdateCheck() {
+        if (autoUpdateTriggeredThisSession) return
+        val cfg = repository.loadAppConfig()
+        val nowMs = System.currentTimeMillis()
+        if (!UpdateChecker.shouldAutoCheck(cfg.autoCheckUpdates, cfg.lastUpdateCheckMs, nowMs)) {
+            return
+        }
+        autoUpdateTriggeredThisSession = true
+        runUpdateCheck(manual = false)
+    }
+
+    private fun runUpdateCheck(manual: Boolean) {
+        val currentVersion = currentAppVersion()
+        if (!updateCheckInProgress.compareAndSet(false, true)) {
+            if (manual) {
+                Toast.makeText(this, "正在检查更新（当前 v$currentVersion），请稍候…", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        if (manual) {
+            btnCheckUpdate.isEnabled = false
+            btnCheckUpdate.text = "正在检查更新（当前 v$currentVersion）…"
+        }
+
+        Thread(
+            {
+                val result = UpdateChecker.checkForUpdate(currentVersion)
+                if (result is UpdateCheckResult.Available || result is UpdateCheckResult.UpToDate) {
+                    repository.saveUpdateSettings(lastUpdateCheckMs = System.currentTimeMillis())
+                }
+                runOnUiThread {
+                    updateCheckInProgress.set(false)
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    btnCheckUpdate.isEnabled = true
+                    btnCheckUpdate.text = "检查更新（当前 v$currentVersion）"
+                    handleUpdateCheckResult(result, manual)
+                }
+            },
+            "xiaomi-update-check",
+        ).apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun handleUpdateCheckResult(result: UpdateCheckResult, manual: Boolean) {
+        when (result) {
+            is UpdateCheckResult.Available -> {
+                val ignored = repository.loadAppConfig().ignoredUpdateVersion
+                if (!manual && UpdateChecker.isSameVersion(result.release.version, ignored)) {
+                    return
+                }
+                showUpdateAvailableDialog(result.currentVersion, result.release)
+            }
+
+            is UpdateCheckResult.UpToDate -> {
+                if (manual) {
+                    Toast.makeText(
+                        this,
+                        "当前已是最新版本 v${result.currentVersion}",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+
+            is UpdateCheckResult.Error -> {
+                if (manual) {
+                    Toast.makeText(
+                        this,
+                        "检查更新失败（当前 v${result.currentVersion}）：${result.message}",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+        }
+    }
+
+    private fun showUpdateAvailableDialog(currentVersion: String, release: ReleaseInfo) {
+        if (isFinishing || isDestroyed) return
+        val message = buildString {
+            append(release.name)
+            append("\n当前版本：v")
+            append(currentVersion)
+            append(" → 最新版本：v")
+            append(release.version)
+            append("\n\n")
+            append(release.notes)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("发现新版本 v${release.version}")
+            .setMessage(message)
+            .setPositiveButton("立即下载") { _, _ ->
+                openExternalUrl(release.downloadUrl)
+            }
+            .setNeutralButton("忽略此版本") { _, _ ->
+                repository.saveUpdateSettings(ignoredUpdateVersion = release.version)
+                Toast.makeText(this, "已忽略 v${release.version} 更新提示", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("稍后再说", null)
+            .show()
+    }
+
+    private fun openExternalUrl(url: String) {
+        val candidates = listOf(url, UpdateChecker.RELEASE_PAGE_URL).distinct()
+        for (target in candidates) {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+                return
+            } catch (_: Exception) {
+            }
+        }
+        Toast.makeText(this, "无法打开浏览器，请手动访问发布页下载更新", Toast.LENGTH_LONG).show()
     }
 
     private fun openAppDetailsSettings() {

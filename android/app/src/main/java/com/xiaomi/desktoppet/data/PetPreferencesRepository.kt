@@ -2,6 +2,9 @@ package com.xiaomi.desktoppet.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.xiaomi.desktoppet.engine.CompanionStats
+import com.xiaomi.desktoppet.engine.DualChaseMode
+import com.xiaomi.desktoppet.engine.InteractionKind
 import com.xiaomi.desktoppet.model.AppPetConfig
 import com.xiaomi.desktoppet.model.HideAnchor
 import com.xiaomi.desktoppet.model.PetConfig
@@ -222,17 +225,22 @@ class PetPreferencesRepository(
         }
 
         val config = AppPetConfig(
-            lowDisturbanceMode = store.getBoolean(KEY_LOW_DISTURBANCE, false),
-            avoidKeyboard = store.getBoolean(KEY_AVOID_KEYBOARD, true),
-            touchInteractive = store.getBoolean(KEY_TOUCH_INTERACTIVE, true),
-            bubbleEnabled = store.getBoolean(KEY_BUBBLE_ENABLED, false),
-            waterIntervalMin = store.getInt(KEY_WATER_INTERVAL_MIN, 45),
-            pomodoroWorkMin = store.getInt(KEY_POMODORO_WORK_MIN, 25),
-            pomodoroBreakMin = store.getInt(KEY_POMODORO_BREAK_MIN, 5),
-            waterReminderEnabled = store.getBoolean(KEY_WATER_ENABLED, false),
-            autoCheckUpdates = store.getBoolean(KEY_AUTO_CHECK_UPDATES, true),
-            ignoredUpdateVersion = store.getString(KEY_IGNORED_UPDATE_VERSION, "") ?: "",
-            lastUpdateCheckMs = store.getLong(KEY_LAST_UPDATE_CHECK_MS, 0L),
+            lowDisturbanceMode = safeGetBoolean(KEY_LOW_DISTURBANCE, false),
+            avoidKeyboard = safeGetBoolean(KEY_AVOID_KEYBOARD, true),
+            touchInteractive = safeGetBoolean(KEY_TOUCH_INTERACTIVE, true),
+            bubbleEnabled = safeGetBoolean(KEY_BUBBLE_ENABLED, false),
+            soundFxEnabled = safeGetBoolean(KEY_SOUND_FX_ENABLED, false),
+            dualChaseMode = AppPetConfig.normalizeDualChaseMode(
+                safeGetString(KEY_DUAL_CHASE_MODE, AppPetConfig.DEFAULT_DUAL_CHASE_MODE),
+            ),
+            companionStatsJson = safeGetString(KEY_COMPANION_STATS_JSON, "") ?: "",
+            waterIntervalMin = safeGetInt(KEY_WATER_INTERVAL_MIN, 45),
+            pomodoroWorkMin = safeGetInt(KEY_POMODORO_WORK_MIN, 25),
+            pomodoroBreakMin = safeGetInt(KEY_POMODORO_BREAK_MIN, 5),
+            waterReminderEnabled = safeGetBoolean(KEY_WATER_ENABLED, false),
+            autoCheckUpdates = safeGetBoolean(KEY_AUTO_CHECK_UPDATES, true),
+            ignoredUpdateVersion = safeGetString(KEY_IGNORED_UPDATE_VERSION, "") ?: "",
+            lastUpdateCheckMs = safeGetLong(KEY_LAST_UPDATE_CHECK_MS, 0L),
             pets = petsMap,
         ).clamped()
 
@@ -249,6 +257,7 @@ class PetPreferencesRepository(
             val item = JSONObject()
                 .put("visible", pet.visible)
                 .put("scale_percent", pet.scalePercent)
+                .put("accessory_id", pet.accessoryId)
             if (pet.lastPosX != null && pet.lastPosY != null) {
                 item.put("last_pos_x", pet.lastPosX)
                 item.put("last_pos_y", pet.lastPosY)
@@ -266,6 +275,11 @@ class PetPreferencesRepository(
             putBoolean(KEY_AVOID_KEYBOARD, safe.avoidKeyboard)
             putBoolean(KEY_TOUCH_INTERACTIVE, safe.touchInteractive)
             putBoolean(KEY_BUBBLE_ENABLED, safe.bubbleEnabled)
+            putBoolean(KEY_SOUND_FX_ENABLED, safe.soundFxEnabled)
+            putString(KEY_DUAL_CHASE_MODE, safe.dualChaseMode)
+            if (safe.companionStatsJson.isNotEmpty()) {
+                putString(KEY_COMPANION_STATS_JSON, safe.companionStatsJson)
+            }
             putInt(KEY_WATER_INTERVAL_MIN, safe.waterIntervalMin)
             putInt(KEY_POMODORO_WORK_MIN, safe.pomodoroWorkMin)
             putInt(KEY_POMODORO_BREAK_MIN, safe.pomodoroBreakMin)
@@ -303,6 +317,53 @@ class PetPreferencesRepository(
         }
     }
 
+    fun loadCompanionStats(today: String? = null): CompanionStats {
+        val raw = safeGetString(KEY_COMPANION_STATS_JSON, null)
+        val parsed = CompanionStats.fromJson(raw)
+        val rolled = parsed.withDateRollover(today)
+        if (raw.isNullOrBlank() || rolled != parsed) {
+            saveCompanionStats(rolled)
+        }
+        return rolled
+    }
+
+    fun saveCompanionStats(stats: CompanionStats) {
+        val json = stats.clamped().toJson()
+        store.edit {
+            putString(KEY_COMPANION_STATS_JSON, json)
+        }
+    }
+
+    fun recordInteraction(kind: InteractionKind, today: String? = null): CompanionStats {
+        val current = loadCompanionStats(today)
+        val updated = current.recordInteraction(kind, today)
+        saveCompanionStats(updated)
+        return updated
+    }
+
+    fun recordInteraction(kind: String, today: String? = null): CompanionStats {
+        val resolved = InteractionKind.fromKey(kind)
+            ?: throw IllegalArgumentException("Unsupported interaction kind: $kind")
+        return recordInteraction(resolved, today = today)
+    }
+
+    fun saveDualChaseMode(mode: DualChaseMode) {
+        store.edit {
+            putString(KEY_DUAL_CHASE_MODE, AppPetConfig.normalizeDualChaseMode(mode.name))
+        }
+    }
+
+    fun removePetData(petId: String) {
+        val cleanId = petId.trim()
+        if (cleanId.isEmpty() || cleanId == PetManifest.DEFAULT_PET_ID) return
+        val current = loadAppConfig()
+        val updated = current.withoutPet(cleanId)
+        saveAppConfig(updated)
+        store.edit {
+            remove(stateKeyFor(cleanId))
+        }
+    }
+
     fun loadConfig(): PetConfig = loadAppConfig().toLegacyPetConfig()
 
     fun saveConfig(config: PetConfig) {
@@ -317,12 +378,39 @@ class PetPreferencesRepository(
             current.copy(
                 lowDisturbanceMode = safe.lowDisturbanceMode,
                 bubbleEnabled = safe.bubbleEnabled,
+                soundFxEnabled = safe.soundFxEnabled,
+                dualChaseMode = safe.dualChaseMode,
+                companionStatsJson = safe.companionStatsJson.ifEmpty { current.companionStatsJson },
                 waterIntervalMin = safe.waterIntervalMin,
                 pomodoroWorkMin = safe.pomodoroWorkMin,
                 pomodoroBreakMin = safe.pomodoroBreakMin,
                 waterReminderEnabled = safe.waterReminderEnabled,
             ).withPet(xiaomi),
         )
+    }
+
+    private fun safeGetBoolean(key: String, default: Boolean): Boolean = try {
+        store.getBoolean(key, default)
+    } catch (_: Exception) {
+        default
+    }
+
+    private fun safeGetInt(key: String, default: Int): Int = try {
+        store.getInt(key, default)
+    } catch (_: Exception) {
+        default
+    }
+
+    private fun safeGetLong(key: String, default: Long): Long = try {
+        store.getLong(key, default)
+    } catch (_: Exception) {
+        default
+    }
+
+    private fun safeGetString(key: String, default: String?): String? = try {
+        store.getString(key, default)
+    } catch (_: Exception) {
+        default
     }
 
     private fun parsePetsJson(raw: String, out: MutableMap<String, PetInstanceConfig>) {
@@ -346,6 +434,9 @@ class PetPreferencesRepository(
                 val posX = if (hasPos) item.optInt("last_pos_x") else null
                 val posY = if (hasPos) item.optInt("last_pos_y") else null
                 val anchor = HideAnchor.fromName(item.optString("hide_anchor", ""))
+                val accessoryId = PetInstanceConfig.normalizeAccessoryId(
+                    item.optString("accessory_id", PetInstanceConfig.DEFAULT_ACCESSORY_ID),
+                )
                 out[id] = PetInstanceConfig(
                     petId = id,
                     visible = visible,
@@ -353,6 +444,7 @@ class PetPreferencesRepository(
                     lastPosX = posX,
                     lastPosY = posY,
                     hideAnchor = anchor,
+                    accessoryId = accessoryId,
                 ).clamped()
             }
         } catch (_: Exception) {
@@ -368,6 +460,9 @@ class PetPreferencesRepository(
         const val KEY_TOUCH_INTERACTIVE = "touch_interactive"
         const val KEY_SCALE = "scale"
         const val KEY_BUBBLE_ENABLED = "bubble_enabled"
+        const val KEY_SOUND_FX_ENABLED = "sound_fx_enabled"
+        const val KEY_DUAL_CHASE_MODE = "dual_chase_mode"
+        const val KEY_COMPANION_STATS_JSON = "companion_stats_json"
         const val KEY_HAS_LAST_POS = "has_last_pos"
         const val KEY_LAST_POS_X = "last_pos_x"
         const val KEY_LAST_POS_Y = "last_pos_y"

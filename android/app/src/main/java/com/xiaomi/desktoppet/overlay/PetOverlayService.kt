@@ -5,13 +5,16 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.hardware.input.InputManager
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -30,20 +33,28 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.xiaomi.desktoppet.R
 import com.xiaomi.desktoppet.data.PetPreferencesRepository
+import com.xiaomi.desktoppet.data.PetZipImporter
+import com.xiaomi.desktoppet.engine.BatteryReactionTracker
 import com.xiaomi.desktoppet.engine.BehaviorScheduler
 import com.xiaomi.desktoppet.engine.CatSocialSnapshot
+import com.xiaomi.desktoppet.engine.CompanionStats
+import com.xiaomi.desktoppet.engine.CompanionStatsEngine
 import com.xiaomi.desktoppet.engine.CompanionTools
 import com.xiaomi.desktoppet.engine.DndCatInput
 import com.xiaomi.desktoppet.engine.DndSettleAction
+import com.xiaomi.desktoppet.engine.DualChaseMode
 import com.xiaomi.desktoppet.engine.EdgeHideController
 import com.xiaomi.desktoppet.engine.EdgeHideLayout
 import com.xiaomi.desktoppet.engine.ForegroundSceneMode
 import com.xiaomi.desktoppet.engine.ForegroundSceneState
 import com.xiaomi.desktoppet.engine.HideStage
 import com.xiaomi.desktoppet.engine.HideTapAction
+import com.xiaomi.desktoppet.engine.InteractionKind
 import com.xiaomi.desktoppet.engine.KeyboardAvoidanceController
 import com.xiaomi.desktoppet.engine.KeyboardState
 import com.xiaomi.desktoppet.engine.PetSizeMetrics
+import com.xiaomi.desktoppet.engine.PetSoundEvent
+import com.xiaomi.desktoppet.engine.PetSoundPlayer
 import com.xiaomi.desktoppet.engine.PhysicsEngine
 import com.xiaomi.desktoppet.engine.PhysicsEvent
 import com.xiaomi.desktoppet.engine.PomodoroPhase
@@ -61,6 +72,7 @@ import com.xiaomi.desktoppet.model.PetManifest
 import com.xiaomi.desktoppet.model.PetState
 import com.xiaomi.desktoppet.model.StateSpec
 import com.xiaomi.desktoppet.ui.MainActivity
+import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.random.Random
@@ -81,8 +93,14 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
 
     private var quickMenuOverlay: QuickMenuOverlay? = null
     private var touchChaseOverlay: TouchChaseOverlay? = null
+    private var soundPlayer: PetSoundPlayer? = null
+    private var batteryTracker: BatteryReactionTracker? = null
+    private var batteryReceiver: BroadcastReceiver? = null
+    private var isLowBatteryUnplugged: Boolean = false
+    private var companionStats: CompanionStats = CompanionStats()
     private var duoManifest: DuoManifest? = null
     private var activeDuoOverlay: ActiveDuoOverlay? = null
+    private val fadingOutDuoViews = LinkedHashSet<DuoOverlayView>()
     private var topZPetId: String? = null
     private var appConfig: AppPetConfig = AppPetConfig()
     private var primaryPetId: String = PetManifest.DEFAULT_PET_ID
@@ -204,7 +222,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             return
         }
 
-        val manifests = ManifestParser.loadAllFromAssets(assets)
+        val manifests = ManifestParser.loadAllFromAssets(assets, importedPetsRoot())
         if (manifests.isEmpty()) {
             Toast.makeText(this, "未找到小咪素材清单，请重新安装", Toast.LENGTH_LONG).show()
             stopSelf()
@@ -222,7 +240,10 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         }
         val knownIds = manifests.map { it.petId }
         val defaultPercents = manifests.associate { it.petId to it.defaultScalePercent }
+        companionStats = repository.loadCompanionStats()
         appConfig = repository.loadAppConfig(knownIds, defaultPercents)
+            .copy(companionStatsJson = companionStats.toJson())
+            .clamped()
         primaryPetId = if (manifests.any { it.petId == PetManifest.DEFAULT_PET_ID }) {
             PetManifest.DEFAULT_PET_ID
         } else {
@@ -230,6 +251,15 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         }
 
         val primaryManifest = manifests.first { it.petId == primaryPetId }
+        soundPlayer = PetSoundPlayer(
+            context = this,
+            enabled = appConfig.soundFxEnabled,
+            customSfxDir = File(filesDir, PetSoundPlayer.CUSTOM_SFX_DIR_NAME),
+        ).apply {
+            lowDisturbance = appConfig.lowDisturbanceMode
+        }
+        batteryTracker = BatteryReactionTracker(petName = primaryManifest.petName)
+        registerBatteryReceiver()
         companionTools = CompanionTools(
             scheduler = BehaviorScheduler(
                 availableStates = primaryManifest.states.keys,
@@ -397,6 +427,21 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             ACTION_START_TOUCH_CHASE -> {
                 launchTouchChase(targetPetId)
             }
+
+            ACTION_RELOAD_PETS -> {
+                reloadPetCatalog()
+            }
+
+            ACTION_SET_SOUND_FX -> {
+                val enabled = intent.getBooleanExtra(EXTRA_ENABLED, appConfig.soundFxEnabled)
+                setSoundFxEnabled(enabled)
+            }
+
+            ACTION_SET_ACCESSORY -> {
+                val accessoryId = intent.getStringExtra(EXTRA_ACCESSORY_ID)
+                    ?: PetInstanceConfig.DEFAULT_ACCESSORY_ID
+                setPetAccessory(targetPetId, accessoryId)
+            }
         }
         return START_STICKY
     }
@@ -417,12 +462,18 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
     override fun onDestroy() {
         serviceReady = false
         motionActive = false
+        unregisterBatteryReceiver()
         PetKeyboardBus.unsubscribe(keyboardListener)
         PetKeyboardBus.unsubscribeScene(sceneListener)
         detachImeProbe()
         mainHandler.removeCallbacksAndMessages(null)
-        endActiveDuoOverlay()
+        endActiveDuoOverlay(immediate = true)
+        cleanupFadingOutDuoViews()
         socialCoordinator.cancelAll(applyCooldown = false)
+
+        soundPlayer?.release()
+        soundPlayer = null
+        batteryTracker = null
 
         if (::companionTools.isInitialized) {
             companionTools.stopAll()
@@ -662,12 +713,14 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         sceneAutoHidden = shouldHide
 
         if (shouldHide) {
+            soundPlayer?.lowDisturbance = true
             applySocialCommands(socialCoordinator.cancelAll(applyCooldown = false, endReason = "scene_hide"))
-            endActiveDuoOverlay()
+            endActiveDuoOverlay(immediate = true)
             for (c in controllers.values) {
                 c.setSceneAutoHidden(true)
             }
         } else {
+            soundPlayer?.lowDisturbance = appConfig.lowDisturbanceMode
             for (c in controllers.values) {
                 c.setSceneAutoHidden(false)
             }
@@ -857,7 +910,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 groundY = bounds.groundYFor(h.roundToInt()).toFloat(),
                 isDragging = c.isDragging,
                 isHiddenAtEdge = c.hideStage != HideStage.NONE,
-                isInGame = touchChaseOverlay?.showingPetId() == c.petId,
+                isInGame = touchChaseOverlay?.showingPetIds()?.contains(c.petId) == true,
                 walkStartMs = c.walkStartMs,
                 screenLeft = bounds.left.toFloat(),
                 screenRight = bounds.right.toFloat(),
@@ -1004,7 +1057,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
     }
 
     private fun startActiveDuoOverlay(cmd: SocialCommand.StartDuoEaster) {
-        endActiveDuoOverlay()
+        endActiveDuoOverlay(immediate = true)
         if (appConfig.lowDisturbanceMode) return
         val manifest = duoManifest ?: return
         val spec = manifest.scene(cmd.sceneKey) ?: return
@@ -1033,6 +1086,8 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
 
         val duoView = DuoOverlayView(this) {
             interruptActiveDuoEaster("touch")
+        }.apply {
+            alpha = 0f
         }
         val params = WindowManager.LayoutParams(
             duoW,
@@ -1048,16 +1103,8 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         }
 
         try {
-            primary.petView?.visibility = View.GONE
-            partner.petView?.visibility = View.GONE
             windowManager.addView(duoView, params)
         } catch (_: Exception) {
-            if (primary.overlayAttached && primary.instanceConfig.isEffectivelyVisible) {
-                primary.petView?.visibility = View.VISIBLE
-            }
-            if (partner.overlayAttached && partner.instanceConfig.isEffectivelyVisible) {
-                partner.petView?.visibility = View.VISIBLE
-            }
             return
         }
 
@@ -1074,6 +1121,19 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         duo.physics.spawnHearts(duoW, duoH, density, count = 4)
         activeDuoOverlay = duo
         renderActiveDuoFrame(duo)
+
+        // Smooth 150ms cross-fade: individual cats fade out while combined duo view fades in.
+        duoView.fadeIn(DUO_FADE_DURATION_MS)
+        primary.petView?.fadeOut(DUO_FADE_DURATION_MS) {
+            if (activeDuoOverlay === duo) {
+                primary.petView?.visibility = View.GONE
+            }
+        }
+        partner.petView?.fadeOut(DUO_FADE_DURATION_MS) {
+            if (activeDuoOverlay === duo) {
+                partner.petView?.visibility = View.GONE
+            }
+        }
 
         val intervalMs = (1000.0 / spec.fps.coerceAtLeast(0.5f)).roundToInt().coerceAtLeast(16)
         mainHandler.removeCallbacks(duoAnimRunnable)
@@ -1095,29 +1155,66 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
 
     private fun interruptActiveDuoEaster(reason: String) {
         val commands = socialCoordinator.onDuoEasterInterrupted(reason)
-        endActiveDuoOverlay()
+        val immediate = reason == "config_change" || reason == "hide" || reason == "scale_change"
+        endActiveDuoOverlay(immediate = immediate)
         if (commands.isNotEmpty()) {
             applySocialCommands(commands)
         }
     }
 
-    private fun endActiveDuoOverlay() {
+    private fun endActiveDuoOverlay(immediate: Boolean = false) {
         mainHandler.removeCallbacks(duoAnimRunnable)
         mainHandler.removeCallbacks(duoEndRunnable)
         val duo = activeDuoOverlay ?: return
         activeDuoOverlay = null
-        try {
-            windowManager.removeView(duo.view)
-        } catch (_: Exception) {
-        }
-        for (id in listOf(duo.primaryId, duo.partnerId)) {
-            val c = controllers[id] ?: continue
-            if (c.overlayAttached && c.instanceConfig.isEffectivelyVisible) {
-                c.petView?.visibility = View.VISIBLE
-                c.renderCurrentFrame()
+
+        if (immediate) {
+            duo.view.animate().cancel()
+            try {
+                windowManager.removeView(duo.view)
+            } catch (_: Exception) {
+            }
+            for (id in listOf(duo.primaryId, duo.partnerId)) {
+                val c = controllers[id] ?: continue
+                if (c.overlayAttached && c.instanceConfig.isEffectivelyVisible && !sceneAutoHidden) {
+                    c.petView?.let { v ->
+                        v.animate().cancel()
+                        v.alpha = 1f
+                        v.visibility = View.VISIBLE
+                    }
+                    c.renderCurrentFrame()
+                }
+            }
+        } else {
+            fadingOutDuoViews.add(duo.view)
+            duo.view.fadeOut(DUO_FADE_DURATION_MS) {
+                fadingOutDuoViews.remove(duo.view)
+                try {
+                    windowManager.removeView(duo.view)
+                } catch (_: Exception) {
+                }
+            }
+            for (id in listOf(duo.primaryId, duo.partnerId)) {
+                val c = controllers[id] ?: continue
+                if (c.overlayAttached && c.instanceConfig.isEffectivelyVisible && !sceneAutoHidden) {
+                    c.renderCurrentFrame()
+                    c.petView?.fadeIn(DUO_FADE_DURATION_MS)
+                }
             }
         }
         syncMotionLoop()
+    }
+
+    private fun cleanupFadingOutDuoViews() {
+        val snapshot = fadingOutDuoViews.toList()
+        fadingOutDuoViews.clear()
+        for (view in snapshot) {
+            view.animate().cancel()
+            try {
+                windowManager.removeView(view)
+            } catch (_: Exception) {
+            }
+        }
     }
 
     // ---- Shared Motion Loop ----
@@ -1339,10 +1436,11 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
 
     private fun applyLowDisturbanceMode(enabled: Boolean, persist: Boolean) {
         appConfig = appConfig.copy(lowDisturbanceMode = enabled).clamped()
+        soundPlayer?.lowDisturbance = enabled || sceneAutoHidden
         if (enabled) {
             touchChaseOverlay?.dismiss()
             applySocialCommands(socialCoordinator.cancelAll(applyCooldown = false, endReason = "dnd"))
-            endActiveDuoOverlay()
+            endActiveDuoOverlay(immediate = true)
             val bounds = computeScreenBounds()
             val inputs = controllers.values.map { c ->
                 DndCatInput(
@@ -1468,6 +1566,172 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         companionTools.setWaterReminder(enabled)
     }
 
+    private fun importedPetsRoot(): File = File(filesDir, PetZipImporter.IMPORTED_PETS_DIR_NAME)
+
+    private fun setSoundFxEnabled(enabled: Boolean) {
+        appConfig = appConfig.copy(soundFxEnabled = enabled).clamped()
+        soundPlayer?.enabled = enabled
+        persistAppConfig()
+        publishSnapshot()
+    }
+
+    private fun setPetAccessory(petId: String, accessoryId: String) {
+        val cleanId = CompanionStatsEngine.getAccessorySpec(accessoryId).id
+        val c = controllers[petId] ?: return
+        c.setAccessory(cleanId)
+        persistAppConfig()
+        publishSnapshot()
+    }
+
+    private fun recordCompanionInteraction(kind: InteractionKind) {
+        companionStats = repository.recordInteraction(kind)
+        appConfig = appConfig.copy(companionStatsJson = companionStats.toJson()).clamped()
+        publishSnapshot()
+    }
+
+    private fun registerBatteryReceiver() {
+        if (batteryReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (!serviceReady || intent == null) return
+                val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+                if (level < 0 || scale <= 0) return
+                val levelPercent = ((level * 100f) / scale).roundToInt().coerceIn(0, 100)
+                val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+                val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                    status == BatteryManager.BATTERY_STATUS_FULL ||
+                    plugged != 0
+
+                val reaction = batteryTracker?.update(
+                    levelPercent = levelPercent,
+                    isCharging = isCharging,
+                    nowMs = SystemClock.elapsedRealtime(),
+                ) ?: return
+
+                isLowBatteryUnplugged = reaction.isLowBattery
+                val anchorCat = controllers[primaryPetId]?.takeIf { it.overlayAttached }
+                    ?: controllers.values.firstOrNull { it.overlayAttached }
+                    ?: return
+
+                if (reaction.justStartedCharging) {
+                    if (!appConfig.lowDisturbanceMode &&
+                        !sceneAutoHidden &&
+                        anchorCat.hideStage == HideStage.NONE &&
+                        !anchorCat.isDragging
+                    ) {
+                        anchorCat.petParams?.let { params ->
+                            anchorCat.physics.spawnHearts(params.width, params.height, density, count = 2)
+                        }
+                        anchorCat.setState(
+                            stateName = "patpat",
+                            bubbleText = reaction.bubbleText,
+                        )
+                    } else if (!reaction.bubbleText.isNullOrBlank() && !sceneAutoHidden) {
+                        anchorCat.maybeShowBubble(reaction.bubbleText)
+                    }
+                } else if (reaction.isLowBattery && !reaction.bubbleText.isNullOrBlank() && !sceneAutoHidden) {
+                    anchorCat.maybeShowBubble(reaction.bubbleText)
+                }
+            }
+        }
+        try {
+            ContextCompat.registerReceiver(
+                this,
+                receiver,
+                IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            batteryReceiver = receiver
+        } catch (_: Exception) {
+            batteryReceiver = null
+        }
+    }
+
+    private fun unregisterBatteryReceiver() {
+        val receiver = batteryReceiver ?: return
+        batteryReceiver = null
+        try {
+            unregisterReceiver(receiver)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun reloadPetCatalog() {
+        if (!serviceReady) return
+        val manifests = ManifestParser.loadAllFromAssets(assets, importedPetsRoot())
+        if (manifests.isEmpty()) return
+
+        val newManifestById = manifests.associateBy { it.petId }
+        val removedIds = controllers.keys.filter { it !in newManifestById }
+        if (removedIds.isNotEmpty()) {
+            val activeDuo = activeDuoOverlay
+            if (activeDuo != null && (activeDuo.primaryId in removedIds || activeDuo.partnerId in removedIds)) {
+                endActiveDuoOverlay(immediate = true)
+            }
+            val chaseIds = touchChaseOverlay?.showingPetIds().orEmpty()
+            if (removedIds.any { it in chaseIds }) {
+                touchChaseOverlay?.dismiss()
+            }
+            applySocialCommands(socialCoordinator.cancelAll(applyCooldown = false))
+            for (removedId in removedIds) {
+                controllers.remove(removedId)?.destroy()
+            }
+        }
+
+        spriteCache.clear()
+        val knownIds = manifests.map { it.petId }
+        val defaultPercents = manifests.associate { it.petId to it.defaultScalePercent }
+        val reloadedCfg = repository.loadAppConfig(knownIds, defaultPercents)
+        appConfig = reloadedCfg.copy(
+            lowDisturbanceMode = appConfig.lowDisturbanceMode,
+            avoidKeyboard = appConfig.avoidKeyboard,
+            touchInteractive = appConfig.touchInteractive,
+            bubbleEnabled = appConfig.bubbleEnabled,
+            soundFxEnabled = appConfig.soundFxEnabled,
+            dualChaseMode = appConfig.dualChaseMode,
+            companionStatsJson = companionStats.toJson(),
+            waterReminderEnabled = appConfig.waterReminderEnabled,
+        ).clamped()
+
+        manifests.forEachIndexed { index, manifest ->
+            if (!controllers.containsKey(manifest.petId)) {
+                val instCfg = appConfig.petConfig(manifest.petId, manifest.defaultScalePercent)
+                val state = repository.loadState(manifest.petId)
+                val controller = PetInstanceController(
+                    slotIndex = index,
+                    manifest = manifest,
+                    petState = state,
+                    instanceConfig = instCfg,
+                )
+                controllers[manifest.petId] = controller
+                if (instCfg.isEffectivelyVisible) {
+                    controller.attach()
+                    if (appConfig.lowDisturbanceMode) {
+                        controller.settleForDndNow()
+                    } else if (instCfg.hideAnchor != null) {
+                        controller.enterHide(instCfg.hideAnchor, HideStage.HIDDEN, persist = false)
+                    } else {
+                        controller.setState("stand")
+                    }
+                }
+            }
+        }
+
+        if (primaryPetId !in controllers) {
+            primaryPetId = if (PetManifest.DEFAULT_PET_ID in controllers) {
+                PetManifest.DEFAULT_PET_ID
+            } else {
+                manifests.first().petId
+            }
+        }
+
+        persistAppConfig()
+        refreshNotification()
+        publishSnapshot()
+    }
+
     private fun launchTouchChase(petId: String) {
         if (appConfig.lowDisturbanceMode) {
             Toast.makeText(
@@ -1477,44 +1741,144 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             ).show()
             return
         }
-        val c = controllers[petId] ?: controllers.values.firstOrNull() ?: return
-        quickMenuOverlay?.dismiss()
-        interruptSocialFor(c.petId)
-        endActiveDuoOverlay()
-
-        val wasAttached = c.overlayAttached
-        if (wasAttached) {
-            c.petView?.visibility = View.GONE
+        val primary = controllers[petId]
+            ?: controllers.values.firstOrNull { it.overlayAttached && it.instanceConfig.isEffectivelyVisible }
+            ?: controllers.values.firstOrNull()
+            ?: return
+        val secondary = controllers.values.firstOrNull {
+            it.petId != primary.petId && it.overlayAttached && it.instanceConfig.isEffectivelyVisible
         }
+
+        quickMenuOverlay?.dismiss()
+        applySocialCommands(socialCoordinator.cancelAll(applyCooldown = false))
+        endActiveDuoOverlay(immediate = true)
+
+        val primaryWasAttached = primary.overlayAttached
+        if (primaryWasAttached) {
+            primary.petView?.visibility = View.GONE
+        }
+
+        val initialMode = if (secondary != null) {
+            appConfig.resolvedDualChaseMode()
+        } else {
+            DualChaseMode.CO_POUNCE
+        }
+        var currentDualMode = initialMode
+
+        fun setSecondarySpectating(spectate: Boolean) {
+            val sec = secondary ?: return
+            if (!sec.overlayAttached || !sec.instanceConfig.isEffectivelyVisible) return
+            if (spectate) {
+                sec.petView?.let { v ->
+                    v.animate().cancel()
+                    v.alpha = 1f
+                    v.visibility = if (sceneAutoHidden) View.INVISIBLE else View.VISIBLE
+                }
+                val bounds = computeScreenBounds()
+                val sideAnchor = EdgeHideController.nearestSideEdgeAnchor(
+                    x = sec.physics.posX,
+                    fullWidth = sec.currentFullWidth(),
+                    safeBounds = bounds,
+                )
+                val peekPose = EdgeHideController.recommendedPoseState(sideAnchor, sec.manifest.states.keys)
+                sec.enterHide(
+                    anchor = sideAnchor,
+                    stage = HideStage.PEEKING,
+                    persist = false,
+                    poseOverride = peekPose,
+                    animate = true,
+                    fromDrag = true,
+                )
+            } else {
+                sec.activeHideTransition = null
+                sec.petView?.visibility = View.GONE
+            }
+        }
+
+        if (secondary != null) {
+            if (initialMode == DualChaseMode.SPECTATOR) {
+                setSecondarySpectating(true)
+            } else {
+                secondary.petView?.visibility = View.GONE
+            }
+        }
+
         val rawBounds = computeRawScreenBounds()
         val fullBottom = computeFullScreenBottomPx()
         val topInset = rawBounds.top.coerceAtLeast(0)
         val bottomInset = (fullBottom - rawBounds.bottom).coerceAtLeast(0)
-        val startX = if (wasAttached) c.physics.posX else null
+
+        val primaryOverlayPet = ChaseOverlayPet(
+            manifest = primary.manifest,
+            scalePercent = primary.instanceConfig.scalePercent,
+            initialCatX = if (primaryWasAttached) primary.physics.posX else null,
+        )
+        val secondaryOverlayPet = secondary?.let { sec ->
+            ChaseOverlayPet(
+                manifest = sec.manifest,
+                scalePercent = sec.instanceConfig.scalePercent,
+                initialCatX = sec.physics.posX,
+            )
+        }
+
+        fun restoreChasingPet(target: PetInstanceController, finalCatX: Float?) {
+            if (!target.overlayAttached || !target.instanceConfig.isEffectivelyVisible) return
+            target.clearTransientHideStateForStand()
+            val bounds = computeScreenBounds()
+            val fullW = target.currentFullWidth()
+            val fullH = target.currentFullHeight()
+            val targetX = (finalCatX ?: target.physics.posX).roundToInt()
+            val (cx, cy) = bounds.clampPosition(
+                x = targetX,
+                y = bounds.groundYFor(fullH),
+                petWidthPx = fullW,
+                petHeightPx = fullH,
+            )
+            target.petParams?.let { p ->
+                p.width = fullW
+                p.height = fullH
+            }
+            target.applyPosition(cx.toFloat(), cy.toFloat())
+            target.petView?.let { v ->
+                v.animate().cancel()
+                v.alpha = 1f
+                v.visibility = if (sceneAutoHidden) View.INVISIBLE else View.VISIBLE
+            }
+            target.setState("stand")
+        }
 
         touchChaseOverlay?.show(
-            manifest = c.manifest,
-            scalePercent = c.instanceConfig.scalePercent,
-            initialCatX = startX,
+            primaryPet = primaryOverlayPet,
+            secondaryPet = secondaryOverlayPet,
+            initialMode = initialMode,
             topInsetPx = topInset,
             bottomInsetPx = bottomInset,
-            onDismiss = { dismissedPetId, finalCatX ->
-                val target = controllers[dismissedPetId] ?: return@show
-                if (target.overlayAttached && target.instanceConfig.isEffectivelyVisible) {
-                    val bounds = computeScreenBounds()
-                    val fullW = target.currentWindowWidth()
-                    val fullH = target.currentWindowHeight()
-                    val (cx, cy) = bounds.clampPosition(
-                        x = finalCatX.roundToInt(),
-                        y = bounds.groundYFor(fullH),
-                        petWidthPx = fullW,
-                        petHeightPx = fullH,
-                    )
-                    target.applyPosition(cx.toFloat(), cy.toFloat())
-                    target.petView?.visibility = if (sceneAutoHidden) View.INVISIBLE else View.VISIBLE
-                    target.setState("stand")
-                    publishSnapshot()
+            onModeChanged = { newMode ->
+                currentDualMode = newMode
+                appConfig = appConfig.copy(dualChaseMode = newMode.name).clamped()
+                repository.saveDualChaseMode(newMode)
+                setSecondarySpectating(newMode == DualChaseMode.SPECTATOR)
+                publishSnapshot()
+            },
+            onCatchEvent = { _, _, _ ->
+                soundPlayer?.play(PetSoundEvent.BELL_SOFT)
+                recordCompanionInteraction(InteractionKind.CATCH)
+            },
+            onDismiss = { finalPositions ->
+                restoreChasingPet(primary, finalPositions[primary.petId])
+                if (secondary != null) {
+                    if (currentDualMode == DualChaseMode.CO_POUNCE) {
+                        restoreChasingPet(secondary, finalPositions[secondary.petId])
+                    } else if (secondary.overlayAttached && secondary.instanceConfig.isEffectivelyVisible) {
+                        secondary.petView?.visibility = if (sceneAutoHidden) View.INVISIBLE else View.VISIBLE
+                        if (secondary.hideStage == HideStage.PEEKING) {
+                            secondary.tuckBackToEdge()
+                        } else {
+                            secondary.scheduleAutoPeekIfEligible()
+                        }
+                    }
                 }
+                publishSnapshot()
             },
         )
     }
@@ -1534,6 +1898,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         val persistedUpdate = repository.loadAppConfig()
         appConfig = appConfig.copy(
             pets = if (updatedPets.isNotEmpty()) updatedPets else appConfig.pets,
+            companionStatsJson = companionStats.toJson(),
             autoCheckUpdates = persistedUpdate.autoCheckUpdates,
             ignoredUpdateVersion = persistedUpdate.ignoredUpdateVersion,
             lastUpdateCheckMs = persistedUpdate.lastUpdateCheckMs,
@@ -1689,9 +2054,11 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 minX = bounds.left.toFloat(),
                 maxX = bounds.right.toFloat(),
                 walkSpeedPxPerSec = speedPx,
+                lowBattery = isLowBatteryUnplugged,
             )
             setState(
                 stateName = decision.nextState,
+                autoReturnSec = if (decision.nextState == "sulk") decision.durationSec else null,
                 bubbleText = decision.bubbleText,
                 autonomousDurationSec = decision.durationSec,
                 walkTargetX = decision.targetX,
@@ -1858,7 +2225,9 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 bounds.clampPosition(rawX, rawY, petW, petH)
             }
 
-            val view = PetOverlayView(this@PetOverlayService, this)
+            val view = PetOverlayView(this@PetOverlayService, this).apply {
+                setAccessory(instanceConfig.accessoryId)
+            }
             val params = WindowManager.LayoutParams(
                 petW,
                 petH,
@@ -2025,6 +2394,9 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             }
 
             syncMotionLoop()
+            if (stateName == "beg") {
+                soundPlayer?.play(PetSoundEvent.MEOW_SOFT)
+            }
             if (!bubbleText.isNullOrBlank()) {
                 maybeShowBubble(bubbleText)
             }
@@ -2156,6 +2528,8 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 pivotFractionY = currentHideLayout?.pivotFractionY ?: 0.5f,
                 hideClipProgress = currentHideClipProgress,
                 flipHorizontal = flipHorizontal,
+                poseName = currentStateName,
+                facingRight = currentStateName != "walk_left",
             )
         }
 
@@ -2326,9 +2700,14 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                             return
                         }
                         if (!socialCoordinator.isControlledFollower(petId)) {
-                            val decision = scheduler.nextDecision(currentStateName, petState)
+                            val decision = scheduler.nextDecision(
+                                currentState = currentStateName,
+                                petState = petState,
+                                lowBattery = isLowBatteryUnplugged,
+                            )
                             setState(
                                 stateName = decision.nextState,
+                                autoReturnSec = if (decision.nextState == "sulk") decision.durationSec else null,
                                 bubbleText = decision.bubbleText,
                                 autonomousDurationSec = decision.durationSec,
                             )
@@ -2367,9 +2746,14 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                             enterHide(edgeAnchor, HideStage.HIDDEN, persist = true, animate = true)
                         } else {
                             // Block 00: stop & rest at edge instead of bouncing right back.
-                            val decision = scheduler.nextDecision(currentStateName, petState)
+                            val decision = scheduler.nextDecision(
+                                currentState = currentStateName,
+                                petState = petState,
+                                lowBattery = isLowBatteryUnplugged,
+                            )
                             setState(
                                 stateName = decision.nextState,
+                                autoReturnSec = if (decision.nextState == "sulk") decision.durationSec else null,
                                 bubbleText = decision.bubbleText,
                                 autonomousDurationSec = decision.durationSec,
                             )
@@ -2434,10 +2818,11 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             recallWalkActive = false
             recallAnnouncePending = false
 
-            if (animate && stage == HideStage.HIDDEN && (hideStage == HideStage.NONE || fromDrag) && !appConfig.lowDisturbanceMode) {
+            if (animate && (stage == HideStage.HIDDEN || stage == HideStage.PEEKING) && (hideStage == HideStage.NONE || fromDrag) && !appConfig.lowDisturbanceMode) {
                 if (anchor.isTopEdge || fromDrag) {
                     startSmoothTuckIntoHide(
                         anchor = anchor,
+                        targetStage = stage,
                         persist = persist,
                         poseOverride = poseOverride,
                         overrideX = overrideX,
@@ -2464,6 +2849,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 }
                 startSmoothTuckIntoHide(
                     anchor = anchor,
+                    targetStage = stage,
                     persist = persist,
                     poseOverride = poseOverride,
                     overrideX = overrideX,
@@ -2563,6 +2949,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             customDurationMs: Long? = null,
             customInOutEase: Boolean = false,
             verticalBoundsOverride: ScreenBounds? = null,
+            targetStage: HideStage = HideStage.HIDDEN,
         ) {
             if (!overlayAttached) return
             val params = petParams ?: return
@@ -2606,9 +2993,10 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 rawDesiredY
             }
 
+            val resolvedStage = if (targetStage == HideStage.PEEKING) HideStage.PEEKING else HideStage.HIDDEN
             val layout = EdgeHideController.computeLayout(
                 anchor = anchor,
-                stage = HideStage.HIDDEN,
+                stage = resolvedStage,
                 fullWidth = currentMetrics.windowWidthPx,
                 fullHeight = currentMetrics.windowHeightPx,
                 currentY = resolvedY,
@@ -2619,7 +3007,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             )
 
             hideAnchor = anchor
-            hideStage = HideStage.HIDDEN
+            hideStage = resolvedStage
             currentHideLayout = layout
 
             frameIndex = 0
@@ -2648,10 +3036,16 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 toClipOffsetY = layout.clipOffsetY,
                 toClipProgress = 1f,
                 toBaseRotationDegrees = layout.baseRotationDegrees,
-                toTiltDegrees = 0f,
+                toTiltDegrees = if (resolvedStage == HideStage.PEEKING) {
+                    EdgeHideController.peekTiltDegrees(anchor, 1f)
+                } else {
+                    0f
+                },
                 useInOutEase = customInOutEase,
                 onComplete = {
-                    scheduleAutoPeekIfEligible()
+                    if (resolvedStage == HideStage.HIDDEN) {
+                        scheduleAutoPeekIfEligible()
+                    }
                     publishSnapshot()
                 },
             )
@@ -3197,6 +3591,37 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             updatePersistedPosition()
         }
 
+        fun setAccessory(accessoryId: String) {
+            val normalized = PetInstanceConfig.normalizeAccessoryId(accessoryId)
+            if (normalized == instanceConfig.accessoryId) return
+            instanceConfig = instanceConfig.copy(accessoryId = normalized).clamped()
+            petView?.setAccessory(normalized)
+        }
+
+        fun clearTransientHideStateForStand() {
+            cancelDndTimers()
+            cancelKeyboardLingerReturn()
+            activeHideTransition = null
+            pendingHideAnchor = null
+            pendingHidePersist = false
+            pendingHidePoseOverride = null
+            recallWalkActive = false
+            recallAnnouncePending = false
+            keyboardAutoDodged = false
+            preKeyboardHideAnchor = null
+            preKeyboardPosX = null
+            hideStage = HideStage.NONE
+            hideAnchor = null
+            currentHideLayout = null
+            currentClipOffsetX = 0f
+            currentClipOffsetY = 0f
+            currentHideClipProgress = 0f
+            currentBaseRotationDegrees = 0f
+            currentTiltDegrees = 0f
+            val standSpec = manifest.resolveState("stand")
+            currentMetrics = computeMetricsFor(standSpec, instanceConfig.scalePercent)
+        }
+
         fun setVisible(visible: Boolean) {
             if (visible == instanceConfig.visible) return
             instanceConfig = instanceConfig.copy(visible = visible).clamped()
@@ -3291,6 +3716,8 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             )
             petState = petState.pat()
             repository.saveState(petId, petState)
+            soundPlayer?.play(PetSoundEvent.PURR)
+            recordCompanionInteraction(InteractionKind.PAT)
             val params = petParams
             if (params != null && !appConfig.lowDisturbanceMode) {
                 physics.spawnHearts(params.width, params.height, density, count = 3)
@@ -3316,6 +3743,8 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             }
             petState = petState.feed(amount)
             repository.saveState(petId, petState)
+            soundPlayer?.play(PetSoundEvent.CRUNCH)
+            recordCompanionInteraction(InteractionKind.FEED)
             val params = petParams
             if (params != null && !appConfig.lowDisturbanceMode) {
                 physics.spawnHearts(params.width, params.height, density, count = 2)
@@ -3725,6 +4154,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         private const val SCENE_SHOW_DEBOUNCE_MS = 400L
         private const val EDGE_AUTO_HIDE_CHANCE = 0.25f
         private const val BASE_DUO_DP = 240f
+        private const val DUO_FADE_DURATION_MS = 150L
 
         private const val SERVICE_NOTIFICATION_ID = 1001
         private const val CHANNEL_SERVICE = "xiaomi_pet_service"
@@ -3756,6 +4186,9 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         const val ACTION_SET_WATER_REMINDER = "com.xiaomi.desktoppet.action.SET_WATER_REMINDER"
         const val ACTION_TRIGGER_DUO_INTERACTION = "com.xiaomi.desktoppet.action.TRIGGER_DUO_INTERACTION"
         const val ACTION_START_TOUCH_CHASE = "com.xiaomi.desktoppet.action.START_TOUCH_CHASE"
+        const val ACTION_RELOAD_PETS = "com.xiaomi.desktoppet.action.RELOAD_PETS"
+        const val ACTION_SET_SOUND_FX = "com.xiaomi.desktoppet.action.SET_SOUND_FX"
+        const val ACTION_SET_ACCESSORY = "com.xiaomi.desktoppet.action.SET_ACCESSORY"
 
         const val EXTRA_PET_ID = "pet_id"
         const val EXTRA_SNACK_TYPE = "snack_type"
@@ -3764,6 +4197,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         const val EXTRA_SCALE_PERCENT = "scale_percent"
         const val EXTRA_ENABLED = "enabled"
         const val EXTRA_HIDE_ANCHOR = "hide_anchor"
+        const val EXTRA_ACCESSORY_ID = "accessory_id"
 
         internal fun resolveOverlayTouchFlags(interactive: Boolean): Int {
             val base = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or

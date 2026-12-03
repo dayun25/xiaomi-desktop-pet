@@ -1,5 +1,8 @@
 package com.xiaomi.desktoppet.model
 
+import com.xiaomi.desktoppet.engine.CompanionStats
+import com.xiaomi.desktoppet.engine.CompanionStatsEngine
+import com.xiaomi.desktoppet.engine.DualChaseMode
 import kotlin.math.roundToInt
 
 enum class HideAnchor {
@@ -36,6 +39,7 @@ data class PetInstanceConfig(
     val lastPosX: Int? = null,
     val lastPosY: Int? = null,
     val hideAnchor: HideAnchor? = null,
+    val accessoryId: String = DEFAULT_ACCESSORY_ID,
 ) {
     val scaleFactor: Float
         get() = scalePercent.coerceIn(MIN_SCALE_PERCENT, MAX_SCALE_PERCENT) / 100f
@@ -46,12 +50,17 @@ data class PetInstanceConfig(
     fun clamped(): PetInstanceConfig = copy(
         petId = petId.trim().ifEmpty { PetManifest.DEFAULT_PET_ID },
         scalePercent = scalePercent.coerceIn(MIN_SCALE_PERCENT, MAX_SCALE_PERCENT),
+        accessoryId = normalizeAccessoryId(accessoryId),
     )
 
     companion object {
         const val MIN_SCALE_PERCENT = 0
         const val MAX_SCALE_PERCENT = 200
         const val DEFAULT_SCALE_PERCENT = 72
+        const val DEFAULT_ACCESSORY_ID = "none"
+
+        fun normalizeAccessoryId(raw: String?): String =
+            CompanionStatsEngine.getAccessorySpec(raw).id
 
         fun legacyScaleToPercent(legacyScale: Float): Int {
             if (!legacyScale.isFinite()) return DEFAULT_SCALE_PERCENT
@@ -65,6 +74,9 @@ data class AppPetConfig(
     val avoidKeyboard: Boolean = true,
     val touchInteractive: Boolean = true,
     val bubbleEnabled: Boolean = false,
+    val soundFxEnabled: Boolean = false,
+    val dualChaseMode: String = DEFAULT_DUAL_CHASE_MODE,
+    val companionStatsJson: String = "",
     val waterIntervalMin: Int = 45,
     val pomodoroWorkMin: Int = 25,
     val pomodoroBreakMin: Int = 5,
@@ -86,6 +98,8 @@ data class AppPetConfig(
             cleaned[PetManifest.DEFAULT_PET_ID] = PetInstanceConfig(petId = PetManifest.DEFAULT_PET_ID)
         }
         return copy(
+            dualChaseMode = normalizeDualChaseMode(dualChaseMode),
+            companionStatsJson = companionStatsJson.trim(),
             waterIntervalMin = waterIntervalMin.coerceIn(1, 480),
             pomodoroWorkMin = pomodoroWorkMin.coerceIn(1, 180),
             pomodoroBreakMin = pomodoroBreakMin.coerceIn(1, 60),
@@ -94,6 +108,16 @@ data class AppPetConfig(
             pets = cleaned,
         )
     }
+
+    fun resolvedDualChaseMode(): DualChaseMode =
+        if (normalizeDualChaseMode(dualChaseMode) == DUAL_CHASE_MODE_SPECTATOR) {
+            DualChaseMode.SPECTATOR
+        } else {
+            DualChaseMode.CO_POUNCE
+        }
+
+    fun resolvedCompanionStats(today: String? = null): CompanionStats =
+        CompanionStats.fromJson(companionStatsJson).withDateRollover(today)
 
     fun petConfig(
         petId: String,
@@ -115,6 +139,12 @@ data class AppPetConfig(
         return copy(pets = updated).clamped()
     }
 
+    fun withoutPet(petId: String): AppPetConfig {
+        val updated = LinkedHashMap(pets)
+        updated.remove(petId.trim())
+        return copy(pets = updated).clamped()
+    }
+
     fun toLegacyPetConfig(petId: String = PetManifest.DEFAULT_PET_ID): PetConfig {
         val pet = petConfig(petId)
         return PetConfig(
@@ -128,7 +158,24 @@ data class AppPetConfig(
             pomodoroBreakMin = pomodoroBreakMin,
             waterReminderEnabled = waterReminderEnabled,
             lowDisturbanceMode = lowDisturbanceMode,
+            soundFxEnabled = soundFxEnabled,
+            dualChaseMode = dualChaseMode,
+            companionStatsJson = companionStatsJson,
         ).clamped()
+    }
+
+    companion object {
+        const val DEFAULT_DUAL_CHASE_MODE = "CO_POUNCE"
+        const val DUAL_CHASE_MODE_SPECTATOR = "SPECTATOR"
+
+        fun normalizeDualChaseMode(raw: String?): String {
+            val cleaned = raw?.trim()?.uppercase()
+            return if (cleaned == DUAL_CHASE_MODE_SPECTATOR) {
+                DUAL_CHASE_MODE_SPECTATOR
+            } else {
+                DEFAULT_DUAL_CHASE_MODE
+            }
+        }
     }
 }
 
@@ -146,6 +193,9 @@ data class PetConfig(
     val pomodoroBreakMin: Int = 5,
     val waterReminderEnabled: Boolean = false,
     val lowDisturbanceMode: Boolean = false,
+    val soundFxEnabled: Boolean = false,
+    val dualChaseMode: String = AppPetConfig.DEFAULT_DUAL_CHASE_MODE,
+    val companionStatsJson: String = "",
 ) {
     fun clamped(): PetConfig {
         val safePercent = scalePercent.coerceIn(
@@ -158,6 +208,8 @@ data class PetConfig(
             waterIntervalMin = waterIntervalMin.coerceIn(1, 480),
             pomodoroWorkMin = pomodoroWorkMin.coerceIn(1, 180),
             pomodoroBreakMin = pomodoroBreakMin.coerceIn(1, 60),
+            dualChaseMode = AppPetConfig.normalizeDualChaseMode(dualChaseMode),
+            companionStatsJson = companionStatsJson.trim(),
         )
     }
 

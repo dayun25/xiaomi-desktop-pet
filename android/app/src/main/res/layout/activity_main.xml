@@ -545,7 +545,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="⌨️ 打字时自动避开键盘"
+                        android:text="⌨️ 智能避让键盘与操作页"
                         android:textColor="@color/text_primary"
                         android:textSize="14sp"
                         android:textStyle="bold" />
@@ -554,7 +554,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
-                        android:text="检测到软键盘弹出时自动躲到屏幕上方，收起键盘后再回来"
+                        android:text="打字时滑到输入框上方两侧、收起后多待一会再下来；选图/拍照/支付页自动隐藏"
                         android:textColor="@color/text_secondary"
                         android:textSize="12sp" />
                 </LinearLayout>

@@ -68,12 +68,17 @@ object EdgeHideController {
     const val BASE_PET_DP = 160f
     const val EDGE_EXPOSED_RATIO = 0.48f
     const val EDGE_PEEK_RATIO = 0.82f
+    const val DEDICATED_EDGE_HIDDEN_WINDOW_RATIO = 0.44f
+    const val DEDICATED_EDGE_PEEK_WINDOW_RATIO = 0.48f
+    const val DEDICATED_EDGE_TUCK_SHIFT_RATIO = 0.06f
     const val TOP_EXPOSED_RATIO = 0.56f
     const val TOP_PEEK_RATIO = 0.84f
     const val CORNER_EXPOSED_RATIO = 0.68f
     const val CORNER_PEEK_RATIO = 0.90f
     const val PEEK_TILT_MAX_DEGREES = 4.5f
-    const val HIDE_TUCK_ANIM_MS = 240L
+    const val HIDE_TUCK_ANIM_MS = 280L
+    const val KEYBOARD_DODGE_ANIM_MS = 360L
+    const val KEYBOARD_RETURN_SLIDE_MS = 460L
     const val HIDE_PEEK_ANIM_MS = 220L
 
     fun easeOutCubic(t: Float): Float {
@@ -249,6 +254,55 @@ object EdgeHideController {
                 clipOffsetY = clipOffsetY,
                 poseState = poseState,
                 baseRotationDegrees = 180f,
+            )
+        }
+
+        val isDedicatedSidePeek =
+            (anchor == HideAnchor.LEFT_EDGE && poseState == "edge_peek_right") ||
+                (anchor == HideAnchor.RIGHT_EDGE && poseState == "edge_peek_left")
+
+        if (isDedicatedSidePeek) {
+            // Dedicated edge_peek_right pixels live in x=[0..0.36*W] (left-wall flush);
+            // edge_peek_left pixels live in x=[0.64*W..1.0*W] (right-wall flush).
+            // Window hugs only the opaque peeking strip so BOTH left & right cats stay clearly visible.
+            val windowRatio = if (stage == HideStage.PEEKING) {
+                DEDICATED_EDGE_PEEK_WINDOW_RATIO
+            } else {
+                DEDICATED_EDGE_HIDDEN_WINDOW_RATIO
+            }
+            val maxAllowedW = safeBounds.width.coerceAtLeast(1)
+            val effectiveFullW = minOf(safeFullW, maxAllowedW)
+            val floorExposedW = minOf(effectiveFullW, minExposedPx.coerceAtLeast(1))
+            val exposedW = (effectiveFullW * windowRatio).roundToInt().coerceIn(floorExposedW, effectiveFullW)
+
+            val windowX = if (anchor.isLeftSide) {
+                safeBounds.left
+            } else {
+                (safeBounds.right - exposedW).coerceAtLeast(safeBounds.left)
+            }
+            val groundY = safeBounds.groundYFor(safeFullH)
+            val windowY = currentY.coerceIn(safeBounds.top, groundY)
+
+            val tuckShift = if (stage == HideStage.PEEKING) 0f else safeFullW * DEDICATED_EDGE_TUCK_SHIFT_RATIO
+            val clipOffsetX = if (anchor.isLeftSide) {
+                -tuckShift
+            } else {
+                -(safeFullW - exposedW).toFloat() + tuckShift
+            }
+
+            return EdgeHideLayout(
+                anchor = anchor,
+                stage = if (stage == HideStage.NONE) HideStage.HIDDEN else stage,
+                windowX = windowX,
+                windowY = windowY,
+                windowWidth = exposedW,
+                windowHeight = safeFullH,
+                fullWidth = safeFullW,
+                fullHeight = safeFullH,
+                clipOffsetX = clipOffsetX,
+                clipOffsetY = 0f,
+                poseState = poseState,
+                baseRotationDegrees = 0f,
             )
         }
 

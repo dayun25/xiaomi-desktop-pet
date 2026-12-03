@@ -3,6 +3,9 @@ package com.xiaomi.desktoppet
 import com.xiaomi.desktoppet.data.InMemoryPetKeyValueStore
 import com.xiaomi.desktoppet.data.PetPreferencesRepository
 import com.xiaomi.desktoppet.engine.EdgeHideController
+import com.xiaomi.desktoppet.engine.ForegroundSceneClassifier
+import com.xiaomi.desktoppet.engine.ForegroundSceneMode
+import com.xiaomi.desktoppet.engine.ForegroundSceneState
 import com.xiaomi.desktoppet.engine.HideStage
 import com.xiaomi.desktoppet.engine.KeyboardAvoidanceController
 import com.xiaomi.desktoppet.engine.KeyboardSource
@@ -188,14 +191,14 @@ class TopHideAndKeyboardAvoidanceTest {
             ),
         )
 
-        // Dodge anchors never choose bottom corners and avoid stacking
+        // Dodge anchors strictly use LEFT_EDGE / RIGHT_EDGE (never TOP_EDGE or bottom corners!)
         val firstAnchor = KeyboardAvoidanceController.chooseKeyboardDodgeAnchor(
             petX = 200f,
             fullWidth = 220,
             safeBoundsAboveKeyboard = aboveKb,
             occupiedAnchors = emptySet(),
         )
-        assertEquals(HideAnchor.TOP_EDGE, firstAnchor)
+        assertEquals(HideAnchor.LEFT_EDGE, firstAnchor)
 
         val secondAnchor = KeyboardAvoidanceController.chooseKeyboardDodgeAnchor(
             petX = 760f,
@@ -205,13 +208,150 @@ class TopHideAndKeyboardAvoidanceTest {
         )
         assertEquals(HideAnchor.RIGHT_EDGE, secondAnchor)
         assertFalse(secondAnchor.isCorner)
+        assertFalse(secondAnchor.isTopEdge)
 
+        // Two cats assigned by X -> leftmost gets LEFT_EDGE, rightmost gets RIGHT_EDGE
+        val assigned = KeyboardAvoidanceController.assignKeyboardSideAnchors(
+            catsByX = listOf("xiaohui" to 780f, "xiaomi" to 240f),
+            safeBoundsAboveKeyboard = aboveKb,
+        )
+        assertEquals(HideAnchor.LEFT_EDGE, assigned["xiaomi"])
+        assertEquals(HideAnchor.RIGHT_EDGE, assigned["xiaohui"])
+
+        // Side Y sits cleanly ABOVE the input bar (keyboardTopPx - inputBarClearance)
+        val inputBarClearance = 204
         val dodgeSideY = KeyboardAvoidanceController.computeKeyboardDodgeSideY(
             safeBoundsAboveKeyboard = aboveKb,
+            keyboardTopPx = 1480,
             fullHeight = 220,
-            slotIndex = 1,
+            inputBarClearancePx = inputBarClearance,
+            topAppBarClearancePx = 168,
+            slotIndex = 0,
         )
-        assertTrue("Dodged side Y stays strictly above keyboard", dodgeSideY + 220 <= aboveKb.bottom)
+        assertTrue(
+            "Dodged side Y ($dodgeSideY) must stay above keyboard + input bar",
+            dodgeSideY + 220 <= 1480 - inputBarClearance,
+        )
+        assertTrue("Dodged side Y stays below top app bar", dodgeSideY >= portraitSafe.top + 168)
+
+        // Post-keyboard linger keeps cats peacefully on the edges (>= 5s, staggered)
+        val linger0 = KeyboardAvoidanceController.computePostKeyboardLingerMs(0)
+        val linger1 = KeyboardAvoidanceController.computePostKeyboardLingerMs(1)
+        assertTrue(linger0 >= 5_000L)
+        assertTrue(linger1 > linger0)
+    }
+
+    @Test
+    fun dedicatedEdgePeekSpritesStayVisibleOnBothLeftAndRightWalls() {
+        val fullBounds = ScreenBounds(left = 0, top = 96, right = 1080, bottom = 2280)
+        val states = setOf("stand", "edge_peek_right", "edge_peek_left")
+
+        // Left wall: edge_peek_right opaque pixels live in x = [0 .. 0.35 * fullW]
+        val leftLayout = EdgeHideController.computeLayout(
+            anchor = HideAnchor.LEFT_EDGE,
+            stage = HideStage.HIDDEN,
+            fullWidth = 256,
+            fullHeight = 256,
+            currentY = 1000,
+            safeBounds = fullBounds,
+            minExposedPx = 48,
+            availableStates = states,
+        )
+        assertEquals("edge_peek_right", leftLayout.poseState)
+        assertEquals(0, leftLayout.windowX)
+        val leftHeadTipScreenX = leftLayout.clipOffsetX + 88f
+        assertTrue(
+            "Left peeking cat head ($leftHeadTipScreenX) must be clearly visible inside [0..${leftLayout.windowWidth}]",
+            leftHeadTipScreenX > 40f && leftHeadTipScreenX <= leftLayout.windowWidth.toFloat(),
+        )
+
+        // Right wall: edge_peek_left opaque pixels live in x = [0.65 * fullW .. fullW] = [166..256]
+        val rightLayout = EdgeHideController.computeLayout(
+            anchor = HideAnchor.RIGHT_EDGE,
+            stage = HideStage.HIDDEN,
+            fullWidth = 256,
+            fullHeight = 256,
+            currentY = 1000,
+            safeBounds = fullBounds,
+            minExposedPx = 48,
+            availableStates = states,
+        )
+        assertEquals("edge_peek_left", rightLayout.poseState)
+        assertEquals(1080 - rightLayout.windowWidth, rightLayout.windowX)
+        val rightHeadTipLocalX = rightLayout.clipOffsetX + 166f
+        val rightTorsoLocalX = rightLayout.clipOffsetX + 256f
+        assertTrue(
+            "Right peeking cat head ($rightHeadTipLocalX) must be inside [0..${rightLayout.windowWidth}]",
+            rightHeadTipLocalX >= 0f && rightHeadTipLocalX < rightLayout.windowWidth - 40f,
+        )
+        assertTrue(
+            "Right peeking cat torso ($rightTorsoLocalX) must sit flush at right edge (${rightLayout.windowWidth})",
+            rightTorsoLocalX >= rightLayout.windowWidth.toFloat(),
+        )
+    }
+
+    @Test
+    fun operationalSceneClassifierHidesPhotoPickersCameraPaymentAndPreservesChat() {
+        // WeChat photo picker (Image #2) & preview / camera / scan / wallet -> HIDE_COMPLETELY
+        assertEquals(
+            ForegroundSceneMode.HIDE_COMPLETELY,
+            ForegroundSceneClassifier.classify("com.tencent.mm", "com.tencent.mm.plugin.gallery.ui.AlbumPreviewUI").mode,
+        )
+        assertEquals(
+            ForegroundSceneMode.HIDE_COMPLETELY,
+            ForegroundSceneClassifier.classify("com.tencent.mm", "com.tencent.mm.plugin.gallery.ui.ImagePreviewUI").mode,
+        )
+        assertEquals(
+            ForegroundSceneMode.HIDE_COMPLETELY,
+            ForegroundSceneClassifier.classify("com.tencent.mm", "com.tencent.mm.plugin.mmsight.ui.SightCaptureUI").mode,
+        )
+        assertEquals(
+            ForegroundSceneMode.HIDE_COMPLETELY,
+            ForegroundSceneClassifier.classify("com.tencent.mm", "com.tencent.mm.plugin.scanner.ui.BaseScanUI").mode,
+        )
+        assertEquals(
+            ForegroundSceneMode.HIDE_COMPLETELY,
+            ForegroundSceneClassifier.classify("com.tencent.mm", "com.tencent.mm.plugin.wallet_core.ui.WalletPayUI").mode,
+        )
+        // Android system photo picker & gallery -> HIDE_COMPLETELY
+        assertEquals(
+            ForegroundSceneMode.HIDE_COMPLETELY,
+            ForegroundSceneClassifier.classify(
+                "com.google.android.providers.media.module",
+                "com.android.providers.media.photopicker.PhotoPickerActivity",
+            ).mode,
+        )
+        assertEquals(
+            ForegroundSceneMode.HIDE_COMPLETELY,
+            ForegroundSceneClassifier.classify("com.miui.gallery", "com.miui.gallery.activity.HomePageActivity").mode,
+        )
+        // Immersive fullscreen video/game -> HIDE_COMPLETELY
+        assertEquals(
+            ForegroundSceneMode.HIDE_COMPLETELY,
+            ForegroundSceneClassifier.classify("tv.danmaku.bili", "tv.danmaku.bili.MainActivityV2", isImmersiveFullscreen = true).mode,
+        )
+        // Normal WeChat chat & home launcher -> NORMAL
+        assertEquals(
+            ForegroundSceneMode.NORMAL,
+            ForegroundSceneClassifier.classify("com.tencent.mm", "com.tencent.mm.ui.LauncherUI").mode,
+        )
+        assertEquals(
+            ForegroundSceneMode.NORMAL,
+            ForegroundSceneClassifier.classify("com.miui.home", "com.miui.home.launcher.Launcher").mode,
+        )
+        // Transient overlays / own app ignored by trackable filter
+        assertFalse(ForegroundSceneClassifier.isTrackableWindowEvent("com.xiaomi.desktoppet", "com.xiaomi.desktoppet.ui.MainActivity"))
+        assertFalse(ForegroundSceneClassifier.isTrackableWindowEvent("com.tencent.mm", "android.widget.Toast"))
+        assertTrue(ForegroundSceneClassifier.isTrackableWindowEvent("com.tencent.mm", "com.tencent.mm.plugin.gallery.ui.AlbumPreviewUI"))
+
+        // Bus resets scene state back to NORMAL if accessibility disconnects
+        PetKeyboardBus.resetForTest()
+        PetKeyboardBus.setAccessibilityConnected(true)
+        PetKeyboardBus.updateSceneState(ForegroundSceneState(ForegroundSceneMode.HIDE_COMPLETELY, "com.tencent.mm", "AlbumPreviewUI"))
+        assertEquals(ForegroundSceneMode.HIDE_COMPLETELY, PetKeyboardBus.currentSceneState.mode)
+        PetKeyboardBus.setAccessibilityConnected(false)
+        assertEquals(ForegroundSceneMode.NORMAL, PetKeyboardBus.currentSceneState.mode)
+        PetKeyboardBus.resetForTest()
     }
 
     @Test

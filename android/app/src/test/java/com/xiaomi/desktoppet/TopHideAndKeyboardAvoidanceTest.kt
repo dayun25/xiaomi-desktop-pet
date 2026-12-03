@@ -291,6 +291,101 @@ class TopHideAndKeyboardAvoidanceTest {
     }
 
     @Test
+    fun dedicatedEdgePeekPreservesBothEarsAndZeroWallGapUnderTilt() {
+        val fullBounds = ScreenBounds(left = 0, top = 96, right = 1080, bottom = 2280)
+        val states = setOf("stand", "edge_peek_right", "edge_peek_left")
+        val fullW = 256
+        val fullH = 256
+
+        // 1. HIDDEN tuck shift must never slice XiaoMi's innermost ear back (x=244/256 on right, 11/256 on left)
+        val leftHidden = EdgeHideController.computeLayout(
+            anchor = HideAnchor.LEFT_EDGE,
+            stage = HideStage.HIDDEN,
+            fullWidth = fullW,
+            fullHeight = fullH,
+            currentY = 1000,
+            safeBounds = fullBounds,
+            minExposedPx = 48,
+            availableStates = states,
+        )
+        val rightHidden = EdgeHideController.computeLayout(
+            anchor = HideAnchor.RIGHT_EDGE,
+            stage = HideStage.HIDDEN,
+            fullWidth = fullW,
+            fullHeight = fullH,
+            currentY = 1000,
+            safeBounds = fullBounds,
+            minExposedPx = 48,
+            availableStates = states,
+        )
+        assertTrue(
+            "Left hidden inner ear (x=11) must stay strictly inside [0..${leftHidden.windowWidth}]",
+            leftHidden.clipOffsetX + 11f >= 0f,
+        )
+        assertTrue(
+            "Right hidden inner ear (x=244) must stay strictly inside [0..${rightHidden.windowWidth}]",
+            rightHidden.clipOffsetX + 244f <= rightHidden.windowWidth.toFloat(),
+        )
+
+        // 2. PEEKING rotates around wall-top pivot (0f or 1f, 0.3125f): zero ear clip AND zero wall gap
+        val leftPeek = EdgeHideController.computeLayout(
+            anchor = HideAnchor.LEFT_EDGE,
+            stage = HideStage.PEEKING,
+            fullWidth = fullW,
+            fullHeight = fullH,
+            currentY = 1000,
+            safeBounds = fullBounds,
+            minExposedPx = 48,
+            availableStates = states,
+        )
+        val rightPeek = EdgeHideController.computeLayout(
+            anchor = HideAnchor.RIGHT_EDGE,
+            stage = HideStage.PEEKING,
+            fullWidth = fullW,
+            fullHeight = fullH,
+            currentY = 1000,
+            safeBounds = fullBounds,
+            minExposedPx = 48,
+            availableStates = states,
+        )
+        assertEquals(0f, leftPeek.pivotFractionX, 0.0001f)
+        assertEquals(EdgeHideController.DEDICATED_EDGE_PIVOT_Y_FRACTION, leftPeek.pivotFractionY, 0.0001f)
+        assertEquals(1f, rightPeek.pivotFractionX, 0.0001f)
+        assertEquals(EdgeHideController.DEDICATED_EDGE_PIVOT_Y_FRACTION, rightPeek.pivotFractionY, 0.0001f)
+
+        fun rotatePoint(x: Float, y: Float, px: Float, py: Float, deg: Float): Pair<Float, Float> {
+            val rad = Math.toRadians(deg.toDouble())
+            val c = kotlin.math.cos(rad).toFloat()
+            val s = kotlin.math.sin(rad).toFloat()
+            val dx = x - px
+            val dy = y - py
+            return (px + dx * c - dy * s) to (py + dx * s + dy * c)
+        }
+
+        // Right edge tilted -4.5°: upper wall paw (x=255, y=80..255) stays flush at right edge, ear tip (236, 80) stays inside window
+        val rPivotX = rightPeek.clipOffsetX + fullW * rightPeek.pivotFractionX
+        val rPivotY = fullH * rightPeek.pivotFractionY
+        val rTilt = EdgeHideController.peekTiltDegrees(HideAnchor.RIGHT_EDGE, 1f)
+        val (rEarX, rEarY) = rotatePoint(rightPeek.clipOffsetX + 236f, 80f, rPivotX, rPivotY, rTilt)
+        assertTrue("Right tilted ear tip ($rEarX, $rEarY) stays inside window", rEarX in 0f..rightPeek.windowWidth.toFloat() && rEarY in 0f..fullH.toFloat())
+        val (rTopWallX, _) = rotatePoint(rightPeek.clipOffsetX + 255f, 80f, rPivotX, rPivotY, rTilt)
+        val (rBotWallX, _) = rotatePoint(rightPeek.clipOffsetX + 255f, 255f, rPivotX, rPivotY, rTilt)
+        assertTrue("Right top wall paw ($rTopWallX) stays flush at wall (${rightPeek.windowWidth})", rTopWallX >= rightPeek.windowWidth - 1.5f)
+        assertTrue("Right bottom wall body ($rBotWallX) stays flush at wall (${rightPeek.windowWidth})", rBotWallX >= rightPeek.windowWidth - 1.5f)
+
+        // Left edge tilted +4.5°: upper wall paw (x=0, y=80..255) stays flush at left edge, ear tip (20, 80) stays inside window
+        val lPivotX = leftPeek.clipOffsetX + fullW * leftPeek.pivotFractionX
+        val lPivotY = fullH * leftPeek.pivotFractionY
+        val lTilt = EdgeHideController.peekTiltDegrees(HideAnchor.LEFT_EDGE, 1f)
+        val (lEarX, lEarY) = rotatePoint(leftPeek.clipOffsetX + 20f, 80f, lPivotX, lPivotY, lTilt)
+        assertTrue("Left tilted ear tip ($lEarX, $lEarY) stays inside window", lEarX in 0f..leftPeek.windowWidth.toFloat() && lEarY in 0f..fullH.toFloat())
+        val (lTopWallX, _) = rotatePoint(leftPeek.clipOffsetX + 0f, 80f, lPivotX, lPivotY, lTilt)
+        val (lBotWallX, _) = rotatePoint(leftPeek.clipOffsetX + 0f, 255f, lPivotX, lPivotY, lTilt)
+        assertTrue("Left top wall paw ($lTopWallX) stays flush at wall (0)", lTopWallX <= 1.5f)
+        assertTrue("Left bottom wall body ($lBotWallX) stays flush at wall (0)", lBotWallX <= 1.5f)
+    }
+
+    @Test
     fun operationalSceneClassifierHidesPhotoPickersCameraPaymentAndPreservesChat() {
         // WeChat photo picker (Image #2) & preview / camera / scan / wallet -> HIDE_COMPLETELY
         assertEquals(

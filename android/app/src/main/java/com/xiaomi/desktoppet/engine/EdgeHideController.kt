@@ -37,6 +37,8 @@ data class EdgeHideLayout(
     val clipOffsetY: Float,
     val poseState: String,
     val baseRotationDegrees: Float = 0f,
+    val pivotFractionX: Float = 0.5f,
+    val pivotFractionY: Float = 0.5f,
 )
 
 enum class DndSettleAction {
@@ -70,7 +72,12 @@ object EdgeHideController {
     const val EDGE_PEEK_RATIO = 0.82f
     const val DEDICATED_EDGE_HIDDEN_WINDOW_RATIO = 0.44f
     const val DEDICATED_EDGE_PEEK_WINDOW_RATIO = 0.48f
-    const val DEDICATED_EDGE_TUCK_SHIFT_RATIO = 0.06f
+    // Keep tuck shift <= 3.2% of full canvas width (~8px on 256px sprite) so dedicated
+    // edge_peek sprites never slice off the inner ear while tucked.
+    const val DEDICATED_EDGE_TUCK_SHIFT_RATIO = 0.032f
+    // Wall-top pivot (80/256) keeps wall-flush body/paw pressed against screen edge with
+    // zero gap and keeps ear tips from rotating above the top silhouette edge.
+    const val DEDICATED_EDGE_PIVOT_Y_FRACTION = 0.3125f
     const val TOP_EXPOSED_RATIO = 0.56f
     const val TOP_PEEK_RATIO = 0.84f
     const val CORNER_EXPOSED_RATIO = 0.68f
@@ -303,6 +310,8 @@ object EdgeHideController {
                 clipOffsetY = 0f,
                 poseState = poseState,
                 baseRotationDegrees = 0f,
+                pivotFractionX = if (anchor.isLeftSide) 0f else 1f,
+                pivotFractionY = DEDICATED_EDGE_PIVOT_Y_FRACTION,
             )
         }
 

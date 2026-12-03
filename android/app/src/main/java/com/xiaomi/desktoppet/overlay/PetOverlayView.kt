@@ -52,6 +52,8 @@ class PetOverlayView(
     private var isEdgeClipped: Boolean = false
     private var baseRotationDegrees: Float = 0f
     private var tiltDegrees: Float = 0f
+    private var rotationPivotFractionX: Float = 0.5f
+    private var rotationPivotFractionY: Float = 0.5f
     private var hideClipProgress: Float = 0f
     private var flipHorizontal: Boolean = false
     private var hearts: List<HeartParticle> = emptyList()
@@ -91,6 +93,8 @@ class PetOverlayView(
         edgeClipped: Boolean = false,
         baseRotationDegrees: Float = 0f,
         tiltDegrees: Float = 0f,
+        pivotFractionX: Float = 0.5f,
+        pivotFractionY: Float = 0.5f,
         hideClipProgress: Float = if (edgeClipped) 1f else 0f,
         flipHorizontal: Boolean = false,
     ) {
@@ -104,6 +108,8 @@ class PetOverlayView(
         isEdgeClipped = edgeClipped
         this.baseRotationDegrees = if (baseRotationDegrees.isFinite()) baseRotationDegrees else 0f
         this.tiltDegrees = if (tiltDegrees.isFinite()) tiltDegrees else 0f
+        this.rotationPivotFractionX = if (pivotFractionX.isFinite()) pivotFractionX.coerceIn(0f, 1f) else 0.5f
+        this.rotationPivotFractionY = if (pivotFractionY.isFinite()) pivotFractionY.coerceIn(0f, 1f) else 0.5f
         this.hideClipProgress = hideClipProgress.coerceIn(0f, 1f)
         this.flipHorizontal = flipHorizontal
         hearts = heartParticles
@@ -154,7 +160,9 @@ class PetOverlayView(
                     canvas.scale(-1f, 1f, width * 0.5f, height * 0.5f)
                 }
                 if (abs(totalRotation) > 0.01f) {
-                    canvas.rotate(totalRotation, dstRect.centerX(), dstRect.centerY())
+                    val pivotX = dstRect.left + dstRect.width() * rotationPivotFractionX
+                    val pivotY = dstRect.top + dstRect.height() * rotationPivotFractionY
+                    canvas.rotate(totalRotation, pivotX, pivotY)
                 }
                 canvas.drawBitmap(bmp, srcRect, dstRect, bitmapPaint)
                 canvas.restore()

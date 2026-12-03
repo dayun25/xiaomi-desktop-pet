@@ -3,11 +3,13 @@ package com.xiaomi.desktoppet.ui
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.text.Editable
 import android.text.InputFilter
@@ -18,6 +20,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -32,12 +35,18 @@ import androidx.core.content.FileProvider
 import com.google.android.material.switchmaterial.SwitchMaterial
 import com.xiaomi.desktoppet.R
 import com.xiaomi.desktoppet.data.PetPreferencesRepository
+import com.xiaomi.desktoppet.data.PetZipImportResult
+import com.xiaomi.desktoppet.data.PetZipImporter
+import com.xiaomi.desktoppet.engine.CompanionStats
+import com.xiaomi.desktoppet.engine.CompanionStatsEngine
 import com.xiaomi.desktoppet.engine.HideStage
 import com.xiaomi.desktoppet.engine.PomodoroPhase
 import com.xiaomi.desktoppet.engine.ReleaseInfo
-import com.xiaomi.desktoppet.engine.UpdateCancelledException
 import com.xiaomi.desktoppet.engine.UpdateCheckResult
 import com.xiaomi.desktoppet.engine.UpdateChecker
+import com.xiaomi.desktoppet.engine.UpdateDownloadManager
+import com.xiaomi.desktoppet.engine.UpdateDownloadPhase
+import com.xiaomi.desktoppet.engine.UpdateDownloadSnapshot
 import com.xiaomi.desktoppet.model.ManifestParser
 import com.xiaomi.desktoppet.model.PetInstanceConfig
 import com.xiaomi.desktoppet.model.PetManifest
@@ -64,7 +73,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnDuoInteract: TextView
     private lateinit var switchLowDisturbance: SwitchMaterial
 
+    private lateinit var btnImportPetZip: TextView
     private lateinit var petCardsContainer: LinearLayout
+    private lateinit var tvCompanionSummary: TextView
+    private lateinit var tvCompanionProgress: TextView
+    private lateinit var accessoryRowsContainer: LinearLayout
 
     private lateinit var tvOverlayStatus: TextView
     private lateinit var btnOverlayPerm: TextView
@@ -79,6 +92,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var switchBubble: SwitchMaterial
     private lateinit var switchAvoidKeyboard: SwitchMaterial
     private lateinit var switchTouchInteractive: SwitchMaterial
+    private lateinit var switchSoundFx: SwitchMaterial
     private lateinit var cardSoftwareUpdate: LinearLayout
     private lateinit var tvAppVersion: TextView
     private lateinit var switchAutoCheckUpdates: SwitchMaterial
@@ -93,10 +107,12 @@ class MainActivity : AppCompatActivity() {
     private var suppressCallbacks = false
     private var latestSnapshot: PetRuntimeSnapshot = PetRuntimeSnapshot()
     private val updateCheckInProgress = AtomicBoolean(false)
-    private val updateDownloadInProgress = AtomicBoolean(false)
-    private var updateDownloadCancelFlag: AtomicBoolean? = null
+    private val petImportInProgress = AtomicBoolean(false)
     private var pendingInstallApkFile: File? = null
     private var autoUpdateTriggeredThisSession = false
+    private var lastDownloadPhase: UpdateDownloadPhase = UpdateDownloadPhase.IDLE
+    private var lastAutoPromptedApkPath: String? = null
+    private var lastCheckedRelease: ReleaseInfo? = null
 
     private val notifPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -104,9 +120,21 @@ class MainActivity : AppCompatActivity() {
         refreshPermissionUi()
     }
 
+    private val importPetZipLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            importPetZipFromUri(uri)
+        }
+    }
+
     private val runtimeListener: (PetRuntimeSnapshot) -> Unit = { snapshot ->
         latestSnapshot = snapshot
         renderSnapshot(snapshot)
+    }
+
+    private val updateDownloadListener: (UpdateDownloadSnapshot) -> Unit = { snapshot ->
+        renderUpdateDownloadSnapshot(snapshot)
     }
 
     private class PetCardHolder(
@@ -124,7 +152,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         repository = PetPreferencesRepository(this)
-        discoveredManifests = ManifestParser.loadAllFromAssets(assets)
+        discoveredManifests = ManifestParser.loadAllFromAssets(assets, importedPetsRoot())
 
         bindViews()
         loadAvatarFromAssets()
@@ -138,12 +166,21 @@ class MainActivity : AppCompatActivity() {
         }
         latestSnapshot = initial
         renderSnapshot(initial)
+        renderUpdateDownloadSnapshot(PetRuntimeBus.updateDownloadSnapshot)
+        handleUpdateIntent(intent)
         maybeRunAutoUpdateCheck()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleUpdateIntent(intent)
     }
 
     override fun onStart() {
         super.onStart()
         PetRuntimeBus.subscribe(runtimeListener)
+        PetRuntimeBus.subscribeUpdateDownload(updateDownloadListener)
     }
 
     override fun onResume() {
@@ -161,15 +198,28 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    override fun onDestroy() {
-        updateDownloadCancelFlag?.set(true)
-        updateDownloadCancelFlag = null
-        super.onDestroy()
-    }
-
     override fun onStop() {
         PetRuntimeBus.unsubscribe(runtimeListener)
+        PetRuntimeBus.unsubscribeUpdateDownload(updateDownloadListener)
         super.onStop()
+    }
+
+    private fun importedPetsRoot(): File = File(filesDir, PetZipImporter.IMPORTED_PETS_DIR_NAME)
+
+    private fun decodePetBitmap(assetOrFilePath: String?): Bitmap? {
+        if (assetOrFilePath.isNullOrBlank()) return null
+        return try {
+            if (assetOrFilePath.startsWith(PetManifest.FILE_PATH_PREFIX)) {
+                val filePath = assetOrFilePath.removePrefix(PetManifest.FILE_PATH_PREFIX)
+                BitmapFactory.decodeFile(filePath)
+            } else {
+                assets.open(assetOrFilePath).use { stream ->
+                    BitmapFactory.decodeStream(stream)
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
@@ -177,7 +227,10 @@ class MainActivity : AppCompatActivity() {
     private fun buildPersistedSnapshot(): PetRuntimeSnapshot {
         val knownIds = discoveredManifests.map { it.petId }.ifEmpty { listOf(PetManifest.DEFAULT_PET_ID) }
         val defaults = discoveredManifests.associate { it.petId to it.defaultScalePercent }
+        val companionStats = repository.loadCompanionStats()
         val appConfig = repository.loadAppConfig(knownIds, defaults)
+            .copy(companionStatsJson = companionStats.toJson())
+            .clamped()
         val pets = LinkedHashMap<String, PetInstanceSnapshot>()
         for (manifest in discoveredManifests) {
             val instCfg = appConfig.petConfig(manifest.petId, manifest.defaultScalePercent)
@@ -211,7 +264,11 @@ class MainActivity : AppCompatActivity() {
         btnDuoInteract.visibility = if (discoveredManifests.size >= 2) View.VISIBLE else View.GONE
         switchLowDisturbance = findViewById(R.id.switchLowDisturbance)
 
+        btnImportPetZip = findViewById(R.id.btnImportPetZip)
         petCardsContainer = findViewById(R.id.petCardsContainer)
+        tvCompanionSummary = findViewById(R.id.tvCompanionSummary)
+        tvCompanionProgress = findViewById(R.id.tvCompanionProgress)
+        accessoryRowsContainer = findViewById(R.id.accessoryRowsContainer)
 
         tvOverlayStatus = findViewById(R.id.tvOverlayStatus)
         btnOverlayPerm = findViewById(R.id.btnOverlayPerm)
@@ -226,6 +283,7 @@ class MainActivity : AppCompatActivity() {
         switchBubble = findViewById(R.id.switchBubble)
         switchAvoidKeyboard = findViewById(R.id.switchAvoidKeyboard)
         switchTouchInteractive = findViewById(R.id.switchTouchInteractive)
+        switchSoundFx = findViewById(R.id.switchSoundFx)
         cardSoftwareUpdate = findViewById(R.id.cardSoftwareUpdate)
         tvAppVersion = findViewById(R.id.tvAppVersion)
         switchAutoCheckUpdates = findViewById(R.id.switchAutoCheckUpdates)
@@ -242,13 +300,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadAvatarFromAssets() {
         val iconPath = discoveredManifests.firstOrNull()?.resolveIconAssetPath() ?: "sprites/icon.png"
-        try {
-            assets.open(iconPath).use { stream ->
-                BitmapFactory.decodeStream(stream)?.let { bmp ->
-                    ivAvatar.setImageBitmap(bmp)
-                }
-            }
-        } catch (_: Exception) {
+        decodePetBitmap(iconPath)?.let { bmp ->
+            ivAvatar.setImageBitmap(bmp)
         }
     }
 
@@ -279,14 +332,10 @@ class MainActivity : AppCompatActivity() {
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
                 contentDescription = manifest.petName
                 val iconPath = manifest.resolveIconAssetPath()
-                if (iconPath != null) {
-                    try {
-                        assets.open(iconPath).use { s ->
-                            BitmapFactory.decodeStream(s)?.let { setImageBitmap(it) }
-                        }
-                    } catch (_: Exception) {
-                        setImageResource(R.mipmap.ic_launcher_round)
-                    }
+                    ?: manifest.states["stand"]?.frames?.firstOrNull()?.let { manifest.resolveAssetPath(it) }
+                val bmp = decodePetBitmap(iconPath)
+                if (bmp != null) {
+                    setImageBitmap(bmp)
                 } else {
                     setImageResource(R.mipmap.ic_launcher_round)
                 }
@@ -298,7 +347,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             val tvName = TextView(this).apply {
-                text = manifest.petName
+                text = if (manifest.isImported) "${manifest.petName} · 自定义" else manifest.petName
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f)
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
@@ -324,6 +373,24 @@ class MainActivity : AppCompatActivity() {
 
             header.addView(avatar)
             header.addView(titleCol)
+            if (manifest.isImported) {
+                val btnDelete = TextView(this).apply {
+                    text = "删除"
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(ContextCompat.getColor(this@MainActivity, R.color.status_warn))
+                    background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_badge_warn)
+                    setPadding(dp(9), dp(4), dp(9), dp(4))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply {
+                        marginEnd = dp(8)
+                    }
+                    setOnClickListener { confirmDeleteImportedPet(manifest) }
+                }
+                header.addView(btnDelete)
+            }
             header.addView(switchVisible)
             card.addView(header)
 
@@ -600,6 +667,20 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        btnImportPetZip.setOnClickListener {
+            if (petImportInProgress.get()) {
+                Toast.makeText(this, "正在导入宠物包，请稍候…", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            try {
+                importPetZipLauncher.launch(
+                    arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*"),
+                )
+            } catch (_: Exception) {
+                Toast.makeText(this, "无法打开文件选择器，请检查系统文件管理应用", Toast.LENGTH_LONG).show()
+            }
+        }
+
         switchLowDisturbance.setOnCheckedChangeListener { _, isChecked ->
             if (suppressCallbacks) return@setOnCheckedChangeListener
             val current = repository.loadAppConfig(
@@ -690,6 +771,24 @@ class MainActivity : AppCompatActivity() {
             repository.saveAppConfig(updated)
             if (latestSnapshot.running) {
                 PetOverlayService.sendCommand(this, PetOverlayService.ACTION_SET_TOUCH_INTERACTIVE) {
+                    putExtra(PetOverlayService.EXTRA_ENABLED, isChecked)
+                }
+            } else {
+                latestSnapshot = latestSnapshot.copy(appConfig = updated)
+                renderSnapshot(latestSnapshot)
+            }
+        }
+
+        switchSoundFx.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressCallbacks) return@setOnCheckedChangeListener
+            val current = repository.loadAppConfig(
+                discoveredManifests.map { it.petId },
+                discoveredManifests.associate { it.petId to it.defaultScalePercent },
+            )
+            val updated = current.copy(soundFxEnabled = isChecked).clamped()
+            repository.saveAppConfig(updated)
+            if (latestSnapshot.running) {
+                PetOverlayService.sendCommand(this, PetOverlayService.ACTION_SET_SOUND_FX) {
                     putExtra(PetOverlayService.EXTRA_ENABLED, isChecked)
                 }
             } else {
@@ -824,6 +923,7 @@ class MainActivity : AppCompatActivity() {
         switchBubble.isChecked = snapshot.appConfig.bubbleEnabled
         switchAvoidKeyboard.isChecked = snapshot.appConfig.avoidKeyboard
         switchTouchInteractive.isChecked = snapshot.appConfig.touchInteractive
+        switchSoundFx.isChecked = snapshot.appConfig.soundFxEnabled
         switchAutoCheckUpdates.isChecked = repository.loadAppConfig().autoCheckUpdates
 
         for ((petId, holder) in petCardHolders) {
@@ -856,6 +956,260 @@ class MainActivity : AppCompatActivity() {
             PomodoroPhase.WORK -> "🍅 取消番茄钟（专注中 · 约剩 ${snapshot.pomodoroRemainingMin} 分钟）"
             PomodoroPhase.BREAK -> "☕ 取消番茄钟（休息中 · 约剩 ${snapshot.pomodoroRemainingMin} 分钟）"
             PomodoroPhase.IDLE -> "🍅 开始番茄钟 (${snapshot.appConfig.pomodoroWorkMin}/${snapshot.appConfig.pomodoroBreakMin} 分钟)"
+        }
+
+        renderCompanionDiaryAndAccessories(snapshot)
+    }
+
+    private fun renderCompanionDiaryAndAccessories(snapshot: PetRuntimeSnapshot) {
+        val stats: CompanionStats = if (snapshot.appConfig.companionStatsJson.isNotBlank()) {
+            snapshot.appConfig.resolvedCompanionStats()
+        } else {
+            repository.loadCompanionStats()
+        }
+        val tier = stats.affinityTier()
+        val nextTier = stats.nextAffinityTier()
+        val score = stats.affinityScore()
+
+        tvCompanionSummary.text =
+            "已陪伴 ${stats.companionDays()} 天 · Lv.${tier.level} ${tier.title} · 今日 摸头 ${stats.todayPats} / 喂食 ${stats.todayFeeds} / 扑抓 ${stats.todayCatches}"
+        tvCompanionProgress.text = if (nextTier != null) {
+            val remaining = (nextTier.minScore - score).coerceAtLeast(1)
+            "亲密分 $score · 距 Lv.${nextTier.level} ${nextTier.title} 还差 $remaining 分（摸头/喂食/扑抓累积）"
+        } else {
+            "亲密分 $score · 已解锁全部小饰品，感谢一路温暖陪伴 ✨"
+        }
+
+        accessoryRowsContainer.removeAllViews()
+        val enabledManifests = discoveredManifests.filter { manifest ->
+            val instCfg = snapshot.pet(manifest.petId)?.instanceConfig
+                ?: snapshot.appConfig.petConfig(manifest.petId, manifest.defaultScalePercent)
+            instCfg.isEffectivelyVisible
+        }
+        if (enabledManifests.isEmpty()) {
+            val emptyHint = TextView(this).apply {
+                text = "开启任意猫咪显示后即可为它挑选小饰品~"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
+                setPadding(0, dp(4), 0, dp(2))
+            }
+            accessoryRowsContainer.addView(emptyHint)
+            return
+        }
+
+        enabledManifests.forEachIndexed { rowIdx, manifest ->
+            val instCfg = snapshot.pet(manifest.petId)?.instanceConfig
+                ?: snapshot.appConfig.petConfig(manifest.petId, manifest.defaultScalePercent)
+            val selectedId = instCfg.accessoryId
+
+            val rowBlock = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    if (rowIdx > 0) topMargin = dp(10)
+                }
+            }
+            val tvPetLabel = TextView(this).apply {
+                text = "${manifest.petName}的小饰品"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+            }
+            rowBlock.addView(tvPetLabel)
+
+            val scroll = HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false
+                overScrollMode = View.OVER_SCROLL_NEVER
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(6) }
+            }
+            val chipRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+
+            CompanionStatsEngine.ACCESSORY_CATALOG.forEachIndexed { idx, spec ->
+                val unlocked = CompanionStatsEngine.isAccessoryUnlocked(spec.id, tier.level)
+                val selected = spec.id == selectedId
+                val displayText = buildString {
+                    if (spec.emoji.isNotEmpty()) {
+                        append(spec.emoji)
+                        append(' ')
+                    }
+                    append(spec.label)
+                    if (!unlocked) {
+                        append(" 🔒Lv.")
+                        append(spec.unlockLevel)
+                    }
+                }
+                val chip = TextView(this).apply {
+                    text = displayText
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
+                    setPadding(dp(11), dp(6), dp(11), dp(6))
+                    background = ContextCompat.getDrawable(
+                        this@MainActivity,
+                        if (selected) R.drawable.bg_chip_selected else R.drawable.bg_chip_normal,
+                    )
+                    setTextColor(
+                        ContextCompat.getColor(
+                            this@MainActivity,
+                            if (selected) R.color.text_on_primary else R.color.text_primary,
+                        ),
+                    )
+                    alpha = if (unlocked) 1.0f else 0.58f
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply {
+                        if (idx > 0) marginStart = dp(8)
+                    }
+                    setOnClickListener {
+                        if (!unlocked) {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "达到 Lv.${spec.unlockLevel} 解锁「${spec.label}」（当前 Lv.${tier.level}）",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            return@setOnClickListener
+                        }
+                        onPetAccessorySelected(manifest.petId, spec.id)
+                    }
+                }
+                chipRow.addView(chip)
+            }
+
+            scroll.addView(chipRow)
+            rowBlock.addView(scroll)
+            accessoryRowsContainer.addView(rowBlock)
+        }
+    }
+
+    private fun onPetAccessorySelected(petId: String, accessoryId: String) {
+        val cleanId = PetInstanceConfig.normalizeAccessoryId(accessoryId)
+        val current = repository.loadAppConfig(
+            discoveredManifests.map { it.petId },
+            discoveredManifests.associate { it.petId to it.defaultScalePercent },
+        )
+        val petCfg = current.petConfig(petId).copy(accessoryId = cleanId)
+        val updated = current.withPet(petCfg)
+        repository.saveAppConfig(updated)
+        if (latestSnapshot.running) {
+            PetOverlayService.sendCommand(this, PetOverlayService.ACTION_SET_ACCESSORY) {
+                putExtra(PetOverlayService.EXTRA_PET_ID, petId)
+                putExtra(PetOverlayService.EXTRA_ACCESSORY_ID, cleanId)
+            }
+        } else {
+            latestSnapshot = buildPersistedSnapshot()
+            renderSnapshot(latestSnapshot)
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        return try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) cursor.getString(idx) else null
+                } else {
+                    null
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun importPetZipFromUri(uri: Uri) {
+        if (!petImportInProgress.compareAndSet(false, true)) return
+        btnImportPetZip.isEnabled = false
+        btnImportPetZip.text = "导入中…"
+        val preferredHint = queryDisplayName(uri)?.removeSuffix(".zip")?.removeSuffix(".ZIP")
+        val builtinIds = discoveredManifests
+            .filterNot { it.isImported }
+            .map { it.petId }
+            .toSet()
+            .ifEmpty { PetZipImporter.DEFAULT_BUILTIN_PET_IDS }
+
+        Thread(
+            {
+                val result = try {
+                    val stream = contentResolver.openInputStream(uri)
+                    if (stream == null) {
+                        PetZipImportResult.Failure("无法读取所选压缩包文件，请重新选择")
+                    } else {
+                        stream.use { input ->
+                            PetZipImporter.importFromStream(
+                                inputStream = input,
+                                importedPetsRoot = importedPetsRoot(),
+                                builtinPetIds = builtinIds,
+                                preferredPetId = preferredHint,
+                            )
+                        }
+                    }
+                } catch (exc: Exception) {
+                    PetZipImportResult.Failure("读取宠物包失败：${exc.message ?: exc.javaClass.simpleName}")
+                }
+
+                runOnUiThread {
+                    petImportInProgress.set(false)
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    btnImportPetZip.isEnabled = true
+                    btnImportPetZip.text = getString(R.string.btn_import_pet_zip)
+                    when (result) {
+                        is PetZipImportResult.Success -> {
+                            reloadCatalogUiAndNotifyService()
+                            Toast.makeText(
+                                this,
+                                "已成功导入宠物「${result.petName}」",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+
+                        is PetZipImportResult.Failure -> {
+                            AlertDialog.Builder(this)
+                                .setTitle("导入宠物包失败")
+                                .setMessage(result.message)
+                                .setPositiveButton("知道了", null)
+                                .show()
+                        }
+                    }
+                }
+            },
+            "xiaomi-pet-zip-import",
+        ).start()
+    }
+
+    private fun confirmDeleteImportedPet(manifest: PetManifest) {
+        AlertDialog.Builder(this)
+            .setTitle("删除自定义宠物")
+            .setMessage("确定要删除自定义宠物「${manifest.petName}」吗？删除后本地素材文件将被移除。")
+            .setPositiveButton("删除") { _, _ ->
+                val deleted = PetZipImporter.deleteImportedPet(importedPetsRoot(), manifest.petId)
+                repository.removePetData(manifest.petId)
+                reloadCatalogUiAndNotifyService()
+                val msg = if (deleted) "已删除「${manifest.petName}」" else "已清理「${manifest.petName}」配置"
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun reloadCatalogUiAndNotifyService() {
+        discoveredManifests = ManifestParser.loadAllFromAssets(assets, importedPetsRoot())
+        btnDuoInteract.visibility = if (discoveredManifests.size >= 2) View.VISIBLE else View.GONE
+        loadAvatarFromAssets()
+        buildPetCards()
+        if (latestSnapshot.running) {
+            PetOverlayService.sendCommand(this, PetOverlayService.ACTION_RELOAD_PETS)
+            renderSnapshot(latestSnapshot)
+        } else {
+            val persisted = buildPersistedSnapshot()
+            latestSnapshot = persisted
+            renderSnapshot(persisted)
         }
     }
 
@@ -1081,118 +1435,141 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun startInAppApkDownload(release: ReleaseInfo) {
-        if (!updateDownloadInProgress.compareAndSet(false, true)) {
-            return
-        }
-        val cancelFlag = AtomicBoolean(false)
-        updateDownloadCancelFlag = cancelFlag
+    private fun handleUpdateIntent(intent: Intent?) {
+        if (intent == null) return
+        val openCard = intent.getBooleanExtra(UpdateDownloadManager.EXTRA_OPEN_UPDATE_CARD, false)
+        val apkPath = intent.getStringExtra(UpdateDownloadManager.EXTRA_INSTALL_APK_PATH)
+        intent.removeExtra(UpdateDownloadManager.EXTRA_OPEN_UPDATE_CARD)
+        intent.removeExtra(UpdateDownloadManager.EXTRA_INSTALL_APK_PATH)
 
-        btnCheckUpdate.visibility = View.GONE
-        layoutUpdateDownload.visibility = View.VISIBLE
-        tvUpdateDownloadTitle.text = "正在下载小咪 v${release.version}"
-        tvUpdateDownloadDetail.text = "正在连接更新服务器…"
-        pbUpdateDownload.isIndeterminate = true
-        pbUpdateDownload.progress = 0
-        btnCancelUpdateDownload.isEnabled = true
-        btnCancelUpdateDownload.alpha = 1f
-        btnCancelUpdateDownload.setOnClickListener {
-            cancelFlag.set(true)
-            btnCancelUpdateDownload.isEnabled = false
-            btnCancelUpdateDownload.alpha = 0.5f
-            tvUpdateDownloadDetail.text = "正在取消下载…"
+        if (openCard) {
+            scrollToUpdateCard()
         }
+        if (!apkPath.isNullOrBlank()) {
+            val apkFile = File(apkPath)
+            if (apkFile.isFile) {
+                lastAutoPromptedApkPath = apkFile.absolutePath
+                installDownloadedApk(apkFile)
+            } else {
+                Toast.makeText(this, "安装包已过期或不存在，请重新检查更新", Toast.LENGTH_SHORT).show()
+                UpdateDownloadManager.resetToIdle(this)
+            }
+        }
+    }
+
+    private fun scrollToUpdateCard() {
         cardSoftwareUpdate.post {
             val rect = android.graphics.Rect(0, 0, cardSoftwareUpdate.width, cardSoftwareUpdate.height)
             cardSoftwareUpdate.requestRectangleOnScreen(rect, false)
         }
+    }
 
-        val updatesDir = File(cacheDir, "updates")
-        Thread(
-            {
-                var lastUiUpdateMs = 0L
-                var speedWindowStartMs = System.currentTimeMillis()
-                var speedWindowStartBytes = -1L
-                var smoothedBps = 0.0
-                try {
-                    val apkFile = UpdateChecker.downloadApkToFile(
-                        release = release,
-                        updatesDir = updatesDir,
-                        cancelled = cancelFlag,
-                        onProgress = { downloaded, total ->
-                            val now = System.currentTimeMillis()
-                            if (speedWindowStartBytes < 0L || downloaded < speedWindowStartBytes) {
-                                speedWindowStartBytes = downloaded
-                                speedWindowStartMs = now
-                            }
-                            val elapsedMs = now - speedWindowStartMs
-                            if (elapsedMs >= 500L) {
-                                val instBps = ((downloaded - speedWindowStartBytes) * 1000.0) / elapsedMs
-                                smoothedBps = if (smoothedBps <= 0.0) instBps else smoothedBps * 0.65 + instBps * 0.35
-                                speedWindowStartBytes = downloaded
-                                speedWindowStartMs = now
-                            }
-                            if (now - lastUiUpdateMs < 120L && downloaded < total) return@downloadApkToFile
-                            lastUiUpdateMs = now
-                            val speedText = when {
-                                smoothedBps >= 1024.0 * 1024.0 -> String.format(" · %.1f MB/s", smoothedBps / (1024.0 * 1024.0))
-                                smoothedBps >= 1024.0 -> String.format(" · %.0f KB/s", smoothedBps / 1024.0)
-                                else -> ""
-                            }
-                            runOnUiThread {
-                                if (isFinishing || isDestroyed) return@runOnUiThread
-                                val dlMb = downloaded / (1024.0 * 1024.0)
-                                if (total > 0L) {
-                                    val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 99)
-                                    val totMb = total / (1024.0 * 1024.0)
-                                    pbUpdateDownload.isIndeterminate = false
-                                    pbUpdateDownload.progress = pct
-                                    tvUpdateDownloadDetail.text = String.format("已下载 %.1f MB / %.1f MB (%d%%)%s", dlMb, totMb, pct, speedText)
-                                } else {
-                                    pbUpdateDownload.isIndeterminate = true
-                                    tvUpdateDownloadDetail.text = String.format("已下载 %.1f MB%s", dlMb, speedText)
-                                }
-                            }
-                        },
-                    )
-                    runOnUiThread {
-                        updateDownloadInProgress.set(false)
-                        updateDownloadCancelFlag = null
-                        hideInlineUpdateDownload()
-                        if (!isFinishing && !isDestroyed) {
-                            installDownloadedApk(apkFile)
-                        }
-                    }
-                } catch (_: UpdateCancelledException) {
-                    runOnUiThread {
-                        updateDownloadInProgress.set(false)
-                        updateDownloadCancelFlag = null
-                        hideInlineUpdateDownload()
-                        if (!isFinishing && !isDestroyed) {
-                            Toast.makeText(this, "已取消更新下载", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                } catch (exc: Exception) {
-                    val errMsg = exc.message?.takeIf { it.isNotBlank() } ?: exc.javaClass.simpleName
-                    runOnUiThread {
-                        updateDownloadInProgress.set(false)
-                        updateDownloadCancelFlag = null
-                        hideInlineUpdateDownload()
-                        if (!isFinishing && !isDestroyed && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
-                            AlertDialog.Builder(this)
-                                .setTitle("应用内下载失败")
-                                .setMessage("下载 v${release.version} 安装包时出现问题：\n$errMsg")
-                                .setPositiveButton("改为浏览器下载") { _, _ ->
-                                    openExternalUrl(release.downloadUrl)
-                                }
-                                .setNegativeButton("关闭", null)
-                                .show()
-                        }
+    private fun startInAppApkDownload(release: ReleaseInfo) {
+        lastCheckedRelease = release
+        lastAutoPromptedApkPath = null
+        val started = UpdateDownloadManager.startDownload(this, release)
+        if (!started && UpdateDownloadManager.isDownloading()) {
+            Toast.makeText(this, "已有更新正在后台下载中…", Toast.LENGTH_SHORT).show()
+        }
+        scrollToUpdateCard()
+    }
+
+    private fun renderUpdateDownloadSnapshot(snapshot: UpdateDownloadSnapshot) {
+        val prevPhase = lastDownloadPhase
+        lastDownloadPhase = snapshot.phase
+
+        when (snapshot.phase) {
+            UpdateDownloadPhase.IDLE -> {
+                hideInlineUpdateDownload()
+            }
+
+            UpdateDownloadPhase.DOWNLOADING -> {
+                btnCheckUpdate.visibility = View.GONE
+                layoutUpdateDownload.visibility = View.VISIBLE
+                tvUpdateDownloadTitle.text = "正在后台下载小咪 v${snapshot.version}"
+                tvUpdateDownloadDetail.text = UpdateDownloadManager.formatProgressDetail(snapshot)
+                pbUpdateDownload.visibility = View.VISIBLE
+                if (snapshot.totalBytes > 0L) {
+                    pbUpdateDownload.isIndeterminate = false
+                    pbUpdateDownload.progress = snapshot.progressPercent.coerceIn(0, 99)
+                } else {
+                    pbUpdateDownload.isIndeterminate = true
+                }
+                btnCancelUpdateDownload.visibility = View.VISIBLE
+                btnCancelUpdateDownload.text = "取消"
+                btnCancelUpdateDownload.isEnabled = true
+                btnCancelUpdateDownload.alpha = 1f
+                btnCancelUpdateDownload.setOnClickListener {
+                    btnCancelUpdateDownload.isEnabled = false
+                    btnCancelUpdateDownload.alpha = 0.5f
+                    tvUpdateDownloadDetail.text = "正在取消下载…"
+                    UpdateDownloadManager.cancelDownload(this)
+                }
+            }
+
+            UpdateDownloadPhase.READY -> {
+                btnCheckUpdate.visibility = View.GONE
+                layoutUpdateDownload.visibility = View.VISIBLE
+                tvUpdateDownloadTitle.text = "下载完成 · v${snapshot.version}"
+                tvUpdateDownloadDetail.text = "安装包已通过 SHA-256 校验，点击下方按钮立即安装"
+                pbUpdateDownload.visibility = View.VISIBLE
+                pbUpdateDownload.isIndeterminate = false
+                pbUpdateDownload.progress = 100
+                btnCancelUpdateDownload.visibility = View.VISIBLE
+                btnCancelUpdateDownload.text = "立即安装 v${snapshot.version}"
+                btnCancelUpdateDownload.isEnabled = true
+                btnCancelUpdateDownload.alpha = 1f
+                btnCancelUpdateDownload.setOnClickListener {
+                    val path = snapshot.apkPath
+                    if (!path.isNullOrBlank()) {
+                        installDownloadedApk(File(path))
+                    } else {
+                        Toast.makeText(this, "安装包路径无效，请重新检查更新", Toast.LENGTH_SHORT).show()
+                        UpdateDownloadManager.resetToIdle(this)
                     }
                 }
-            },
-            "xiaomi-apk-download",
-        ).start()
+                val apkPath = snapshot.apkPath
+                if (prevPhase == UpdateDownloadPhase.DOWNLOADING &&
+                    !apkPath.isNullOrBlank() &&
+                    apkPath != lastAutoPromptedApkPath &&
+                    lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+                ) {
+                    lastAutoPromptedApkPath = apkPath
+                    installDownloadedApk(File(apkPath))
+                }
+            }
+
+            UpdateDownloadPhase.FAILED -> {
+                btnCheckUpdate.visibility = View.VISIBLE
+                layoutUpdateDownload.visibility = View.VISIBLE
+                tvUpdateDownloadTitle.text = "下载 v${snapshot.version} 失败"
+                tvUpdateDownloadDetail.text = snapshot.errorMessage ?: "网络异常，请重试或改用浏览器下载"
+                pbUpdateDownload.visibility = View.GONE
+                btnCancelUpdateDownload.visibility = View.VISIBLE
+                val fallbackRelease = lastCheckedRelease
+                if (fallbackRelease != null && fallbackRelease.version == snapshot.version) {
+                    btnCancelUpdateDownload.text = "浏览器下载"
+                    btnCancelUpdateDownload.setOnClickListener {
+                        UpdateDownloadManager.resetToIdle(this)
+                        openExternalUrl(fallbackRelease.downloadUrl)
+                    }
+                } else {
+                    btnCancelUpdateDownload.text = "关闭"
+                    btnCancelUpdateDownload.setOnClickListener {
+                        UpdateDownloadManager.resetToIdle(this)
+                    }
+                }
+                btnCancelUpdateDownload.isEnabled = true
+                btnCancelUpdateDownload.alpha = 1f
+            }
+
+            UpdateDownloadPhase.CANCELLED -> {
+                hideInlineUpdateDownload()
+                if (prevPhase == UpdateDownloadPhase.DOWNLOADING) {
+                    Toast.makeText(this, "已取消更新下载", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
     }
 
     private fun hideInlineUpdateDownload() {

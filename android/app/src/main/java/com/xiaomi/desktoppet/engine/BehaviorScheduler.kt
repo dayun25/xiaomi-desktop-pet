@@ -53,6 +53,7 @@ class BehaviorScheduler(
         stateName == "walk_left" || stateName == "walk_right" -> randomDuration(WALK_MIN_SEC, WALK_MAX_SEC)
         stateName in PetManifest.EASTER_STATE_NAMES -> randomDuration(REST_MIN_SEC, REST_MAX_SEC)
         stateName == "sleep" -> randomDuration(SLEEP_MIN_SEC, SLEEP_MAX_SEC)
+        stateName == "sulk" -> randomDuration(SULK_MIN_SEC, SULK_MAX_SEC)
         else -> randomDuration(STAND_MIN_SEC, STAND_MAX_SEC)
     }
 
@@ -63,6 +64,8 @@ class BehaviorScheduler(
         petWidthPx: Float? = null,
         minX: Float? = null,
         maxX: Float? = null,
+        dayPeriod: DayPeriod = ContextAwarenessEngine.classifyDayPeriod(),
+        lowBattery: Boolean = false,
     ): LinkedHashMap<String, Float> {
         val isHungry = petState.hunger < HUNGRY_THRESHOLD
         val isHappy = petState.mood >= HAPPY_THRESHOLD
@@ -166,9 +169,27 @@ class BehaviorScheduler(
             }
         }
 
+        if (lowBattery && currentState == "stand" && isAvailable("sulk") && !weights.containsKey("sulk")) {
+            weights["sulk"] = 0.12f
+        }
+
+        val contextAdjusted = ContextAwarenessEngine.adjustBehaviorWeights(weights, dayPeriod)
+        if (lowBattery) {
+            for ((state, weight) in contextAdjusted.entries) {
+                val multiplier = when (state) {
+                    "sleep" -> 1.8f
+                    "sulk" -> 1.5f
+                    "walk_left", "walk_right", "walk" -> 0.5f
+                    "beg" -> 0.6f
+                    else -> 1.0f
+                }
+                contextAdjusted[state] = weight * multiplier
+            }
+        }
+
         // Keep only available states; if rest pose is missing, preserve existing rest fallback.
         val filtered = LinkedHashMap<String, Float>()
-        for ((state, weight) in weights) {
+        for ((state, weight) in contextAdjusted) {
             if (weight > 0f && isAvailable(state)) {
                 filtered[state] = weight
             }
@@ -192,6 +213,8 @@ class BehaviorScheduler(
         minX: Float? = null,
         maxX: Float? = null,
         walkSpeedPxPerSec: Float? = null,
+        dayPeriod: DayPeriod = ContextAwarenessEngine.classifyDayPeriod(),
+        lowBattery: Boolean = false,
     ): BehaviorDecision {
         val isHungry = petState.hunger < HUNGRY_THRESHOLD
         val candidates = candidateWeights(
@@ -201,6 +224,8 @@ class BehaviorScheduler(
             petWidthPx = petWidthPx,
             minX = minX,
             maxX = maxX,
+            dayPeriod = dayPeriod,
+            lowBattery = lowBattery,
         )
 
         val totalWeight = candidates.values.sum().coerceAtLeast(0.0001f)
@@ -315,6 +340,8 @@ class BehaviorScheduler(
         const val REST_MAX_SEC = 300.0f
         const val SLEEP_MIN_SEC = 180.0f
         const val SLEEP_MAX_SEC = 420.0f
+        const val SULK_MIN_SEC = 4.0f
+        const val SULK_MAX_SEC = 8.0f
 
         const val HIGH_FALL_THRESHOLD_DP = 260.0f
         const val HIGH_FALL_SULK_PROBABILITY = 0.30f

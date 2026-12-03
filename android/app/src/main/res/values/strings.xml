@@ -25,6 +25,8 @@
     <string name="badge_ready">已就绪</string>
 
     <string name="section_cats">猫咪管理中心</string>
+    <string name="section_companion_diary">📔 陪伴日记 &amp; 小饰品</string>
+    <string name="btn_import_pet_zip">📦 导入宠物包 (.zip)</string>
     <string name="section_tools">陪伴小工具</string>
     <string name="section_display">显示与打扰设置</string>
     <string name="section_update">软件更新</string>

@@ -15,6 +15,7 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import com.xiaomi.desktoppet.engine.CompanionStatsEngine
 import com.xiaomi.desktoppet.engine.HeartParticle
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -41,8 +42,21 @@ class PetOverlayView(
     private val heartPath = Path()
     private val srcRect = Rect()
     private val dstRect = RectF()
+    private val accessoryRenderer = AccessoryRenderer()
+
+    var accessoryId: String = "none"
+        set(value) {
+            val normalized = CompanionStatsEngine.getAccessorySpec(value).id
+            if (field != normalized) {
+                field = normalized
+                invalidate()
+            }
+        }
 
     private var currentBitmap: Bitmap? = null
+    private var currentPoseName: String = "stand"
+    private var isFacingRight: Boolean = true
+    private var fadeGeneration: Long = 0L
     private var anchorOffsetX: Float = 0f
     private var anchorOffsetY: Float = 0f
     private var drawWidthPx: Int = 0
@@ -81,6 +95,67 @@ class PetOverlayView(
         listener.onSingleTap()
     }
 
+    fun setAccessory(id: String) {
+        accessoryId = id
+    }
+
+    fun fadeIn(durationMs: Long = 150L) {
+        val safeDuration = durationMs.coerceAtLeast(0L)
+        val token = ++fadeGeneration
+        animate().cancel()
+        animate().setListener(null)
+        if (visibility != VISIBLE) {
+            visibility = VISIBLE
+            alpha = 0f
+        } else if (alpha >= 0.99f) {
+            alpha = 0f
+        }
+        if (safeDuration == 0L) {
+            alpha = 1f
+            return
+        }
+        animate()
+            .alpha(1f)
+            .setDuration(safeDuration)
+            .withEndAction {
+                if (fadeGeneration == token) {
+                    alpha = 1f
+                }
+            }
+            .start()
+    }
+
+    fun fadeOut(durationMs: Long = 150L, onEnd: (() -> Unit)? = null) {
+        val safeDuration = durationMs.coerceAtLeast(0L)
+        val token = ++fadeGeneration
+        animate().cancel()
+        animate().setListener(null)
+        if (safeDuration == 0L || alpha <= 0.01f) {
+            alpha = 0f
+            onEnd?.invoke()
+            return
+        }
+        var invoked = false
+        animate()
+            .alpha(0f)
+            .setDuration(safeDuration)
+            .withEndAction {
+                if (!invoked && fadeGeneration == token) {
+                    invoked = true
+                    alpha = 0f
+                    onEnd?.invoke()
+                }
+            }
+            .start()
+    }
+
+    override fun onDetachedFromWindow() {
+        fadeGeneration++
+        animate().cancel()
+        animate().setListener(null)
+        super.onDetachedFromWindow()
+    }
+
     fun updateFrame(
         bitmap: Bitmap?,
         anchorOffsetXPx: Float,
@@ -97,8 +172,12 @@ class PetOverlayView(
         pivotFractionY: Float = 0.5f,
         hideClipProgress: Float = if (edgeClipped) 1f else 0f,
         flipHorizontal: Boolean = false,
+        poseName: String = currentPoseName,
+        facingRight: Boolean = isFacingRight,
     ) {
         currentBitmap = bitmap
+        currentPoseName = poseName
+        isFacingRight = facingRight
         anchorOffsetX = anchorOffsetXPx
         anchorOffsetY = anchorOffsetYPx
         drawWidthPx = targetDrawWidthPx
@@ -165,9 +244,15 @@ class PetOverlayView(
                     canvas.rotate(totalRotation, pivotX, pivotY)
                 }
                 canvas.drawBitmap(bmp, srcRect, dstRect, bitmapPaint)
+                if (accessoryId != "none") {
+                    accessoryRenderer.draw(canvas, accessoryId, dstRect, currentPoseName, isFacingRight)
+                }
                 canvas.restore()
             } else {
                 canvas.drawBitmap(bmp, srcRect, dstRect, bitmapPaint)
+                if (accessoryId != "none") {
+                    accessoryRenderer.draw(canvas, accessoryId, dstRect, currentPoseName, isFacingRight)
+                }
             }
         }
 

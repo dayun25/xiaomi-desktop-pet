@@ -1145,7 +1145,14 @@ def test_real_edge_peek_ears_intact_and_wall_flush_on_both_cats(qapp: QApplicati
                     clipped_pixels = 0
                     wall_opaque_rows = 0
                     w_px, h_px = raw_img.width(), raw_img.height()
-                    wall_col = 0 if anchor == ANCHOR_LEFT_EDGE else (w_px - 1)
+                    wall_col = (
+                        avail.left() - win.x()
+                        if anchor == ANCHOR_LEFT_EDGE
+                        else (avail.left() + avail.width() - 1) - win.x()
+                    )
+                    assert 0 <= wall_col < w_px, (
+                        f"{pet_id} {anchor}: physical screen edge col {wall_col} outside window [0, {w_px})"
+                    )
                     for y in range(h_px):
                         if masked_img.pixelColor(wall_col, y).alpha() >= 128:
                             wall_opaque_rows += 1

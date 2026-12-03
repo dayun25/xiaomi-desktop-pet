@@ -279,7 +279,7 @@
         0
       ],
       "move_vx": 0.0,
-      "display_scale": 1.0
+      "display_scale": 0.74
     },
     "edge_peek_left": {
       "label": "右侧扒边探头",
@@ -300,7 +300,7 @@
         0
       ],
       "move_vx": 0.0,
-      "display_scale": 1.0
+      "display_scale": 0.74
     },
     "groom": {
       "label": "舔毛洗脸",

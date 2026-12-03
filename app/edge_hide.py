@@ -295,6 +295,7 @@ def compute_edge_hide_placement(
     min_exposed_px: int = 24,
     current_window_y: int | None = None,
     use_dedicated_peek_sprite: bool = False,
+    draw_rect: tuple[float, float, float, float] | None = None,
 ) -> EdgeHidePlacement:
     """Compute window coordinates and tight visible-body local mask for an edge or corner anchor."""
     if anchor not in ALL_ANCHORS:
@@ -304,10 +305,20 @@ def compute_edge_hide_placement(
     w_px = max(1, int(win_w))
     h_px = max(1, int(win_h))
 
-    body_left = w_px * max(0.0, min(1.0, body_metrics.left_frac))
-    body_right = w_px * max(body_metrics.left_frac, min(1.0, body_metrics.right_frac))
-    body_top = h_px * max(0.0, min(1.0, body_metrics.top_frac))
-    body_bottom = h_px * max(body_metrics.top_frac, min(1.0, body_metrics.bottom_frac))
+    if draw_rect is not None:
+        dx, dy, dw, dh = (
+            float(draw_rect[0]),
+            float(draw_rect[1]),
+            max(1.0, float(draw_rect[2])),
+            max(1.0, float(draw_rect[3])),
+        )
+    else:
+        dx, dy, dw, dh = 0.0, 0.0, float(w_px), float(h_px)
+
+    body_left = dx + dw * max(0.0, min(1.0, body_metrics.left_frac))
+    body_right = dx + dw * max(body_metrics.left_frac, min(1.0, body_metrics.right_frac))
+    body_top = dy + dh * max(0.0, min(1.0, body_metrics.top_frac))
+    body_bottom = dy + dh * max(body_metrics.top_frac, min(1.0, body_metrics.bottom_frac))
     body_w = max(1.0, body_right - body_left)
 
     # Vertical placement: keep visible body within avail_rect (above taskbar / Dock).
@@ -368,10 +379,10 @@ def compute_edge_hide_placement(
     tilt_deg = peek_tilt_degrees(anchor, 1.0) if (peek and anchor in EDGE_ANCHORS) else 0.0
     pivot = peek_tilt_pivot_local(
         anchor,
-        draw_x=0.0,
-        draw_y=0.0,
-        draw_w=float(w_px),
-        draw_h=float(h_px),
+        draw_x=dx,
+        draw_y=dy,
+        draw_w=dw,
+        draw_h=dh,
         body_metrics=body_metrics,
         use_dedicated_peek_sprite=use_dedicated_peek_sprite,
     )
@@ -384,6 +395,7 @@ def compute_edge_hide_placement(
         body_metrics=body_metrics,
         tilt_degrees=tilt_deg,
         pivot_local=pivot,
+        draw_rect=(dx, dy, dw, dh),
     )
 
     return EdgeHidePlacement(

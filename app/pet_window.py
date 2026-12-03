@@ -1129,6 +1129,17 @@ class PetWindow(QWidget):
         else:
             w, h = win_size
         metrics = get_manifest_silhouette(self.manifest, state_name)
+        spec = self.manifest.states.get(state_name, self._current_spec)
+        logical_w, logical_h = self.render_size(spec)
+        draw_rect: tuple[float, float, float, float] | None = None
+        if logical_w > 0 and logical_h > 0:
+            off_x, off_y = spec.anchor_offset
+            draw_x = (w - logical_w) // 2 + round(off_x * self._scale)
+            top = h - logical_h
+            if spec.name in ("drag", "fall"):
+                top //= 2
+            draw_y = top + round(off_y * self._scale)
+            draw_rect = (float(draw_x), float(draw_y), float(logical_w), float(logical_h))
         return compute_edge_hide_placement(
             anchor,
             avail_rect=avail_tuple,
@@ -1139,6 +1150,7 @@ class PetWindow(QWidget):
             peek=peek,
             current_window_y=current_window_y if anchor in EDGE_ANCHORS else None,
             use_dedicated_peek_sprite=use_dedicated,
+            draw_rect=draw_rect,
         )
 
     def _current_peek_tilt_pivot(

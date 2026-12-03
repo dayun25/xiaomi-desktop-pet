@@ -6,12 +6,12 @@
 
 👉 **[前往 Releases 下载页（查看全部历史版本）](https://github.com/dayun25/xiaomi-desktop-pet/releases)** · **[最新版直达（Latest）](https://github.com/dayun25/xiaomi-desktop-pet/releases/latest)**
 
-| 适用设备 | 最新版直链（`v1.3.5`） | 体积 | 首次启动 / 升级方式 |
+| 适用设备 | 最新版直链（`v1.3.6`） | 体积 | 首次启动 / 升级方式 |
 | :--- | :--- | :---: | :--- |
-| **Android 手机（双猫悬浮版）** | [XiaoMi-Pet-v1.3.5-Android.apk](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.3.5/XiaoMi-Pet-v1.3.5-Android.apk) | 16.4 MB | 直接安装（与历史版本同签名，可直接覆盖更新保留数据）→ 开启「悬浮窗权限」→ 召唤小咪与小灰；内置全屏透明悬浮逗猫层（按体型比例限制最大跳高 + 蓄力起跳扑抓/可躲避）与应用内一键自动下载更新 |
-| **Windows 电脑** | [XiaoMi-Pet-v1.3.5-Windows-x64.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.3.5/XiaoMi-Pet-v1.3.5-Windows-x64.zip) | 47.9 MB | 全部解压缩 → 双击 `小咪.exe`（后续升级支持应用内一键自动下载、SHA-256 校验并无缝重启更新） |
-| **Mac（Apple M1–M4 芯片）** | [XiaoMi-Pet-v1.3.5-macOS-AppleSilicon.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.3.5/XiaoMi-Pet-v1.3.5-macOS-AppleSilicon.zip) | 41.4 MB | 首次解压后右键 `首次点我启动小咪.command` 点「打开」并拖入应用程序；后续升级直接应用内一键自动替换重启，免重复解除拦截 |
-| **Mac（Intel 芯片）** | [XiaoMi-Pet-v1.3.5-macOS-Intel.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.3.5/XiaoMi-Pet-v1.3.5-macOS-Intel.zip) | 44.4 MB | 同上 |
+| **Android 手机（双猫悬浮版）** | [XiaoMi-Pet-v1.3.6-Android.apk](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.3.6/XiaoMi-Pet-v1.3.6-Android.apk) | 16.4 MB | 直接安装（与历史版本同签名，可直接覆盖更新保留数据）→ 开启「悬浮窗权限」→ 召唤小咪与小灰；卡片内嵌下载进度与实时网速，支持 60s 弱网超时保护与 HTTP Range 断点续传 |
+| **Windows 电脑** | [XiaoMi-Pet-v1.3.6-Windows-x64.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.3.6/XiaoMi-Pet-v1.3.6-Windows-x64.zip) | 47.9 MB | 全部解压缩 → 双击 `小咪.exe`（支持应用内一键自动下载、60s 断点续传、SHA-256 校验并无缝重启更新） |
+| **Mac（Apple M1–M4 芯片）** | [XiaoMi-Pet-v1.3.6-macOS-AppleSilicon.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.3.6/XiaoMi-Pet-v1.3.6-macOS-AppleSilicon.zip) | 41.6 MB | 首次解压后右键 `首次点我启动小咪.command` 点「打开」并拖入应用程序；后续升级直接应用内一键断点续传自动替换重启，免重复解除拦截 |
+| **Mac（Intel 芯片）** | [XiaoMi-Pet-v1.3.6-macOS-Intel.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.3.6/XiaoMi-Pet-v1.3.6-macOS-Intel.zip) | 44.4 MB | 同上 |
 
 > 💡 无法直连 GitHub 时，请直接访问 [发布页（同源镜像直链）](https://dayun25.github.io/xiaomi-desktop-pet/) 下载全部四端安装包。
 

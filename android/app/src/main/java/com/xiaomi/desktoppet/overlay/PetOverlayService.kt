@@ -876,7 +876,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
 
                 is SocialCommand.StopAndPose -> {
                     val c = controllers[cmd.petId] ?: continue
-                    if (!c.overlayAttached || c.isDragging) continue
+                    if (!c.overlayAttached || c.isDragging || c.hideStage != HideStage.NONE) continue
                     c.socialSpeedFactor = 1.0f
                     c.walkTargetX = null
                     val stillControlled = socialCoordinator.isControlledFollower(cmd.petId)
@@ -1643,6 +1643,8 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             if (!overlayAttached || isDragging || currentStateName == "fall") return@Runnable
             if (appConfig.lowDisturbanceMode) {
                 settleForDndNow()
+            } else if (hideStage != HideStage.NONE && hideAnchor != null) {
+                enterHide(hideAnchor!!, hideStage, persist = false)
             } else {
                 setState("stand")
             }
@@ -2111,6 +2113,8 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                         if (!returnTimerActive) {
                             if (appConfig.lowDisturbanceMode) {
                                 settleForDndNow()
+                            } else if (hideStage != HideStage.NONE && hideAnchor != null) {
+                                enterHide(hideAnchor!!, hideStage, persist = false)
                             } else {
                                 setState("stand")
                             }
@@ -2855,6 +2859,91 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 } else {
                     (bounds.right - fullW).coerceAtLeast(bounds.left).toFloat()
                 }
+                val isDedicatedSidePeek =
+                    (slideAnchor == HideAnchor.LEFT_EDGE && currentStateName == "edge_peek_right") ||
+                        (slideAnchor == HideAnchor.RIGHT_EDGE && currentStateName == "edge_peek_left")
+
+                if (isDedicatedSidePeek) {
+                    // Slide smoothly down along the screen wall while still in the flush edge_peek pose,
+                    // then expand cleanly to full unclipped width at ground level and walk inward.
+                    val hideBounds = computeHideBoundsFor(slideAnchor, bounds)
+                    val peekMetrics = computeMetricsFor(currentSpec, instanceConfig.scalePercent)
+                    currentMetrics = peekMetrics
+                    val peekLayout = EdgeHideController.computeLayout(
+                        anchor = slideAnchor,
+                        stage = HideStage.PEEKING,
+                        fullWidth = peekMetrics.windowWidthPx,
+                        fullHeight = peekMetrics.windowHeightPx,
+                        currentY = ry,
+                        safeBounds = hideBounds,
+                        minExposedPx = minExposedWidthPx(),
+                        availableStates = manifest.states.keys,
+                        currentX = params.x,
+                    )
+                    activeHideTransition = HideTransition(
+                        startTimeMs = SystemClock.elapsedRealtime(),
+                        durationMs = smoothSlideDownMs ?: EdgeHideController.HIDE_PEEK_ANIM_MS,
+                        fromX = fromX,
+                        fromY = fromY,
+                        fromWidth = fromW,
+                        fromHeight = fromH,
+                        fromClipOffsetX = fromClipX,
+                        fromClipOffsetY = fromClipY,
+                        fromClipProgress = fromProgress,
+                        fromBaseRotationDegrees = fromBaseRot,
+                        fromTiltDegrees = fromTilt,
+                        toX = peekLayout.windowX.toFloat(),
+                        toY = peekLayout.windowY.toFloat(),
+                        toWidth = peekLayout.windowWidth,
+                        toHeight = peekLayout.windowHeight,
+                        toClipOffsetX = peekLayout.clipOffsetX,
+                        toClipOffsetY = peekLayout.clipOffsetY,
+                        toClipProgress = 1f,
+                        toBaseRotationDegrees = 0f,
+                        toTiltDegrees = 0f,
+                        useInOutEase = smoothSlideDownMs != null,
+                        onComplete = {
+                            currentSpec = standSpec
+                            currentStateName = "stand"
+                            currentMetrics = computeMetricsFor(standSpec, instanceConfig.scalePercent)
+                            currentClipOffsetX = 0f
+                            currentClipOffsetY = 0f
+                            currentHideClipProgress = 0f
+                            currentBaseRotationDegrees = 0f
+                            currentTiltDegrees = 0f
+                            params.width = fullW
+                            params.height = fullH
+                            params.x = edgeX.roundToInt()
+                            params.y = ry
+                            physics.setPosition(edgeX, ry.toFloat())
+                            try {
+                                windowManager.updateViewLayout(view, params)
+                            } catch (_: Exception) {
+                            }
+                            val inwardTargetX = if (slideAnchor.isLeftSide) {
+                                maxOf(rx.toFloat(), edgeX + minOf(fullW * 0.45f, 64f * density))
+                                    .coerceIn(bounds.left.toFloat(), maxOf(bounds.left, bounds.right - fullW).toFloat())
+                            } else {
+                                minOf(rx.toFloat(), edgeX - minOf(fullW * 0.45f, 64f * density))
+                                    .coerceIn(bounds.left.toFloat(), maxOf(bounds.left, bounds.right - fullW).toFloat())
+                            }
+                            if (abs(inwardTargetX - edgeX) > 12f) {
+                                recallWalkActive = true
+                                recallAnnouncePending = announce
+                                val walkState = if (inwardTargetX > edgeX) "walk_right" else "walk_left"
+                                setState(stateName = walkState, walkTargetX = inwardTargetX)
+                            } else {
+                                setState(
+                                    stateName = "stand",
+                                    bubbleText = if (announce) scheduler.pickLine("recall") else null,
+                                )
+                            }
+                        },
+                    )
+                    renderCurrentFrame()
+                    syncMotionLoop()
+                    return
+                }
 
                 currentSpec = standSpec
                 currentStateName = "stand"
@@ -3041,7 +3130,70 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
 
         // ---- Interactions ----
 
+        private fun exitHideImmediatelyForInteraction(targetStateName: String) {
+            val needsExit = hideStage != HideStage.NONE ||
+                activeHideTransition != null ||
+                currentHideClipProgress > 0.001f ||
+                abs(currentBaseRotationDegrees) > 0.01f ||
+                abs(currentTiltDegrees) > 0.01f
+            if (!needsExit) return
+
+            val view = petView ?: return
+            val params = petParams ?: return
+            val prevAnchor = hideAnchor
+
+            cancelDndTimers()
+            cancelKeyboardLingerReturn()
+            activeHideTransition = null
+            pendingHideAnchor = null
+            pendingHidePersist = false
+            pendingHidePoseOverride = null
+            recallWalkActive = false
+            recallAnnouncePending = false
+            keyboardAutoDodged = false
+            preKeyboardHideAnchor = null
+            preKeyboardPosX = null
+            hideStage = HideStage.NONE
+            hideAnchor = null
+            currentHideLayout = null
+            currentClipOffsetX = 0f
+            currentClipOffsetY = 0f
+            currentHideClipProgress = 0f
+            currentBaseRotationDegrees = 0f
+            currentTiltDegrees = 0f
+
+            val targetSpec = manifest.resolveState(targetStateName)
+            val nextMetrics = computeMetricsFor(targetSpec, instanceConfig.scalePercent)
+            currentMetrics = nextMetrics
+            val bounds = computeScreenBounds()
+            val (rx, ry) = EdgeHideController.computeRecallPosition(
+                anchor = prevAnchor,
+                fullWidth = nextMetrics.windowWidthPx,
+                fullHeight = nextMetrics.windowHeightPx,
+                safeBounds = bounds,
+                marginPx = (18f * density).roundToInt(),
+                slotIndex = slotIndex,
+                currentX = params.x,
+            )
+            params.width = nextMetrics.windowWidthPx
+            params.height = nextMetrics.windowHeightPx
+            params.x = rx
+            params.y = ry
+            physics.setPosition(rx.toFloat(), ry.toFloat())
+            try {
+                windowManager.updateViewLayout(view, params)
+            } catch (_: Exception) {
+            }
+            instanceConfig = instanceConfig.copy(
+                lastPosX = rx,
+                lastPosY = ry,
+                hideAnchor = null,
+            )
+            persistAppConfig()
+        }
+
         fun pat() {
+            exitHideImmediatelyForInteraction("patpat")
             pendingHideAnchor = null
             recallWalkActive = false
             val bounds = computeScreenBounds()
@@ -3069,6 +3221,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
 
         fun feed(snackType: String) {
             if (!overlayAttached) return
+            exitHideImmediatelyForInteraction("feed")
             val (amount, lineKey) = when (snackType) {
                 "treat" -> 26 to "feed_treat"
                 "cucumber" -> 14 to "feed_cucumber"
@@ -3096,6 +3249,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             } else {
                 scheduler.chooseEasterEgg()
             }
+            exitHideImmediatelyForInteraction(chosen)
             setState(
                 stateName = chosen,
                 bubbleText = line,
@@ -3106,6 +3260,9 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
 
         fun triggerPose(stateKey: String) {
             if (!overlayAttached) return
+            if (!stateKey.startsWith("edge_peek_")) {
+                exitHideImmediatelyForInteraction(stateKey)
+            }
             when (stateKey) {
                 "easter_pillow", "easter_sploot", "easter_belly" -> triggerEasterEgg(stateKey)
                 "sulk" -> setState(

@@ -1177,6 +1177,32 @@ def test_real_edge_peek_ears_intact_and_wall_flush_on_both_cats(qapp: QApplicati
                     assert wall_opaque_rows >= 30, (
                         f"{pet_id} {anchor} frame={frame_idx}: wall edge gap (only {wall_opaque_rows} flush rows)"
                     )
+
+            # Interacting (feed / pat / easter / pose) while edge-hidden must clear edge hide & clip mask
+            # so full-body animations never get sliced vertically inside the narrow edge_peek region.
+            win.hide_at_anchor(ANCHOR_RIGHT_EDGE, persist=False, animate=False)
+            assert win.is_edge_hidden
+            win.feed("fish")
+            assert not win.is_edge_hidden
+            assert win.hide_anchor is None
+            assert win.mask().isEmpty()
+            assert win._current_state_name == "feed"
+
+            win.hide_at_anchor(ANCHOR_LEFT_EDGE, persist=False, animate=False)
+            assert win.is_edge_hidden
+            win.pat()
+            assert not win.is_edge_hidden
+            assert win.hide_anchor is None
+            assert win.mask().isEmpty()
+            assert win._current_state_name == "patpat"
+
+            win.hide_at_anchor(ANCHOR_RIGHT_EDGE, persist=False, animate=False)
+            assert win.is_edge_hidden
+            win.trigger_easter_egg("easter_belly")
+            assert not win.is_edge_hidden
+            assert win.hide_anchor is None
+            assert win.mask().isEmpty()
+            assert win._current_state_name == "easter_belly"
     finally:
         manager.cleanup()
 

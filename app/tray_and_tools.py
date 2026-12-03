@@ -721,6 +721,8 @@ class TrayAndMenuController(QObject):
     def _trigger_pose(self, state_key: str) -> None:
         target = self._target_window()
         target.user_interacted.emit("pose")
+        if not state_key.startswith("edge_peek_"):
+            target.exit_hide_for_interaction()
         if state_key in ("easter_pillow", "easter_sploot", "easter_belly"):
             target.trigger_easter_egg(state_key)
         elif state_key == "sulk":

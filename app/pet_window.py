@@ -1788,6 +1788,10 @@ class PetWindow(QWidget):
                     if not self._return_timer.isActive():
                         if self._low_disturbance:
                             self._settle_for_low_disturbance()
+                        elif self._hide_anchor is not None:
+                            target_state, _ = self._edge_hide_state_for(self._hide_anchor)
+                            self.set_state(target_state)
+                            self._reapply_hide_placement()
                         else:
                             self.set_state("stand")
                         return
@@ -1825,8 +1829,14 @@ class PetWindow(QWidget):
         self._sync_motion_timer()
         self.update()
 
+    def exit_hide_for_interaction(self) -> None:
+        """Exit edge/corner hide clipping cleanly before playing a full-body interaction pose."""
+        if self._hide_anchor is not None:
+            self.recall_from_hide(emit_interaction=False, animate=False)
+
     def pat(self) -> None:
         """Handle a gentle head pat interaction."""
+        self.exit_hide_for_interaction()
         self._cancel_hide_transition()
         self.pet_state.pat()
         self.save_state()
@@ -1839,6 +1849,7 @@ class PetWindow(QWidget):
 
     def feed(self, snack_type: str = "fish") -> None:
         """Feed XiaoMi dried fish or cat treat."""
+        self.exit_hide_for_interaction()
         self._cancel_recall_transition()
         if snack_type == "treat":
             amount = 26
@@ -1859,6 +1870,7 @@ class PetWindow(QWidget):
 
     def trigger_easter_egg(self, state_name: str | None = None) -> str:
         """Trigger a specific or random real-photo easter egg posture."""
+        self.exit_hide_for_interaction()
         self._cancel_recall_transition()
         if state_name is not None:
             chosen = state_name

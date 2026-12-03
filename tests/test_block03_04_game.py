@@ -773,6 +773,53 @@ def test_pounce_selects_multiple_side_profile_styles_and_advances_frames_across_
     assert first_jump_frames == sorted(first_jump_frames)
 
 
+def test_pounce_height_scales_with_target_height_and_cat_body_size() -> None:
+    """Jump height follows cursor altitude within reach, and scales max jump ceiling by cat body size (tiny cat falls short & sulks)."""
+    avail = (0, 0, 1920, 1040)
+
+    def run_jump(scale: float, target_y: float) -> tuple[float, bool, bool]:
+        size = max(24, round(256 * scale))
+        ground_y = float(1040 - size)
+        clock = FakeClock(1200.0)
+        win = FakePetWindow(x=500.0, y=ground_y, width=size, height=size, scale=scale)
+        ctrl = MouseChaseController(
+            win,
+            cursor_hold=WinCursorHold(backend=FakeWin32Backend(), enabled=False),
+            clock=clock,
+        )
+        assert ctrl.start() is True
+        target = (500.0 + size * 0.85, target_y)
+        max_rise = 0.0
+        caught = False
+        missed = False
+        for _ in range(180):
+            clock.advance(0.02)
+            res = ctrl.step(0.02, target, avail_rect=avail, screen_dpr=1.0, window_is_foreground=True)
+            max_rise = max(max_rise, ground_y - win._pos_y)
+            if res["action"] == "caught_midair":
+                caught = True
+                break
+            if res["action"] == "pounce_missed":
+                missed = True
+                break
+        return max_rise, caught, missed
+
+    # 1. Same cat (0.72): lower cursor -> lower jump arc; higher cursor -> higher jump arc
+    low_rise, low_caught, _ = run_jump(0.72, target_y=700.0)
+    high_rise, high_caught, _ = run_jump(0.72, target_y=440.0)
+    assert low_caught is True and high_caught is True
+    assert high_rise > low_rise + 140.0
+
+    # 2. Same high cursor (target_y=440): tiny cat (0.30, ~77px) hits body-size cap, cannot reach, misses & sulks; big cat (0.90) catches it!
+    tiny_rise, tiny_caught, tiny_missed = run_jump(0.30, target_y=440.0)
+    big_rise, big_caught, _ = run_jump(0.90, target_y=440.0)
+    assert tiny_caught is False
+    assert tiny_missed is True
+    assert tiny_rise <= 77 * 3.8 + 20.0
+    assert big_caught is True
+    assert big_rise > tiny_rise + 150.0
+
+
 def test_refuses_to_start_when_low_disturbance_zero_scale_or_hidden() -> None:
     win_dnd = FakePetWindow(low_disturbance_mode=True)
     ctrl_dnd = MouseChaseController(win_dnd)

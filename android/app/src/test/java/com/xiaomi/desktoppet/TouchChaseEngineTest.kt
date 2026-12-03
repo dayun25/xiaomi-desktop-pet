@@ -235,4 +235,46 @@ class TouchChaseEngineTest {
         assertTrue("Expected progress to start low", firstJumpProgress.first() < 0.25f)
         assertTrue("Expected progress to advance near end", firstJumpProgress.last() > 0.70f)
     }
+
+    @Test
+    fun pounceHeightFollowsFingertipAltitudeAndCapsByCatBodySize() {
+        fun simulateJump(catSizePx: Float, targetY: Float): Triple<Float, Boolean, Boolean> {
+            val engine = TouchChaseEngine(density = 2f, rng = Random(5))
+            engine.configureArena(1080f, 1400f, catSizePx, catSizePx, 40f, resetCatPosition = true)
+            val groundY = engine.groundCatY
+            val targetX = engine.snapshot().catX + catSizePx * 0.85f
+            engine.onFingerDownOrMove(targetX, targetY)
+
+            var maxRise = 0f
+            var caught = false
+            var missed = false
+            for (i in 0 until 200) {
+                val st = engine.step(0.02f)
+                maxRise = maxOf(maxRise, groundY - st.catY)
+                if (st.phase == TouchChasePhase.HOLDING) {
+                    caught = true
+                    break
+                }
+                if (st.phase == TouchChasePhase.MISSED) {
+                    missed = true
+                    break
+                }
+            }
+            return Triple(maxRise, caught, missed)
+        }
+
+        // 1. Same cat (220px): lower fingertip -> lower jump; higher fingertip -> higher jump
+        val (lowRise, lowCaught, _) = simulateJump(220f, 900f)
+        val (highRise, highCaught, _) = simulateJump(220f, 620f)
+        assertTrue("Expected catch on low target", lowCaught)
+        assertTrue("Expected catch on high target", highCaught)
+        assertTrue("Higher fingertip must produce higher jump ($highRise vs $lowRise)", highRise > lowRise + 150f)
+
+        // 2. Same high fingertip (620f): tiny cat (80px) leaps to its max cap (~304px), falls short & sulks; big cat (220px) catches!
+        val (tinyRise, tinyCaught, tinyMissed) = simulateJump(80f, 620f)
+        assertTrue("Tiny cat should not catch unreachable high target", !tinyCaught)
+        assertTrue("Tiny cat should land in MISSED sulk after trying its best", tinyMissed)
+        assertTrue("Tiny cat jump rise ($tinyRise) must stay within body-size cap", tinyRise <= 80f * TouchChaseEngine.MAX_POUNCE_HEIGHT_FACTOR + 20f)
+        assertTrue("Big cat must jump much higher than tiny cat", highRise > tinyRise + 150f)
+    }
 }

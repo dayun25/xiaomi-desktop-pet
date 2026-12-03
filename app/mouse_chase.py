@@ -41,6 +41,7 @@ DEFAULT_POUNCE_GRAVITY_PX_PER_SEC2 = 2200.0
 DEFAULT_MISSED_DURATION_SEC = 0.85
 DEFAULT_POUNCE_COOLDOWN_SEC = 0.35
 DEFAULT_POUNCE_LAUNCH_HORIZ_FACTOR = 1.25
+DEFAULT_MAX_POUNCE_HEIGHT_FACTOR = 3.8
 
 _MIN_HIT_RADIUS_PX = 8.0
 _MAX_HIT_RADIUS_PX = 14.0
@@ -1045,12 +1046,21 @@ class MouseChaseController:
                     paw_anchor_frac=self._paw_anchor_frac,
                 )
                 gravity = DEFAULT_POUNCE_GRAVITY_PX_PER_SEC2
-                peak_paw_y = max(float(ay) + wh * 0.12, min(paw_y, aim_y) - 38.0)
-                h_up = max(48.0, paw_y - peak_paw_y)
-                h_down = max(10.0, aim_y - peak_paw_y)
+                apex_clearance = max(12.0, wh * 0.20)
+                min_h_up = max(20.0, wh * 0.26)
+                max_jump_h = max(min_h_up, wh * DEFAULT_MAX_POUNCE_HEIGHT_FACTOR)
+                desired_peak_paw_y = max(float(ay) + wh * 0.12, min(paw_y, aim_y) - apex_clearance)
+                h_up = max(min_h_up, min(max_jump_h, paw_y - desired_peak_paw_y))
+                actual_peak_paw_y = paw_y - h_up
                 vy = -math.sqrt(2.0 * gravity * h_up)
-                t_to_aim = (-vy / gravity) + math.sqrt(2.0 * h_down / gravity)
-                vx = max(-960.0, min(960.0, (aim_x - paw_x) / max(0.16, t_to_aim)))
+                if aim_y < actual_peak_paw_y:
+                    # Target is above this cat's body-size max jump height: peak directly under target!
+                    t_to_aim = -vy / gravity
+                else:
+                    h_down = max(8.0, aim_y - actual_peak_paw_y)
+                    t_to_aim = (-vy / gravity) + math.sqrt(2.0 * h_down / gravity)
+                max_vx = max(340.0, min(1100.0, wh * 5.2))
+                vx = max(-max_vx, min(max_vx, (aim_x - paw_x) / max(0.16, t_to_aim)))
 
                 self._phase = "pouncing"
                 self._pounce_started_at = current_time
@@ -1314,7 +1324,7 @@ class MouseChaseController:
             }
 
         # Cursor is above ground reach: stalk horizontally into launch zone, then crouch & pounce!
-        launch_horiz = max(ww * DEFAULT_POUNCE_LAUNCH_HORIZ_FACTOR, 220.0)
+        launch_horiz = max(ww * DEFAULT_POUNCE_LAUNCH_HORIZ_FACTOR, min(220.0, wh * 1.20))
         dx_center = cx - center_x
         if abs(dx_center) > launch_horiz:
             walk_state = "walk_right" if dx_center > 0 else "walk_left"

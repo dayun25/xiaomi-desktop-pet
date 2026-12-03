@@ -518,13 +518,22 @@ class TouchChaseEngine(
 
         val (pawX, pawY) = pawTipPosition()
         val g = pounceGravityPx
-        val peakPawY = maxOf(topPaddingPx + catHeight * 0.20f, minOf(pawY, ty) - 24f * density)
-        val hUp = (pawY - peakPawY).coerceAtLeast(36f * density)
-        val hDown = (ty - peakPawY).coerceAtLeast(8f * density)
+        val apexClearance = maxOf(10f * density, catHeight * 0.20f)
+        val minHUp = maxOf(18f * density, catHeight * 0.26f)
+        val maxJumpH = maxOf(minHUp, catHeight * MAX_POUNCE_HEIGHT_FACTOR)
+        val desiredPeakPawY = maxOf(topPaddingPx + catHeight * 0.20f, minOf(pawY, ty) - apexClearance)
+        val hUp = (pawY - desiredPeakPawY).coerceIn(minHUp, maxJumpH)
+        val actualPeakPawY = pawY - hUp
 
         velY = -sqrt(2f * g * hUp)
-        val tToAim = (-velY / g) + sqrt(2f * hDown / g)
-        val maxVx = 560f * density.coerceAtLeast(1f)
+        val tToAim = if (ty < actualPeakPawY) {
+            // Target is higher than this cat's body-size jump limit: peak right beneath it!
+            -velY / g
+        } else {
+            val hDown = (ty - actualPeakPawY).coerceAtLeast(8f * density)
+            (-velY / g) + sqrt(2f * hDown / g)
+        }
+        val maxVx = maxOf(220f * density.coerceAtLeast(1f), catHeight * 4.5f).coerceAtMost(720f * density.coerceAtLeast(1f))
         velX = ((tx - pawX) / tToAim.coerceAtLeast(0.16f)).coerceIn(-maxVx, maxVx)
 
         crouchElapsedSec = 0f
@@ -556,7 +565,7 @@ class TouchChaseEngine(
 
         if (ty < reachTopY) {
             val catCenterX = catX + catWidth * 0.5f
-            val launchHoriz = maxOf(catWidth * POUNCE_LAUNCH_HORIZ_FACTOR, 140f * density)
+            val launchHoriz = maxOf(catWidth * POUNCE_LAUNCH_HORIZ_FACTOR, minOf(140f * density, catHeight * 1.20f))
             if (abs(tx - catCenterX) <= launchHoriz && pounceCooldownSec <= 0f) {
                 choosePounceStyle(abs(tx - catCenterX), (groundCatY + catHeight * 0.5f - ty).coerceAtLeast(1f))
                 phase = TouchChasePhase.CROUCHING
@@ -695,5 +704,6 @@ class TouchChaseEngine(
         const val POUNCE_COOLDOWN_SEC = 0.35f
         const val POUNCE_GRAVITY_DP_PER_SEC2 = 1350f
         const val POUNCE_LAUNCH_HORIZ_FACTOR = 1.25f
+        const val MAX_POUNCE_HEIGHT_FACTOR = 3.8f
     }
 }

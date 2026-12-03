@@ -24,6 +24,7 @@ from app.manager_window import PetCenterWindow
 from app.models import ManifestError
 from app.pet_manager import PetManager
 from app.tray_and_tools import TrayAndMenuController, build_pet_icon
+from app.version import APP_VERSION
 
 
 class SingleInstanceGuard(QObject):
@@ -137,6 +138,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
+    app.setApplicationVersion(APP_VERSION)
     app.setQuitOnLastWindowClosed(False)
 
     guard = SingleInstanceGuard(SINGLE_INSTANCE_KEY)
@@ -188,6 +190,8 @@ def main(argv: list[str] | None = None) -> int:
 
     app.aboutToQuit.connect(_on_about_to_quit)
     pet_manager.show_initial_pets()
+    if not _is_headless_platform():
+        controller.schedule_startup_update_check(delay_ms=4000)
     if args.pipeline:
         center_window.open_pipeline_tab()
     elif args.manager:

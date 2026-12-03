@@ -215,6 +215,8 @@ class UserConfig:
     pomodoro_work_min: int = 25
     pomodoro_break_min: int = 5
     low_disturbance_mode: bool = False
+    auto_check_updates: bool = True
+    ignored_update_version: str = ""
     pets: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -228,6 +230,14 @@ class UserConfig:
         self.pomodoro_break_min = _parse_int(self.pomodoro_break_min, 5, 1, 60)
         self.low_disturbance_mode = (
             self.low_disturbance_mode if isinstance(self.low_disturbance_mode, bool) else False
+        )
+        self.auto_check_updates = (
+            self.auto_check_updates if isinstance(self.auto_check_updates, bool) else True
+        )
+        self.ignored_update_version = (
+            self.ignored_update_version.strip()
+            if isinstance(self.ignored_update_version, str)
+            else ""
         )
         self.pets = _parse_pets_map(self.pets)
 
@@ -329,6 +339,16 @@ class UserConfig:
                 data["low_disturbance_mode"]
                 if isinstance(data.get("low_disturbance_mode"), bool)
                 else False
+            ),
+            auto_check_updates=(
+                data["auto_check_updates"]
+                if isinstance(data.get("auto_check_updates"), bool)
+                else True
+            ),
+            ignored_update_version=(
+                data["ignored_update_version"].strip()
+                if isinstance(data.get("ignored_update_version"), str)
+                else ""
             ),
             pets=_parse_pets_map(data.get("pets")),
         )

@@ -1470,9 +1470,13 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         for (c in controllers.values) {
             updatedPets[c.petId] = c.instanceConfig.clamped()
         }
-        if (updatedPets.isNotEmpty()) {
-            appConfig = appConfig.copy(pets = updatedPets).clamped()
-        }
+        val persistedUpdate = repository.loadAppConfig()
+        appConfig = appConfig.copy(
+            pets = if (updatedPets.isNotEmpty()) updatedPets else appConfig.pets,
+            autoCheckUpdates = persistedUpdate.autoCheckUpdates,
+            ignoredUpdateVersion = persistedUpdate.ignoredUpdateVersion,
+            lastUpdateCheckMs = persistedUpdate.lastUpdateCheckMs,
+        ).clamped()
         repository.saveAppConfig(appConfig)
     }
 

@@ -69,6 +69,9 @@ data class AppPetConfig(
     val pomodoroWorkMin: Int = 25,
     val pomodoroBreakMin: Int = 5,
     val waterReminderEnabled: Boolean = false,
+    val autoCheckUpdates: Boolean = true,
+    val ignoredUpdateVersion: String = "",
+    val lastUpdateCheckMs: Long = 0L,
     val pets: Map<String, PetInstanceConfig> = linkedMapOf(
         PetManifest.DEFAULT_PET_ID to PetInstanceConfig(petId = PetManifest.DEFAULT_PET_ID),
     ),
@@ -86,6 +89,8 @@ data class AppPetConfig(
             waterIntervalMin = waterIntervalMin.coerceIn(1, 480),
             pomodoroWorkMin = pomodoroWorkMin.coerceIn(1, 180),
             pomodoroBreakMin = pomodoroBreakMin.coerceIn(1, 60),
+            ignoredUpdateVersion = ignoredUpdateVersion.trim(),
+            lastUpdateCheckMs = lastUpdateCheckMs.coerceAtLeast(0L),
             pets = cleaned,
         )
     }

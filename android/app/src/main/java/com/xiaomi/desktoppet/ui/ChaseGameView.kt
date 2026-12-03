@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
@@ -19,6 +20,7 @@ import com.xiaomi.desktoppet.engine.TouchChasePhase
 import com.xiaomi.desktoppet.engine.TouchChaseState
 import com.xiaomi.desktoppet.model.PetManifest
 import com.xiaomi.desktoppet.overlay.SpriteCache
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 class ChaseGameView @JvmOverloads constructor(
@@ -26,7 +28,11 @@ class ChaseGameView @JvmOverloads constructor(
     attrs: AttributeSet? = null,
 ) : View(context, attrs) {
 
+    var transparentMode: Boolean = true
+    var topSafeInsetPx: Float = 84f * resources.displayMetrics.density.coerceAtLeast(1f)
+    var bottomSafeInsetPx: Float = 36f * resources.displayMetrics.density.coerceAtLeast(1f)
     var onCatchCountChanged: ((Int) -> Unit)? = null
+    var onStatsChanged: ((catchCount: Int, missCount: Int, phase: TouchChasePhase) -> Unit)? = null
 
     private val density = resources.displayMetrics.density.coerceAtLeast(1f)
     private val engine = TouchChaseEngine(density = density)
@@ -35,10 +41,13 @@ class ChaseGameView @JvmOverloads constructor(
 
     private var manifest: PetManifest? = null
     private var scalePercent: Int = 72
+    private var pendingInitialCatX: Float? = null
     private var currentPose: String = "stand"
     private var frameIndex: Int = 0
     private var lastFrameSwitchMs: Long = 0L
     private var lastCatchCount: Int = 0
+    private var lastMissCount: Int = 0
+    private var lastReportedPhase: TouchChasePhase = TouchChasePhase.IDLE
     private var running: Boolean = false
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -53,7 +62,17 @@ class ChaseGameView @JvmOverloads constructor(
         color = Color.parseColor("#DFCBB8")
         strokeWidth = 2f * density
     }
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(65, 30, 24, 20)
+        style = Paint.Style.FILL
+    }
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val aimRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(185, 245, 132, 108)
+        style = Paint.Style.STROKE
+        strokeWidth = 2.4f * density
+        pathEffect = DashPathEffect(floatArrayOf(8f * density, 6f * density), 0f)
+    }
     private val markerFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#FFFFFF")
         style = Paint.Style.FILL
@@ -65,7 +84,7 @@ class ChaseGameView @JvmOverloads constructor(
         strokeJoin = Paint.Join.ROUND
     }
     private val markerRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(90, 242, 139, 156)
+        color = Color.argb(95, 242, 139, 156)
         style = Paint.Style.FILL
     }
     private val pawFurPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -83,6 +102,13 @@ class ChaseGameView @JvmOverloads constructor(
     private val heartPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
+    private val sweatFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val sweatStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.6f * density
+    }
     private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#7A6B62")
         textSize = 13f * density
@@ -91,8 +117,10 @@ class ChaseGameView @JvmOverloads constructor(
 
     private val srcRect = Rect()
     private val dstRect = RectF()
+    private val shadowRect = RectF()
     private val markerPath = Path()
     private val heartPath = Path()
+    private val sweatPath = Path()
 
     private var latestState: TouchChaseState = engine.snapshot()
 
@@ -101,9 +129,22 @@ class ChaseGameView @JvmOverloads constructor(
             if (!running) return
             val state = engine.step(TICK_INTERVAL_MS / 1000f)
             latestState = state
+            var statsChanged = false
             if (state.catchCount != lastCatchCount) {
                 lastCatchCount = state.catchCount
                 onCatchCountChanged?.invoke(lastCatchCount)
+                statsChanged = true
+            }
+            if (state.missCount != lastMissCount) {
+                lastMissCount = state.missCount
+                statsChanged = true
+            }
+            if (state.phase != lastReportedPhase) {
+                lastReportedPhase = state.phase
+                statsChanged = true
+            }
+            if (statsChanged) {
+                onStatsChanged?.invoke(state.catchCount, state.missCount, state.phase)
             }
             advanceAnimationIfNeeded(state.poseState)
             invalidate()
@@ -111,10 +152,14 @@ class ChaseGameView @JvmOverloads constructor(
         }
     }
 
-    fun configurePet(petManifest: PetManifest, petScalePercent: Int) {
+    fun configurePet(
+        petManifest: PetManifest,
+        petScalePercent: Int,
+        initialCatX: Float? = null,
+    ) {
         manifest = petManifest
-        // If cat is currently 0% on desktop, render at 72% inside the play arena so it's playable.
         scalePercent = if (petScalePercent > 0) petScalePercent.coerceIn(1, 200) else 72
+        pendingInitialCatX = initialCatX
         pawFurPaint.color = if (petManifest.petId.contains("hui", ignoreCase = true)) {
             Color.parseColor("#AEB6BF")
         } else {
@@ -123,6 +168,8 @@ class ChaseGameView @JvmOverloads constructor(
         reconfigureArena(resetCat = true)
         invalidate()
     }
+
+    fun currentCatX(): Float = latestState.catX
 
     fun startLoop() {
         if (running) return
@@ -169,9 +216,16 @@ class ChaseGameView @JvmOverloads constructor(
             arenaHeightPx = height.toFloat(),
             catWidthPx = catW,
             catHeightPx = catH,
-            bottomPaddingPx = 36f * density,
+            bottomPaddingPx = bottomSafeInsetPx,
             resetCatPosition = resetCat,
+            topPaddingPx = topSafeInsetPx,
         )
+        if (resetCat) {
+            pendingInitialCatX?.let { initX ->
+                engine.setCatX(initX)
+                pendingInitialCatX = null
+            }
+        }
         latestState = engine.snapshot()
     }
 
@@ -225,24 +279,42 @@ class ChaseGameView @JvmOverloads constructor(
         super.onDraw(canvas)
         val w = width.toFloat()
         val h = height.toFloat()
-        canvas.drawRect(0f, 0f, w, h, bgPaint)
-
-        // Floor mat band
-        val floorY = engine.floorY
-        canvas.drawRect(0f, floorY, w, h, floorPaint)
-        canvas.drawLine(0f, floorY, w, floorY, floorLinePaint)
-
         val state = latestState
-        val statusHint = when (state.phase) {
-            TouchChasePhase.HOLDING -> "抓到啦！猫爪轻轻按住指尖~"
-            TouchChasePhase.WAITING -> "指尖举得太高啦，${manifest?.petName ?: "小咪"}在下面仰头等你放低~"
-            TouchChasePhase.CHASING -> "快跑快跑，${manifest?.petName ?: "小咪"}追过来啦！"
-            TouchChasePhase.RELEASED -> "松爪放行~ 飘出一颗小心心"
-            TouchChasePhase.IDLE -> "在游戏区内按住并滑动指尖，逗${manifest?.petName ?: "小咪"}来抓你吧"
-        }
-        canvas.drawText(statusHint, w * 0.5f, 34f * density, hintPaint)
+        val floorY = engine.floorY
 
-        // 1. Draw Cat Sprite
+        if (!transparentMode) {
+            canvas.drawRect(0f, 0f, w, h, bgPaint)
+            canvas.drawRect(0f, floorY, w, h, floorPaint)
+            canvas.drawLine(0f, floorY, w, floorY, floorLinePaint)
+            val statusHint = when (state.phase) {
+                TouchChasePhase.HOLDING -> "抓到啦！猫爪轻轻按住指尖~"
+                TouchChasePhase.CROUCHING -> "${manifest?.petName ?: "小咪"}蓄力准备起跳，快躲！"
+                TouchChasePhase.POUNCING -> "扑过来啦！"
+                TouchChasePhase.MISSED -> "躲掉啦~ ${manifest?.petName ?: "小咪"}扑空生闷气中"
+                TouchChasePhase.FALLING -> "稳稳落地中~"
+                TouchChasePhase.CHASING, TouchChasePhase.WAITING -> "快跑快跑，${manifest?.petName ?: "小咪"}追过来啦！"
+                TouchChasePhase.RELEASED -> "松爪放行~ 飘出小心心"
+                TouchChasePhase.IDLE -> "按住屏幕任意位置滑动指尖逗猫，起跳时可以躲开哦"
+            }
+            canvas.drawText(statusHint, w * 0.5f, 34f * density, hintPaint)
+        }
+
+        // Dynamic ground contact shadow directly below cat (shrinks/fades with jump altitude).
+        val altitude = (engine.groundCatY - state.catY).coerceAtLeast(0f)
+        val altFactor = (1f - altitude / (state.catHeight * 3.2f).coerceAtLeast(1f)).coerceIn(0.28f, 1f)
+        val shadowRx = state.catWidth * 0.28f * altFactor
+        val shadowRy = 5f * density * altFactor
+        val shadowCx = state.catX + state.catWidth * 0.5f
+        shadowPaint.alpha = (72f * altFactor).roundToInt().coerceIn(16, 80)
+        shadowRect.set(shadowCx - shadowRx, floorY - shadowRy, shadowCx + shadowRx, floorY + shadowRy)
+        canvas.drawOval(shadowRect, shadowPaint)
+
+        // Telegraph dashed aim ring during crouch so player knows a pounce is coming and can dodge!
+        if (state.phase == TouchChasePhase.CROUCHING && state.aimX != null && state.aimY != null) {
+            canvas.drawCircle(state.aimX, state.aimY, 22f * density, aimRingPaint)
+        }
+
+        // 1. Draw Cat Sprite with squash/stretch & pounce pitch rotation anchored at bottom-center.
         val m = manifest
         if (m != null) {
             val spec = m.resolveState(state.poseState)
@@ -257,33 +329,83 @@ class ChaseGameView @JvmOverloads constructor(
                         state.catX + state.catWidth,
                         state.catY + state.catHeight,
                     )
-                    canvas.drawBitmap(bmp, srcRect, dstRect, bitmapPaint)
+                    val needsTransform = abs(state.scaleX - 1f) > 0.005f ||
+                        abs(state.scaleY - 1f) > 0.005f ||
+                        abs(state.rotationDeg) > 0.05f
+                    if (needsTransform) {
+                        val pivotX = state.catX + state.catWidth * 0.5f
+                        val pivotY = state.catY + state.catHeight
+                        canvas.save()
+                        canvas.translate(pivotX, pivotY)
+                        if (abs(state.rotationDeg) > 0.05f) {
+                            canvas.rotate(state.rotationDeg)
+                        }
+                        canvas.scale(state.scaleX, state.scaleY)
+                        canvas.translate(-pivotX, -pivotY)
+                        canvas.drawBitmap(bmp, srcRect, dstRect, bitmapPaint)
+                        canvas.restore()
+                    } else {
+                        canvas.drawBitmap(bmp, srcRect, dstRect, bitmapPaint)
+                    }
                 }
             }
         }
 
-        // 2. Draw Fingertip Target Marker (fixed at holdX/holdY during HOLDING, otherwise at targetX/targetY)
+        // 2. Cute embarrassed sweat-drop when player dodges the pounce (MISSED).
+        if (state.phase == TouchChasePhase.MISSED && state.missedAlpha > 0.05f) {
+            drawMissedSweatDrop(canvas, state)
+        }
+
+        // 3. Draw Fingertip Target Marker (fixed at holdX/holdY during HOLDING, otherwise at targetX/targetY).
         val markerX = if (state.phase == TouchChasePhase.HOLDING) state.holdX else state.targetX
         val markerY = if (state.phase == TouchChasePhase.HOLDING) state.holdY else state.targetY
         if (markerX != null && markerY != null) {
             drawTargetMarker(canvas, markerX, markerY)
         }
 
-        // 3. During HOLDING (0.35s): draw front paw OVER the rear half of the marker while tip stays visible!
+        // 4. During HOLDING (0.35s): draw front paw OVER the rear half of the marker while tip stays visible!
         if (state.phase == TouchChasePhase.HOLDING && state.holdX != null && state.holdY != null) {
             drawFrontPawOverRearHalf(canvas, state.holdX, state.holdY, state.facingRight)
         }
 
-        // 4. Draw release heart particles
+        // 5. Draw release heart particles.
         for (p in state.hearts) {
             drawHeart(canvas, p.x, p.y, p.sizePx, p.alpha)
         }
     }
 
+    private fun drawMissedSweatDrop(canvas: Canvas, state: TouchChaseState) {
+        val d = density
+        val alpha = (state.missedAlpha * 235f).roundToInt().coerceIn(0, 235)
+        val dropX = state.catX + state.catWidth * (if (state.facingRight) 0.68f else 0.32f)
+        val dropY = state.catY + state.catHeight * 0.24f + (1f - state.missedAlpha) * 14f * d
+        sweatPath.reset()
+        sweatPath.moveTo(dropX, dropY - 7f * d)
+        sweatPath.cubicTo(
+            dropX + 6f * d,
+            dropY + 1f * d,
+            dropX + 5f * d,
+            dropY + 8f * d,
+            dropX,
+            dropY + 8f * d,
+        )
+        sweatPath.cubicTo(
+            dropX - 5f * d,
+            dropY + 8f * d,
+            dropX - 6f * d,
+            dropY + 1f * d,
+            dropX,
+            dropY - 7f * d,
+        )
+        sweatFillPaint.color = Color.argb(alpha, 156, 210, 255)
+        sweatStrokePaint.color = Color.argb(alpha, 72, 134, 214)
+        canvas.drawPath(sweatPath, sweatFillPaint)
+        canvas.drawPath(sweatPath, sweatStrokePaint)
+    }
+
     private fun drawTargetMarker(canvas: Canvas, tipX: Float, tipY: Float) {
         val d = density
         canvas.drawCircle(tipX, tipY, 14f * d, markerRingPaint)
-        // Pointer arrow whose tip is at (tipX, tipY) and rear half extends down-right.
         markerPath.reset()
         markerPath.moveTo(tipX, tipY)
         markerPath.lineTo(tipX, tipY + 26f * d)
@@ -304,7 +426,6 @@ class ChaseGameView @JvmOverloads constructor(
         facingRight: Boolean,
     ) {
         val d = density
-        // Cover the rear half of the pointer marker (+10dp..+28dp) while keeping the tip at (holdX, holdY) uncovered!
         val pawCenterX = holdX + (if (facingRight) 9f else 7f) * d
         val pawCenterY = holdY + 21f * d
         val pawW = 24f * d
@@ -319,7 +440,6 @@ class ChaseGameView @JvmOverloads constructor(
         canvas.drawRoundRect(pawRect, 10f * d, 10f * d, pawFurPaint)
         canvas.drawRoundRect(pawRect, 10f * d, 10f * d, pawStrokePaint)
 
-        // Subtle toe beans / front toes pressing down
         val toeY = pawCenterY - 4f * d
         canvas.drawCircle(pawCenterX - 6f * d, toeY, 2.5f * d, pawPadPaint)
         canvas.drawCircle(pawCenterX, toeY - 1.5f * d, 2.6f * d, pawPadPaint)

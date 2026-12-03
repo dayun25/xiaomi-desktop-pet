@@ -35,6 +35,11 @@ DEFAULT_HOLD_DURATION_SEC = 0.35
 DEFAULT_TIMEOUT_SEC = 25.0
 DEFAULT_CHASE_SPEED_PX_PER_SEC = 135.0
 DEFAULT_GROUND_REACH_MARGIN_PX = 36.0
+DEFAULT_CROUCH_DURATION_SEC = 0.24
+DEFAULT_POUNCE_GRAVITY_PX_PER_SEC2 = 2200.0
+DEFAULT_MISSED_DURATION_SEC = 0.85
+DEFAULT_POUNCE_COOLDOWN_SEC = 0.35
+DEFAULT_POUNCE_LAUNCH_HORIZ_FACTOR = 1.25
 
 _MIN_HIT_RADIUS_PX = 8.0
 _MAX_HIT_RADIUS_PX = 14.0
@@ -420,8 +425,22 @@ class MouseChaseController:
         self._caught_global_pos: tuple[float, float] | None = None
         self._last_exit_reason: str | None = None
         self._catches_count: int = 0
+        self._misses_count: int = 0
         self._cursor_blanked: bool = False
         self._paw_cache: dict[tuple[bool, int], QPixmap] = {}
+
+        # Jump-pounce physics state
+        self._crouch_started_at: float | None = None
+        self._pounce_started_at: float | None = None
+        self._missed_started_at: float | None = None
+        self._pounce_cooldown_until: float = 0.0
+        self._pounce_aim_pos: tuple[float, float] | None = None
+        self._pounce_vx: float = 0.0
+        self._pounce_vy: float = 0.0
+        self._pounce_ground_y: float | None = None
+        self._crouch_progress: float = 0.0
+        self._missed_elapsed: float = 0.0
+        self._caught_midair: bool = False
 
     @property
     def phase(self) -> str:
@@ -429,7 +448,7 @@ class MouseChaseController:
 
     @property
     def is_active(self) -> bool:
-        return self._phase in ("chasing", "holding")
+        return self._phase in ("chasing", "crouching", "pouncing", "holding", "falling", "missed")
 
     @property
     def is_holding(self) -> bool:
@@ -450,6 +469,30 @@ class MouseChaseController:
     @property
     def catches_count(self) -> int:
         return self._catches_count
+
+    @property
+    def misses_count(self) -> int:
+        return self._misses_count
+
+    def visual_transform(self) -> tuple[float, float, float]:
+        """Return (scale_x, scale_y, rotation_deg) for lively crouch, pounce, and missed feedback."""
+        if self._phase == "crouching":
+            p = max(0.0, min(1.0, self._crouch_progress))
+            eased = p * p
+            return (1.0 + 0.12 * eased, 1.0 - 0.18 * eased, 0.0)
+        if self._phase == "pouncing":
+            raw_deg = math.degrees(math.atan2(self._pounce_vy, max(180.0, abs(self._pounce_vx)))) * 0.42
+            clamped = max(-22.0, min(20.0, raw_deg))
+            rot = clamped if self._facing_right else -clamped
+            return (0.95, 1.07, rot)
+        if self._phase == "falling":
+            return (0.97, 1.04, 0.0)
+        if self._phase == "missed":
+            wiggle = math.sin(self._missed_elapsed * 26.0) * 3.5 * max(
+                0.0, 1.0 - self._missed_elapsed / DEFAULT_MISSED_DURATION_SEC
+            )
+            return (1.03, 0.96, wiggle)
+        return (1.0, 1.0, 0.0)
 
     @property
     def enable_real_cursor_hold(self) -> bool:
@@ -556,13 +599,33 @@ class MouseChaseController:
         if callable(upd):
             upd()
 
-    def _spawn_catch_heart(self) -> None:
+    def _spawn_catch_heart(self, count: int = 1) -> None:
         spawner = getattr(self._window, "spawn_hearts", None)
         if callable(spawner):
             try:
-                spawner(count=1)
+                spawner(count=count)
             except TypeError:
-                spawner(1)
+                spawner(count)
+
+    def _pounce_pose_state(self) -> str:
+        manifest = getattr(self._window, "manifest", None)
+        if manifest is not None and callable(getattr(manifest, "has_state", None)):
+            if manifest.has_state("play_fight"):
+                return "play_fight"
+            if manifest.has_state("fall"):
+                return "fall"
+        return "fall"
+
+    def _missed_pose_state(self) -> str:
+        manifest = getattr(self._window, "manifest", None)
+        if manifest is not None and callable(getattr(manifest, "has_state", None)):
+            if manifest.has_state("sulk"):
+                return "sulk"
+        return "sulk"
+
+    def _pounce_hit_radius(self, scale: float) -> float:
+        base = self.effective_hit_radius(scale)
+        return max(base, 22.0 * max(0.65, float(scale)))
 
     def effective_hit_radius(self, scale: float | None = None) -> float:
         """Compute paw-tip contact radius in logical pixels (8-12px for normal sizes)."""
@@ -592,7 +655,27 @@ class MouseChaseController:
         return (self._caught_global_pos[0] - wx, self._caught_global_pos[1] - wy)
 
     def paint_overlay(self, painter: QPainter) -> None:
-        """Paint the replacement arrow + paw overlay if currently holding a caught cursor."""
+        """Paint the replacement arrow + paw overlay when holding, or sweat drop when missed."""
+        if self._phase == "missed":
+            _wx, _wy, ww, wh = self._get_window_rect()
+            alpha = max(
+                0,
+                min(230, round((1.0 - self._missed_elapsed / DEFAULT_MISSED_DURATION_SEC) * 230)),
+            )
+            if alpha > 8:
+                dx = ww * (0.66 if self._facing_right else 0.34)
+                dy = wh * 0.24 + self._missed_elapsed * 14.0
+                drop = QPainterPath()
+                drop.moveTo(dx, dy - 8.0)
+                drop.cubicTo(dx + 6.5, dy + 1.0, dx + 5.5, dy + 8.5, dx, dy + 8.5)
+                drop.cubicTo(dx - 5.5, dy + 8.5, dx - 6.5, dy + 1.0, dx, dy - 8.0)
+                painter.save()
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                painter.setPen(QPen(QColor(72, 134, 214, alpha), 1.4))
+                painter.setBrush(QColor(156, 210, 255, alpha))
+                painter.drawPath(drop)
+                painter.restore()
+            return
         local_pos = self.local_catch_pos()
         if local_pos is None:
             return
@@ -626,6 +709,17 @@ class MouseChaseController:
         self._phase = "chasing"
         self._started_at = self._now(now)
         self._hold_started_at = None
+        self._crouch_started_at = None
+        self._pounce_started_at = None
+        self._missed_started_at = None
+        self._pounce_cooldown_until = 0.0
+        self._pounce_aim_pos = None
+        self._pounce_vx = 0.0
+        self._pounce_vy = 0.0
+        self._pounce_ground_y = None
+        self._crouch_progress = 0.0
+        self._missed_elapsed = 0.0
+        self._caught_midair = False
         self._caught_global_pos = None
         self._last_exit_reason = None
         self._pause_autonomous()
@@ -712,7 +806,32 @@ class MouseChaseController:
             hold_start = self._hold_started_at if self._hold_started_at is not None else current_time
             elapsed = current_time - hold_start
             if elapsed >= self._hold_duration_sec:
-                self._spawn_catch_heart()
+                wx, wy, _ww, wh = self._get_window_rect()
+                ground_y = float(ay + ah - wh)
+                airborne = self._caught_midair and wy < ground_y - 4.0
+                self._caught_midair = False
+                self._spawn_catch_heart(count=3 if airborne else 1)
+                if airborne:
+                    if self._cursor_hold is not None:
+                        self._cursor_hold.release()
+                    self._restore_cursor()
+                    self._caught_global_pos = None
+                    self._hold_started_at = None
+                    self._phase = "falling"
+                    self._pounce_ground_y = ground_y
+                    self._pounce_vy = 0.0
+                    self._set_window_state("fall")
+                    self._pause_autonomous()
+                    self._request_repaint()
+                    return {
+                        "phase": "falling",
+                        "action": "landing_after_catch",
+                        "state": "fall",
+                        "x": wx,
+                        "y": wy,
+                        "catches_count": self._catches_count,
+                        "facing_right": self._facing_right,
+                    }
                 self.release("caught_completed")
                 return {
                     "phase": "idle",
@@ -729,7 +848,35 @@ class MouseChaseController:
                 "facing_right": self._facing_right,
             }
 
-        # Phase == "chasing"
+        if self._phase == "falling":
+            wx, wy, _ww, wh = self._get_window_rect()
+            ground_y = float(ay + ah - wh)
+            safe_dt = max(0.0, min(0.1, float(dt)))
+            gravity = DEFAULT_POUNCE_GRAVITY_PX_PER_SEC2
+            next_y = wy + self._pounce_vy * safe_dt + 0.5 * gravity * safe_dt * safe_dt
+            self._pounce_vy += gravity * safe_dt
+            if next_y >= ground_y:
+                self._set_window_position(wx, ground_y)
+                self.release("caught_completed")
+                return {
+                    "phase": "idle",
+                    "action": "caught_completed",
+                    "exit_reason": "caught_completed",
+                    "catches_count": self._catches_count,
+                }
+            self._set_window_position(wx, next_y)
+            self._request_repaint()
+            return {
+                "phase": "falling",
+                "action": "landing_after_catch",
+                "state": "fall",
+                "x": wx,
+                "y": next_y,
+                "catches_count": self._catches_count,
+                "facing_right": self._facing_right,
+            }
+
+        # Phases: chasing / crouching / pouncing / missed
         if not (bx <= cx <= bx + bw and by <= cy <= by + bh):
             self.release("left_screen")
             return {"phase": "idle", "action": "exited", "exit_reason": "left_screen"}
@@ -740,7 +887,203 @@ class MouseChaseController:
 
         wx, wy, ww, wh = self._get_window_rect()
         scale = self._get_window_scale()
+        ground_y = float(ay + ah - wh)
+        min_x = float(ax)
+        max_x = max(min_x, float(ax + aw - ww))
         center_x = wx + ww * 0.5
+        hit_radius = self.effective_hit_radius(scale)
+
+        if self._phase == "missed":
+            missed_start = self._missed_started_at if self._missed_started_at is not None else current_time
+            elapsed = max(0.0, current_time - missed_start)
+            self._missed_elapsed = elapsed
+            if elapsed >= DEFAULT_MISSED_DURATION_SEC:
+                self._phase = "chasing"
+                self._missed_started_at = None
+                self._missed_elapsed = 0.0
+                self._pounce_cooldown_until = current_time + DEFAULT_POUNCE_COOLDOWN_SEC
+                self._set_window_state("stand")
+                self._pause_autonomous()
+                self._request_repaint()
+                return {
+                    "phase": "chasing",
+                    "action": "missed_recovered",
+                    "state": "stand",
+                    "x": wx,
+                    "y": ground_y,
+                    "misses_count": self._misses_count,
+                    "facing_right": self._facing_right,
+                }
+            self._request_repaint()
+            return {
+                "phase": "missed",
+                "action": "missed_sulk",
+                "state": self._missed_pose_state(),
+                "x": wx,
+                "y": ground_y,
+                "misses_count": self._misses_count,
+                "missed_remaining_sec": max(0.0, DEFAULT_MISSED_DURATION_SEC - elapsed),
+                "facing_right": self._facing_right,
+            }
+
+        if self._phase == "crouching":
+            crouch_start = self._crouch_started_at if self._crouch_started_at is not None else current_time
+            elapsed = max(0.0, current_time - crouch_start)
+            self._crouch_progress = min(1.0, elapsed / DEFAULT_CROUCH_DURATION_SEC)
+            # Track target during early crouch, then lock aim so fast player dodges succeed cleanly.
+            if elapsed < DEFAULT_CROUCH_DURATION_SEC * 0.55 or self._pounce_aim_pos is None:
+                self._pounce_aim_pos = (cx, cy)
+                if abs(cx - center_x) > 1.0:
+                    self._facing_right = cx >= center_x
+            self._set_window_state("stand")
+            self._pause_autonomous()
+
+            if elapsed >= DEFAULT_CROUCH_DURATION_SEC:
+                aim_x, aim_y = self._pounce_aim_pos
+                paw_x, paw_y = compute_paw_tip_screen_pos(
+                    wx,
+                    ground_y,
+                    ww,
+                    wh,
+                    facing_right=self._facing_right,
+                    scale=scale,
+                    paw_anchor_frac=self._paw_anchor_frac,
+                )
+                gravity = DEFAULT_POUNCE_GRAVITY_PX_PER_SEC2
+                peak_paw_y = max(float(ay) + wh * 0.12, min(paw_y, aim_y) - 38.0)
+                h_up = max(48.0, paw_y - peak_paw_y)
+                h_down = max(10.0, aim_y - peak_paw_y)
+                vy = -math.sqrt(2.0 * gravity * h_up)
+                t_to_aim = (-vy / gravity) + math.sqrt(2.0 * h_down / gravity)
+                vx = max(-960.0, min(960.0, (aim_x - paw_x) / max(0.16, t_to_aim)))
+
+                self._phase = "pouncing"
+                self._pounce_started_at = current_time
+                self._pounce_vx = vx
+                self._pounce_vy = vy
+                self._pounce_ground_y = ground_y
+                self._crouch_progress = 0.0
+                pose = self._pounce_pose_state()
+                self._set_window_state(pose)
+                self._pause_autonomous()
+                self._request_repaint()
+                return {
+                    "phase": "pouncing",
+                    "action": "pounce_launch",
+                    "state": pose,
+                    "x": wx,
+                    "y": ground_y,
+                    "aim_pos": (aim_x, aim_y),
+                    "vx": vx,
+                    "vy": vy,
+                    "facing_right": self._facing_right,
+                }
+
+            self._request_repaint()
+            return {
+                "phase": "crouching",
+                "action": "crouching",
+                "state": "stand",
+                "x": wx,
+                "y": ground_y,
+                "crouch_progress": self._crouch_progress,
+                "aim_pos": self._pounce_aim_pos,
+                "facing_right": self._facing_right,
+            }
+
+        if self._phase == "pouncing":
+            safe_dt = max(0.0, min(0.08, float(dt)))
+            gravity = DEFAULT_POUNCE_GRAVITY_PX_PER_SEC2
+            next_x = max(min_x, min(max_x, wx + self._pounce_vx * safe_dt))
+            next_y = wy + self._pounce_vy * safe_dt + 0.5 * gravity * safe_dt * safe_dt
+            self._pounce_vy += gravity * safe_dt
+
+            if next_y < float(ay):
+                next_y = float(ay)
+                if self._pounce_vy < 0.0:
+                    self._pounce_vy = 0.0
+
+            pose = "fall" if self._pounce_vy > 110.0 else self._pounce_pose_state()
+            self._set_window_state(pose)
+            self._pause_autonomous()
+            self._set_window_position(next_x, min(ground_y, next_y))
+
+            paw_air = compute_paw_tip_screen_pos(
+                next_x,
+                min(ground_y, next_y),
+                ww,
+                wh,
+                facing_right=self._facing_right,
+                scale=scale,
+                paw_anchor_frac=self._paw_anchor_frac,
+            )
+            dist_air = euclidean_distance_2d(paw_air, (cx, cy))
+            pounce_radius = self._pounce_hit_radius(scale)
+            if dist_air <= pounce_radius:
+                self._caught_midair = True
+                hold_acquired = self._enter_holding(
+                    cx=cx,
+                    cy=cy,
+                    current_time=current_time,
+                    avail_rect=avail_rect,
+                    screen_geom=screen_geom,
+                    screen_dpr=screen_dpr,
+                    native_origin=native_origin,
+                    window_is_foreground=window_is_foreground,
+                )
+                return {
+                    "phase": "holding",
+                    "action": "caught_midair",
+                    "state": "stand",
+                    "x": next_x,
+                    "y": min(ground_y, next_y),
+                    "paw_pos": paw_air,
+                    "distance": dist_air,
+                    "hit_radius": pounce_radius,
+                    "caught_global_pos": self._caught_global_pos,
+                    "cursor_hold_acquired": hold_acquired,
+                    "facing_right": self._facing_right,
+                }
+
+            if next_y >= ground_y:
+                # Dodged! Cat missed the pounce and lands sulking.
+                self._set_window_position(next_x, ground_y)
+                self._phase = "missed"
+                self._missed_started_at = current_time
+                self._missed_elapsed = 0.0
+                self._misses_count += 1
+                self._pounce_vx = 0.0
+                self._pounce_vy = 0.0
+                miss_pose = self._missed_pose_state()
+                self._set_window_state(miss_pose)
+                self._pause_autonomous()
+                self._request_repaint()
+                return {
+                    "phase": "missed",
+                    "action": "pounce_missed",
+                    "state": miss_pose,
+                    "x": next_x,
+                    "y": ground_y,
+                    "paw_pos": paw_air,
+                    "distance": dist_air,
+                    "misses_count": self._misses_count,
+                    "facing_right": self._facing_right,
+                }
+
+            self._request_repaint()
+            return {
+                "phase": "pouncing",
+                "action": "pouncing",
+                "state": pose,
+                "x": next_x,
+                "y": next_y,
+                "paw_pos": paw_air,
+                "distance": dist_air,
+                "hit_radius": pounce_radius,
+                "facing_right": self._facing_right,
+            }
+
+        # Phase == "chasing"
         in_reach = cursor_is_in_ground_reach(
             cy, wy, wh, margin_above_px=self._ground_reach_margin_px
         )
@@ -755,8 +1098,6 @@ class MouseChaseController:
             self._facing_right = True
         elif cx <= paw_left_x:
             self._facing_right = False
-        # When cursor is horizontally between left and right paw anchors on the ground,
-        # keep current facing_right stable so the leading paw converges smoothly without flipping.
 
         paw_pos = compute_paw_tip_screen_pos(
             wx,
@@ -768,7 +1109,6 @@ class MouseChaseController:
             paw_anchor_frac=self._paw_anchor_frac,
         )
         dist = euclidean_distance_2d(paw_pos, (cx, cy))
-        hit_radius = self.effective_hit_radius(scale)
 
         if dist <= hit_radius:
             hold_acquired = self._enter_holding(
@@ -797,9 +1137,6 @@ class MouseChaseController:
 
         if in_reach:
             dx_paw = cx - paw_pos[0]
-            ground_y = float(ay + ah - wh)
-            min_x = float(ax)
-            max_x = max(min_x, float(ax + aw - ww))
 
             if abs(dx_paw) <= 1.5:
                 self._set_window_state("stand")
@@ -872,7 +1209,47 @@ class MouseChaseController:
                 "facing_right": self._facing_right,
             }
 
-        # Cursor is high up on the screen: cat stops walking and waits below facing cursor.
+        # Cursor is above ground reach: stalk horizontally into launch zone, then crouch & pounce!
+        launch_horiz = max(ww * DEFAULT_POUNCE_LAUNCH_HORIZ_FACTOR, 220.0)
+        dx_center = cx - center_x
+        if abs(dx_center) > launch_horiz:
+            walk_state = "walk_right" if dx_center > 0 else "walk_left"
+            step_mag = min(abs(dx_center) - launch_horiz * 0.7, self._chase_speed_px_per_sec * 1.15 * max(0.0, float(dt)))
+            new_x = max(min_x, min(max_x, wx + math.copysign(max(0.0, step_mag), dx_center)))
+            self._set_window_state(walk_state)
+            self._pause_autonomous()
+            self._set_window_position(new_x, ground_y)
+            return {
+                "phase": "chasing",
+                "action": "stalking_for_pounce",
+                "state": walk_state,
+                "x": new_x,
+                "y": ground_y,
+                "paw_pos": paw_pos,
+                "distance": dist,
+                "hit_radius": hit_radius,
+                "facing_right": self._facing_right,
+            }
+
+        if current_time >= self._pounce_cooldown_until:
+            self._phase = "crouching"
+            self._crouch_started_at = current_time
+            self._crouch_progress = 0.0
+            self._pounce_aim_pos = (cx, cy)
+            self._set_window_state("stand")
+            self._pause_autonomous()
+            self._request_repaint()
+            return {
+                "phase": "crouching",
+                "action": "crouching",
+                "state": "stand",
+                "x": wx,
+                "y": ground_y,
+                "crouch_progress": 0.0,
+                "aim_pos": self._pounce_aim_pos,
+                "facing_right": self._facing_right,
+            }
+
         self._set_window_state("stand")
         self._pause_autonomous()
         return {
@@ -880,7 +1257,7 @@ class MouseChaseController:
             "action": "waiting",
             "state": "stand",
             "x": wx,
-            "y": wy,
+            "y": ground_y,
             "paw_pos": paw_pos,
             "distance": dist,
             "hit_radius": hit_radius,
@@ -896,8 +1273,26 @@ class MouseChaseController:
         if self._phase == "idle":
             return
 
+        if (
+            self._pounce_ground_y is not None
+            and reason not in ("dragged", "hidden", "zero_scale", "window_closed")
+        ):
+            wx, wy, _ww, _wh = self._get_window_rect()
+            if wy < self._pounce_ground_y - 2.0:
+                self._set_window_position(wx, self._pounce_ground_y)
+
         self._phase = "idle"
         self._hold_started_at = None
+        self._crouch_started_at = None
+        self._pounce_started_at = None
+        self._missed_started_at = None
+        self._pounce_aim_pos = None
+        self._pounce_vx = 0.0
+        self._pounce_vy = 0.0
+        self._pounce_ground_y = None
+        self._crouch_progress = 0.0
+        self._missed_elapsed = 0.0
+        self._caught_midair = False
         self._caught_global_pos = None
         self._last_exit_reason = str(reason)
 

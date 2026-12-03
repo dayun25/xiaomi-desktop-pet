@@ -12,7 +12,7 @@ import kotlin.random.Random
 class TouchChaseEngineTest {
 
     @Test
-    fun highFingertipCausesWaitingBelowWithoutMidAirCatch() {
+    fun highFingertipTriggersCrouchPounceMidAirCatchAndLanding() {
         val engine = TouchChaseEngine(density = 2f, rng = Random(1))
         engine.configureArena(
             arenaWidthPx = 1080f,
@@ -23,15 +23,90 @@ class TouchChaseEngineTest {
             resetCatPosition = true,
         )
 
-        // Place finger high near top of arena, directly above the cat's paw X
-        val (pawX, _) = engine.pawTipPosition()
-        engine.onFingerDownOrMove(pawX, 120f)
-        repeat(40) {
-            engine.step(0.02f)
+        val groundY = engine.groundCatY
+        val targetX = 560f
+        val targetY = 620f
+        engine.onFingerDownOrMove(targetX, targetY)
+
+        var sawCrouch = false
+        var sawPounce = false
+        var sawHold = false
+        var sawFall = false
+        var sawReleased = false
+        var minY = groundY
+
+        for (i in 0 until 200) {
+            val st = engine.step(0.02f)
+            minY = minOf(minY, st.catY)
+            when (st.phase) {
+                TouchChasePhase.CROUCHING -> sawCrouch = true
+                TouchChasePhase.POUNCING -> sawPounce = true
+                TouchChasePhase.HOLDING -> sawHold = true
+                TouchChasePhase.FALLING -> sawFall = true
+                TouchChasePhase.RELEASED -> {
+                    sawReleased = true
+                    break
+                }
+                else -> Unit
+            }
         }
-        val state = engine.snapshot()
-        assertEquals(TouchChasePhase.WAITING, state.phase)
-        assertEquals(0, state.catchCount)
+
+        val finalState = engine.snapshot()
+        assertTrue("Expected crouch telegraph before jump", sawCrouch)
+        assertTrue("Expected parabolic pounce phase", sawPounce)
+        assertTrue("Expected mid-air catch hold", sawHold)
+        assertTrue("Expected falling back to ground after airborne catch", sawFall)
+        assertTrue("Expected clean release after landing", sawReleased)
+        assertTrue("Cat must jump well above ground", minY < groundY - 220f)
+        assertEquals(1, finalState.catchCount)
+        assertEquals(0, finalState.missCount)
+        assertEquals(groundY, finalState.catY, 0.5f)
+        assertTrue("Expected floating heart particles on catch release", finalState.hearts.isNotEmpty())
+    }
+
+    @Test
+    fun dodgedPounceLandsInMissedSulkWithoutCatchAndResumes() {
+        val engine = TouchChaseEngine(density = 2f, rng = Random(7))
+        engine.configureArena(
+            arenaWidthPx = 1080f,
+            arenaHeightPx = 1400f,
+            catWidthPx = 220f,
+            catHeightPx = 220f,
+            bottomPaddingPx = 40f,
+            resetCatPosition = true,
+        )
+
+        val groundY = engine.groundCatY
+        engine.onFingerDownOrMove(560f, 640f)
+
+        var dodged = false
+        var sawMissed = false
+        var sawRecovered = false
+
+        for (i in 0 until 220) {
+            val st = engine.step(0.02f)
+            if (st.phase == TouchChasePhase.POUNCING && !dodged) {
+                // Player dodges finger far away right after takeoff!
+                engine.onFingerDownOrMove(120f, 320f)
+                dodged = true
+            }
+            if (st.phase == TouchChasePhase.MISSED) {
+                sawMissed = true
+                assertEquals("sulk", st.poseState)
+            } else if (sawMissed && (st.phase == TouchChasePhase.CHASING || st.phase == TouchChasePhase.CROUCHING)) {
+                sawRecovered = true
+                break
+            }
+        }
+
+        val finalState = engine.snapshot()
+        assertTrue("Expected pounce launch before dodge", dodged)
+        assertTrue("Expected MISSED sulk state on dodged pounce", sawMissed)
+        assertTrue("Expected recovery back to chasing after sulk", sawRecovered)
+        assertEquals(0, finalState.catchCount)
+        assertEquals(1, finalState.missCount)
+        assertTrue("Missed pounce should not spawn catch hearts", finalState.hearts.isEmpty())
+        assertEquals(groundY, finalState.catY, 0.5f)
     }
 
     @Test
@@ -53,7 +128,6 @@ class TouchChaseEngineTest {
         assertEquals(TouchChasePhase.CHASING, engine.snapshot().phase)
         assertEquals("walk_right", engine.snapshot().poseState)
 
-        // Step until cat reaches and catches target via true 2D paw-tip hit test
         var caughtState = engine.snapshot()
         for (i in 0 until 150) {
             caughtState = engine.step(0.02f)

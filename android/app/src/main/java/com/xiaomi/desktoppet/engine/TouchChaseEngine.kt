@@ -1,14 +1,22 @@
 package com.xiaomi.desktoppet.engine
 
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.hypot
+import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.random.Random
 
 enum class TouchChasePhase {
     IDLE,
     WAITING,
     CHASING,
+    CROUCHING,
+    POUNCING,
     HOLDING,
+    FALLING,
+    MISSED,
     RELEASED,
 }
 
@@ -28,7 +36,15 @@ data class TouchChaseState(
     val holdY: Float?,
     val holdRemainingSec: Float,
     val catchCount: Int,
+    val missCount: Int = 0,
     val hearts: List<HeartParticle>,
+    val scaleX: Float = 1f,
+    val scaleY: Float = 1f,
+    val rotationDeg: Float = 0f,
+    val aimX: Float? = null,
+    val aimY: Float? = null,
+    val missedAlpha: Float = 0f,
+    val airborne: Boolean = false,
 )
 
 class TouchChaseEngine(
@@ -37,11 +53,13 @@ class TouchChaseEngine(
 ) {
     private var arenaWidth: Float = 1080f
     private var arenaHeight: Float = 1400f
+    private var topPaddingPx: Float = 24f * density
     private var bottomPaddingPx: Float = 24f * density
     private var catWidth: Float = 200f
     private var catHeight: Float = 200f
 
     private var catX: Float = 440f
+    private var currentCatY: Float = 1152f
     private var facingRight: Boolean = true
     private var phase: TouchChasePhase = TouchChasePhase.IDLE
     private var poseState: String = "stand"
@@ -53,21 +71,41 @@ class TouchChaseEngine(
     private var holdY: Float? = null
     private var holdRemainingSec: Float = 0f
     private var catchCount: Int = 0
+    private var missCount: Int = 0
     private var releaseCooldownSec: Float = 0f
+
+    // Jump-pounce physics fields
+    private var crouchElapsedSec: Float = 0f
+    private var missedElapsedSec: Float = 0f
+    private var pounceCooldownSec: Float = 0f
+    private var aimX: Float? = null
+    private var aimY: Float? = null
+    private var velX: Float = 0f
+    private var velY: Float = 0f
+    private var caughtMidAir: Boolean = false
 
     private val hearts = ArrayList<HeartParticle>()
 
     val hitRadiusPx: Float
         get() = HIT_RADIUS_DP * density.coerceAtLeast(1f)
 
+    val pounceHitRadiusPx: Float
+        get() = maxOf(hitRadiusPx, POUNCE_HIT_RADIUS_DP * density.coerceAtLeast(1f))
+
     val floorY: Float
         get() = (arenaHeight - bottomPaddingPx).coerceAtLeast(catHeight)
 
-    val catY: Float
+    val groundCatY: Float
         get() = (floorY - catHeight).coerceAtLeast(0f)
+
+    val catY: Float
+        get() = currentCatY
 
     val reachTopY: Float
         get() = (floorY - catHeight * 1.05f).coerceAtLeast(0f)
+
+    private val pounceGravityPx: Float
+        get() = POUNCE_GRAVITY_DP_PER_SEC2 * density.coerceAtLeast(1f)
 
     fun configureArena(
         arenaWidthPx: Float,
@@ -76,9 +114,14 @@ class TouchChaseEngine(
         catHeightPx: Float,
         bottomPaddingPx: Float = 24f * density,
         resetCatPosition: Boolean = false,
+        topPaddingPx: Float = 24f * density,
     ) {
+        val wasAirborne = phase == TouchChasePhase.POUNCING ||
+            phase == TouchChasePhase.FALLING ||
+            (phase == TouchChasePhase.HOLDING && caughtMidAir)
         arenaWidth = arenaWidthPx.coerceAtLeast(100f)
         arenaHeight = arenaHeightPx.coerceAtLeast(100f)
+        this.topPaddingPx = topPaddingPx.coerceAtLeast(0f)
         this.bottomPaddingPx = bottomPaddingPx.coerceAtLeast(0f)
         catWidth = catWidthPx.coerceIn(24f, arenaWidth)
         catHeight = catHeightPx.coerceIn(24f, arenaHeight)
@@ -87,6 +130,11 @@ class TouchChaseEngine(
             maxX * 0.5f
         } else {
             catX.coerceIn(0f, maxX)
+        }
+        currentCatY = if (resetCatPosition || !wasAirborne) {
+            groundCatY
+        } else {
+            currentCatY.coerceIn(this.topPaddingPx, groundCatY)
         }
     }
 
@@ -97,7 +145,7 @@ class TouchChaseEngine(
 
     fun pawTipPosition(): Pair<Float, Float> {
         val px = if (facingRight) catX + catWidth * 0.74f else catX + catWidth * 0.26f
-        val py = floorY - catHeight * 0.24f
+        val py = currentCatY + catHeight * 0.76f
         return px to py
     }
 
@@ -113,8 +161,19 @@ class TouchChaseEngine(
 
         targetX = clampedX
         targetY = clampedY
+        if (phase == TouchChasePhase.POUNCING || phase == TouchChasePhase.FALLING || phase == TouchChasePhase.MISSED) {
+            return
+        }
+        if (phase == TouchChasePhase.CROUCHING) {
+            // Update aim only during first half of crouch so rapid late dodges work cleanly.
+            if (crouchElapsedSec < CROUCH_DURATION_SEC * 0.55f) {
+                aimX = clampedX
+                aimY = clampedY
+                facingRight = clampedX >= catX + catWidth * 0.5f
+            }
+            return
+        }
         if (phase == TouchChasePhase.RELEASED) {
-            // Brief cooldown prevents immediate double-catch on the same frame.
             if (releaseCooldownSec > 0f) return
         }
 
@@ -123,6 +182,35 @@ class TouchChaseEngine(
 
     fun onFingerUp() {
         fingerDown = false
+        targetX = null
+        targetY = null
+        // If airborne during pounce/fall, let cat fall gracefully to the floor instead of teleporting.
+        if (phase == TouchChasePhase.POUNCING) {
+            phase = TouchChasePhase.FALLING
+            poseState = "fall"
+            velX *= 0.35f
+            if (velY < 0f) velY *= 0.25f
+            aimX = null
+            aimY = null
+            return
+        }
+        if (phase == TouchChasePhase.FALLING) {
+            return
+        }
+        if (phase == TouchChasePhase.HOLDING && caughtMidAir) {
+            holdX = null
+            holdY = null
+            holdRemainingSec = 0f
+            caughtMidAir = false
+            phase = TouchChasePhase.FALLING
+            poseState = "fall"
+            velX = 0f
+            velY = 0f
+            return
+        }
+        if (phase == TouchChasePhase.MISSED) {
+            return
+        }
         cancelActiveInteraction()
     }
 
@@ -137,17 +225,30 @@ class TouchChaseEngine(
         targetY = null
         holdX = null
         holdY = null
+        aimX = null
+        aimY = null
         holdRemainingSec = 0f
         releaseCooldownSec = 0f
+        crouchElapsedSec = 0f
+        missedElapsedSec = 0f
+        pounceCooldownSec = 0f
+        velX = 0f
+        velY = 0f
+        caughtMidAir = false
+        currentCatY = groundCatY
         phase = TouchChasePhase.IDLE
         poseState = "stand"
     }
 
     fun step(dtSec: Float): TouchChaseState {
         if (dtSec <= 0f) return snapshot()
+        val safeDt = dtSec.coerceAtMost(0.08f)
 
         if (releaseCooldownSec > 0f) {
-            releaseCooldownSec = (releaseCooldownSec - dtSec).coerceAtLeast(0f)
+            releaseCooldownSec = (releaseCooldownSec - safeDt).coerceAtLeast(0f)
+        }
+        if (pounceCooldownSec > 0f) {
+            pounceCooldownSec = (pounceCooldownSec - safeDt).coerceAtLeast(0f)
         }
 
         // Update floating heart particles.
@@ -155,19 +256,21 @@ class TouchChaseEngine(
             val iter = hearts.iterator()
             while (iter.hasNext()) {
                 val p = iter.next()
-                p.age += dtSec
+                p.age += safeDt
                 if (p.age >= p.lifetime) {
                     iter.remove()
                 } else {
-                    p.x += p.vx * dtSec
-                    p.y += p.vy * dtSec
+                    p.x += p.vx * safeDt
+                    p.y += p.vy * safeDt
                 }
             }
         }
 
+        val maxX = (arenaWidth - catWidth).coerceAtLeast(0f)
+
         when (phase) {
             TouchChasePhase.HOLDING -> {
-                holdRemainingSec -= dtSec
+                holdRemainingSec -= safeDt
                 if (holdRemainingSec <= 0f) {
                     val hx = holdX ?: pawTipPosition().first
                     val hy = holdY ?: pawTipPosition().second
@@ -175,9 +278,118 @@ class TouchChaseEngine(
                     holdRemainingSec = 0f
                     holdX = null
                     holdY = null
-                    phase = TouchChasePhase.RELEASED
+                    if (caughtMidAir && currentCatY < groundCatY - 4f) {
+                        caughtMidAir = false
+                        phase = TouchChasePhase.FALLING
+                        poseState = "fall"
+                        velX = 0f
+                        velY = 0f
+                    } else {
+                        caughtMidAir = false
+                        currentCatY = groundCatY
+                        phase = TouchChasePhase.RELEASED
+                        poseState = "stand"
+                        releaseCooldownSec = 0.25f
+                    }
+                }
+            }
+
+            TouchChasePhase.FALLING -> {
+                val g = pounceGravityPx
+                catX = (catX + velX * safeDt).coerceIn(0f, maxX)
+                currentCatY += velY * safeDt + 0.5f * g * safeDt * safeDt
+                velY += g * safeDt
+                poseState = "fall"
+                if (currentCatY >= groundCatY) {
+                    currentCatY = groundCatY
+                    velX = 0f
+                    velY = 0f
+                    if (fingerDown && targetX != null && targetY != null) {
+                        phase = TouchChasePhase.RELEASED
+                        poseState = "stand"
+                        releaseCooldownSec = 0.25f
+                    } else {
+                        phase = TouchChasePhase.IDLE
+                        poseState = "stand"
+                    }
+                }
+            }
+
+            TouchChasePhase.CROUCHING -> {
+                if (!fingerDown) {
+                    cancelActiveInteraction()
+                } else {
+                    crouchElapsedSec += safeDt
                     poseState = "stand"
-                    releaseCooldownSec = 0.25f
+                    if (crouchElapsedSec >= CROUCH_DURATION_SEC) {
+                        launchPounce()
+                    }
+                }
+            }
+
+            TouchChasePhase.POUNCING -> {
+                val g = pounceGravityPx
+                catX = (catX + velX * safeDt).coerceIn(0f, maxX)
+                currentCatY += velY * safeDt + 0.5f * g * safeDt * safeDt
+                velY += g * safeDt
+
+                if (currentCatY < topPaddingPx) {
+                    currentCatY = topPaddingPx
+                    if (velY < 0f) velY = 0f
+                }
+
+                poseState = if (velY > 90f * density) "fall" else "play_fight"
+
+                // Live 2D hit test against current fingertip position -> dodgeable!
+                val tx = targetX
+                val ty = targetY
+                if (fingerDown && tx != null && ty != null) {
+                    val (pawX, pawY) = pawTipPosition()
+                    val dist2d = hypot((pawX - tx).toDouble(), (pawY - ty).toDouble()).toFloat()
+                    if (dist2d <= pounceHitRadiusPx) {
+                        currentCatY = currentCatY.coerceAtMost(groundCatY)
+                        phase = TouchChasePhase.HOLDING
+                        poseState = "stand"
+                        holdX = tx
+                        holdY = ty
+                        aimX = null
+                        aimY = null
+                        velX = 0f
+                        velY = 0f
+                        caughtMidAir = currentCatY < groundCatY - 4f
+                        holdRemainingSec = HOLD_DURATION_SEC
+                        catchCount += 1
+                        return snapshot()
+                    }
+                }
+
+                // Touched ground without hitting live fingertip -> dodged / missed!
+                if (currentCatY >= groundCatY) {
+                    currentCatY = groundCatY
+                    velX = 0f
+                    velY = 0f
+                    aimX = null
+                    aimY = null
+                    missCount += 1
+                    missedElapsedSec = 0f
+                    phase = TouchChasePhase.MISSED
+                    poseState = "sulk"
+                }
+            }
+
+            TouchChasePhase.MISSED -> {
+                missedElapsedSec += safeDt
+                poseState = "sulk"
+                if (missedElapsedSec >= MISSED_DURATION_SEC) {
+                    missedElapsedSec = 0f
+                    pounceCooldownSec = POUNCE_COOLDOWN_SEC
+                    if (fingerDown && targetX != null && targetY != null) {
+                        phase = TouchChasePhase.CHASING
+                        evaluateChaseOrCatch()
+                    } else {
+                        phase = TouchChasePhase.IDLE
+                        poseState = "stand"
+                    }
                 }
             }
 
@@ -187,16 +399,16 @@ class TouchChaseEngine(
                 if (!fingerDown || tx == null || ty == null) {
                     cancelActiveInteraction()
                 } else {
-                    // Desired cat X so paw tip aligns directly with target X.
+                    currentCatY = groundCatY
                     val desiredCatX = if (tx >= catX + catWidth * 0.5f) {
                         tx - catWidth * 0.74f
                     } else {
                         tx - catWidth * 0.26f
-                    }.coerceIn(0f, (arenaWidth - catWidth).coerceAtLeast(0f))
+                    }.coerceIn(0f, maxX)
 
                     val dx = desiredCatX - catX
                     val walkSpeedPx = CHASE_SPEED_DP_PER_SEC * density.coerceAtLeast(1f)
-                    val maxStep = walkSpeedPx * dtSec
+                    val maxStep = walkSpeedPx * safeDt
 
                     if (abs(dx) > 4f) {
                         facingRight = dx > 0f
@@ -204,8 +416,7 @@ class TouchChaseEngine(
                             desiredCatX
                         } else {
                             catX + (if (dx > 0f) maxStep else -maxStep)
-                        }
-                        catX = catX.coerceIn(0f, (arenaWidth - catWidth).coerceAtLeast(0f))
+                        }.coerceIn(0f, maxX)
                         poseState = if (facingRight) "walk_right" else "walk_left"
                     } else {
                         facingRight = tx >= catX + catWidth * 0.5f
@@ -217,6 +428,7 @@ class TouchChaseEngine(
             }
 
             TouchChasePhase.RELEASED -> {
+                currentCatY = groundCatY
                 if (fingerDown && targetX != null && targetY != null && releaseCooldownSec <= 0f) {
                     evaluateChaseOrCatch()
                 } else if (!fingerDown) {
@@ -226,11 +438,33 @@ class TouchChaseEngine(
             }
 
             TouchChasePhase.IDLE -> {
+                currentCatY = groundCatY
                 poseState = "stand"
             }
         }
 
         return snapshot()
+    }
+
+    private fun launchPounce() {
+        val tx = aimX ?: targetX ?: (catX + catWidth * 0.5f)
+        val ty = aimY ?: targetY ?: (groundCatY - catHeight * 0.5f)
+        facingRight = tx >= catX + catWidth * 0.5f
+
+        val (pawX, pawY) = pawTipPosition()
+        val g = pounceGravityPx
+        val peakPawY = maxOf(topPaddingPx + catHeight * 0.20f, minOf(pawY, ty) - 24f * density)
+        val hUp = (pawY - peakPawY).coerceAtLeast(36f * density)
+        val hDown = (ty - peakPawY).coerceAtLeast(8f * density)
+
+        velY = -sqrt(2f * g * hUp)
+        val tToAim = (-velY / g) + sqrt(2f * hDown / g)
+        val maxVx = 560f * density.coerceAtLeast(1f)
+        velX = ((tx - pawX) / tToAim.coerceAtLeast(0.16f)).coerceIn(-maxVx, maxVx)
+
+        crouchElapsedSec = 0f
+        phase = TouchChasePhase.POUNCING
+        poseState = "play_fight"
     }
 
     private fun evaluateChaseOrCatch() {
@@ -241,26 +475,31 @@ class TouchChaseEngine(
         val (pawX, pawY) = pawTipPosition()
         val dist2d = hypot((pawX - tx).toDouble(), (pawY - ty).toDouble()).toFloat()
 
-        // True 2D Euclidean paw-tip-to-target hit test!
+        // True 2D Euclidean paw-tip-to-target hit test on the ground.
         if (dist2d <= hitRadiusPx) {
             phase = TouchChasePhase.HOLDING
             poseState = "stand"
             holdX = tx
             holdY = ty
+            caughtMidAir = false
             holdRemainingSec = HOLD_DURATION_SEC
             catchCount += 1
             return
         }
 
         if (ty < reachTopY) {
-            // Fingertip is high up: cat waits below along the floor without mid-air catch.
-            phase = TouchChasePhase.WAITING
             val catCenterX = catX + catWidth * 0.5f
-            poseState = if (abs(tx - catCenterX) > 16f) {
-                if (tx > catCenterX) "walk_right" else "walk_left"
-            } else {
-                "stand"
+            val launchHoriz = maxOf(catWidth * POUNCE_LAUNCH_HORIZ_FACTOR, 140f * density)
+            if (abs(tx - catCenterX) <= launchHoriz && pounceCooldownSec <= 0f) {
+                phase = TouchChasePhase.CROUCHING
+                poseState = "stand"
+                crouchElapsedSec = 0f
+                aimX = tx
+                aimY = ty
+                return
             }
+            phase = TouchChasePhase.CHASING
+            poseState = if (tx > catCenterX) "walk_right" else "walk_left"
         } else {
             phase = TouchChasePhase.CHASING
             poseState = if (facingRight) "walk_right" else "walk_left"
@@ -283,12 +522,43 @@ class TouchChaseEngine(
         }
     }
 
+    private fun computeVisualTransform(): Triple<Float, Float, Float> = when (phase) {
+        TouchChasePhase.CROUCHING -> {
+            val p = (crouchElapsedSec / CROUCH_DURATION_SEC).coerceIn(0f, 1f)
+            val eased = p * p
+            Triple(1f + 0.12f * eased, 1f - 0.18f * eased, 0f)
+        }
+
+        TouchChasePhase.POUNCING -> {
+            val rawDeg = (atan2(velY.toDouble(), maxOf(120f * density, abs(velX)).toDouble()) * 180.0 / PI).toFloat() * 0.42f
+            val clamped = rawDeg.coerceIn(-22f, 20f)
+            val rot = if (facingRight) clamped else -clamped
+            Triple(0.95f, 1.07f, rot)
+        }
+
+        TouchChasePhase.FALLING -> Triple(0.97f, 1.04f, 0f)
+
+        TouchChasePhase.MISSED -> {
+            val fade = (1f - missedElapsedSec / MISSED_DURATION_SEC).coerceIn(0f, 1f)
+            val wiggle = sin(missedElapsedSec * 26.0).toFloat() * 3.5f * fade
+            Triple(1.03f, 0.96f, wiggle)
+        }
+
+        else -> Triple(1f, 1f, 0f)
+    }
+
     fun snapshot(): TouchChaseState {
         val (pawX, pawY) = pawTipPosition()
+        val (sx, sy, rot) = computeVisualTransform()
+        val missedAlpha = if (phase == TouchChasePhase.MISSED) {
+            (1f - missedElapsedSec / MISSED_DURATION_SEC).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
         return TouchChaseState(
             phase = phase,
             catX = catX,
-            catY = catY,
+            catY = currentCatY,
             catWidth = catWidth,
             catHeight = catHeight,
             facingRight = facingRight,
@@ -301,13 +571,27 @@ class TouchChaseEngine(
             holdY = holdY,
             holdRemainingSec = holdRemainingSec,
             catchCount = catchCount,
+            missCount = missCount,
             hearts = hearts.toList(),
+            scaleX = sx,
+            scaleY = sy,
+            rotationDeg = rot,
+            aimX = aimX,
+            aimY = aimY,
+            missedAlpha = missedAlpha,
+            airborne = currentCatY < groundCatY - 4f,
         )
     }
 
     companion object {
-        const val HIT_RADIUS_DP = 10f // within 8–12dp spec
+        const val HIT_RADIUS_DP = 10f
+        const val POUNCE_HIT_RADIUS_DP = 24f
         const val HOLD_DURATION_SEC = 0.35f
-        const val CHASE_SPEED_DP_PER_SEC = 135f
+        const val CHASE_SPEED_DP_PER_SEC = 145f
+        const val CROUCH_DURATION_SEC = 0.24f
+        const val MISSED_DURATION_SEC = 0.85f
+        const val POUNCE_COOLDOWN_SEC = 0.35f
+        const val POUNCE_GRAVITY_DP_PER_SEC2 = 1350f
+        const val POUNCE_LAUNCH_HORIZ_FACTOR = 1.25f
     }
 }

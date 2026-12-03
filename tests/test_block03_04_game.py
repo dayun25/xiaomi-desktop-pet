@@ -605,39 +605,97 @@ def test_full_chase_catch_hold_and_release_round() -> None:
     assert backend.clip_calls[-1] is None
 
 
-def test_high_cursor_cat_waits_below_and_never_catches_midair() -> None:
+def test_high_cursor_pounce_catches_stationary_cursor_midair_and_lands() -> None:
+    """When cursor stays high in place (not dodged), cat crouches, leaps parabolically, catches mid-air, holds, and lands."""
     clock = FakeClock(500.0)
     avail = (0, 0, 1920, 1040)
-    win = FakePetWindow(x=400.0, y=1040 - 184, width=184, height=184, scale=0.72)
-    backend = FakeWin32Backend(virtual_rect=(0, 0, 1920, 1080), cursor_pos=(536, 40))
+    ground_y = 1040.0 - 184.0
+    win = FakePetWindow(x=400.0, y=ground_y, width=184, height=184, scale=0.72)
+    target_x, target_y = 580.0, 460.0
+    backend = FakeWin32Backend(virtual_rect=(0, 0, 1920, 1080), cursor_pos=(round(target_x), round(target_y)))
+    hold = WinCursorHold(backend=backend, enabled=True)
+    finished: list[str] = []
+    ctrl = MouseChaseController(win, cursor_hold=hold, clock=clock, on_finished=finished.append)
+
+    assert ctrl.start() is True
+
+    saw_crouch = False
+    saw_pounce = False
+    saw_midair_catch = False
+    saw_falling = False
+    min_y_reached = ground_y
+
+    for _ in range(140):
+        clock.advance(0.02)
+        res = ctrl.step(0.02, (target_x, target_y), avail_rect=avail, screen_dpr=1.0, window_is_foreground=True)
+        min_y_reached = min(min_y_reached, win._pos_y)
+        if res["phase"] == "crouching":
+            saw_crouch = True
+        elif res["phase"] == "pouncing":
+            saw_pounce = True
+        elif res["action"] == "caught_midair":
+            saw_midair_catch = True
+        elif res["phase"] == "falling":
+            saw_falling = True
+        elif res["action"] == "caught_completed":
+            break
+
+    assert saw_crouch is True
+    assert saw_pounce is True
+    assert saw_midair_catch is True
+    assert saw_falling is True
+    assert min_y_reached < ground_y - 180.0
+    assert ctrl.catches_count == 1
+    assert ctrl.misses_count == 0
+    assert win.hearts_spawned >= 3
+    assert win._pos_y == pytest.approx(ground_y)
+    assert finished == ["caught_completed"]
+    assert hold.is_holding is False
+
+
+def test_high_cursor_pounce_dodged_triggers_missed_sulk_then_resumes() -> None:
+    """When player dodges cursor away after pounce launch, cat whiffs, lands sulking (no hearts/catch), then resumes chasing."""
+    clock = FakeClock(700.0)
+    avail = (0, 0, 1920, 1040)
+    ground_y = 1040.0 - 184.0
+    win = FakePetWindow(x=400.0, y=ground_y, width=184, height=184, scale=0.72)
+    aim_pos = (580.0, 480.0)
+    dodged_pos = (1300.0, 260.0)
+    backend = FakeWin32Backend(virtual_rect=(0, 0, 1920, 1080), cursor_pos=(580, 480))
     hold = WinCursorHold(backend=backend, enabled=True)
     ctrl = MouseChaseController(win, cursor_hold=hold, clock=clock)
 
     assert ctrl.start() is True
 
-    # Put cursor directly above the cat's paw X, but near top of screen (y=40)
-    paw_x, _paw_y = compute_paw_tip_screen_pos(400.0, 1040 - 184, 184, 184, facing_right=True, scale=0.72)
-    start_x = win._pos_x
+    cursor = aim_pos
+    saw_launch = False
+    saw_missed = False
+    saw_recovered = False
 
-    for _ in range(40):
-        clock.advance(0.05)
-        res = ctrl.step(0.05, (paw_x, 40.0), avail_rect=avail, screen_dpr=1.0, window_is_foreground=True)
-        assert res["phase"] == "chasing"
-        assert res["action"] == "waiting"
-        assert res["state"] == "stand"
-        assert res["distance"] > 500.0
+    for _ in range(180):
+        clock.advance(0.02)
+        res = ctrl.step(0.02, cursor, avail_rect=avail, screen_dpr=1.0, window_is_foreground=True)
+        if res["action"] == "pounce_launch":
+            saw_launch = True
+            # Player dodges cursor far away right after takeoff!
+            cursor = dodged_pos
+        elif res["phase"] == "missed":
+            saw_missed = True
+            assert res["state"] == "sulk"
+        elif res["action"] == "missed_recovered":
+            saw_recovered = True
+            break
 
-    # Cat stayed below on ground, never moved, never caught, never clipped cursor!
-    assert win._pos_x == pytest.approx(start_x)
+    assert saw_launch is True
+    assert saw_missed is True
+    assert saw_recovered is True
     assert ctrl.catches_count == 0
+    assert ctrl.misses_count == 1
+    assert win.hearts_spawned == 0
     assert hold.is_holding is False
     assert backend.clip_calls == []
-
-    # Cursor moves to top-left: cat turns to face left while still waiting
-    clock.advance(0.05)
-    res_left = ctrl.step(0.05, (100.0, 50.0), avail_rect=avail, screen_dpr=1.0, window_is_foreground=True)
-    assert res_left["action"] == "waiting"
-    assert ctrl.facing_right is False
+    assert ctrl.is_active is True
+    assert win._pos_y == pytest.approx(ground_y)
 
 
 def test_refuses_to_start_when_low_disturbance_zero_scale_or_hidden() -> None:

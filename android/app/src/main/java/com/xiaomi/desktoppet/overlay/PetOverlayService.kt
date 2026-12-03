@@ -60,7 +60,6 @@ import com.xiaomi.desktoppet.model.PetInstanceConfig
 import com.xiaomi.desktoppet.model.PetManifest
 import com.xiaomi.desktoppet.model.PetState
 import com.xiaomi.desktoppet.model.StateSpec
-import com.xiaomi.desktoppet.ui.ChaseGameActivity
 import com.xiaomi.desktoppet.ui.MainActivity
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -81,6 +80,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
     private val controllers = LinkedHashMap<String, PetInstanceController>()
 
     private var quickMenuOverlay: QuickMenuOverlay? = null
+    private var touchChaseOverlay: TouchChaseOverlay? = null
     private var duoManifest: DuoManifest? = null
     private var activeDuoOverlay: ActiveDuoOverlay? = null
     private var topZPetId: String? = null
@@ -249,6 +249,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         }
 
         quickMenuOverlay = QuickMenuOverlay(this, windowManager, this)
+        touchChaseOverlay = TouchChaseOverlay(this, windowManager)
 
         manifests.forEachIndexed { index, manifest ->
             val instCfg = appConfig.petConfig(manifest.petId, manifest.defaultScalePercent)
@@ -392,6 +393,10 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             ACTION_TRIGGER_DUO_INTERACTION -> {
                 triggerManualDuoInteraction()
             }
+
+            ACTION_START_TOUCH_CHASE -> {
+                launchTouchChase(targetPetId)
+            }
         }
         return START_STICKY
     }
@@ -424,6 +429,8 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         }
         quickMenuOverlay?.dismiss()
         quickMenuOverlay = null
+        touchChaseOverlay?.dismiss()
+        touchChaseOverlay = null
 
         for (c in controllers.values) {
             c.destroy()
@@ -826,7 +833,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 groundY = bounds.groundYFor(h.roundToInt()).toFloat(),
                 isDragging = c.isDragging,
                 isHiddenAtEdge = c.hideStage != HideStage.NONE,
-                isInGame = false,
+                isInGame = touchChaseOverlay?.showingPetId() == c.petId,
                 walkStartMs = c.walkStartMs,
                 screenLeft = bounds.left.toFloat(),
                 screenRight = bounds.right.toFloat(),
@@ -1312,6 +1319,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
     private fun applyLowDisturbanceMode(enabled: Boolean, persist: Boolean) {
         appConfig = appConfig.copy(lowDisturbanceMode = enabled).clamped()
         if (enabled) {
+            touchChaseOverlay?.dismiss()
             applySocialCommands(socialCoordinator.cancelAll(applyCooldown = false, endReason = "dnd"))
             endActiveDuoOverlay()
             val bounds = computeScreenBounds()
@@ -1448,14 +1456,46 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             ).show()
             return
         }
-        interruptSocialFor(petId)
         val c = controllers[petId] ?: controllers.values.firstOrNull() ?: return
-        val intent = Intent(this, ChaseGameActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            putExtra(ChaseGameActivity.EXTRA_PET_ID, c.petId)
-            putExtra(ChaseGameActivity.EXTRA_SCALE_PERCENT, c.instanceConfig.scalePercent)
+        quickMenuOverlay?.dismiss()
+        interruptSocialFor(c.petId)
+        endActiveDuoOverlay()
+
+        val wasAttached = c.overlayAttached
+        if (wasAttached) {
+            c.petView?.visibility = View.GONE
         }
-        startActivity(intent)
+        val rawBounds = computeRawScreenBounds()
+        val fullBottom = computeFullScreenBottomPx()
+        val topInset = rawBounds.top.coerceAtLeast(0)
+        val bottomInset = (fullBottom - rawBounds.bottom).coerceAtLeast(0)
+        val startX = if (wasAttached) c.physics.posX else null
+
+        touchChaseOverlay?.show(
+            manifest = c.manifest,
+            scalePercent = c.instanceConfig.scalePercent,
+            initialCatX = startX,
+            topInsetPx = topInset,
+            bottomInsetPx = bottomInset,
+            onDismiss = { dismissedPetId, finalCatX ->
+                val target = controllers[dismissedPetId] ?: return@show
+                if (target.overlayAttached && target.instanceConfig.isEffectivelyVisible) {
+                    val bounds = computeScreenBounds()
+                    val fullW = target.currentWindowWidth()
+                    val fullH = target.currentWindowHeight()
+                    val (cx, cy) = bounds.clampPosition(
+                        x = finalCatX.roundToInt(),
+                        y = bounds.groundYFor(fullH),
+                        petWidthPx = fullW,
+                        petHeightPx = fullH,
+                    )
+                    target.applyPosition(cx.toFloat(), cy.toFloat())
+                    target.petView?.visibility = if (sceneAutoHidden) View.INVISIBLE else View.VISIBLE
+                    target.setState("stand")
+                    publishSnapshot()
+                }
+            },
+        )
     }
 
     private fun handleReminder(title: String, message: String) {
@@ -3668,6 +3708,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         const val ACTION_TOGGLE_POMODORO = "com.xiaomi.desktoppet.action.TOGGLE_POMODORO"
         const val ACTION_SET_WATER_REMINDER = "com.xiaomi.desktoppet.action.SET_WATER_REMINDER"
         const val ACTION_TRIGGER_DUO_INTERACTION = "com.xiaomi.desktoppet.action.TRIGGER_DUO_INTERACTION"
+        const val ACTION_START_TOUCH_CHASE = "com.xiaomi.desktoppet.action.START_TOUCH_CHASE"
 
         const val EXTRA_PET_ID = "pet_id"
         const val EXTRA_SNACK_TYPE = "snack_type"

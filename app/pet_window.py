@@ -2368,10 +2368,20 @@ class PetWindow(QWidget):
             if not pixmap.isNull():
                 draw_x, draw_y, draw_w, draw_h = self._draw_rect_for_spec(self._current_spec)
                 tilt_deg = self.current_peek_tilt_degrees()
+                chase_sx, chase_sy, chase_rot = (
+                    self.mouse_chase.visual_transform()
+                    if self.mouse_chase.is_active
+                    else (1.0, 1.0, 0.0)
+                )
+                has_chase_xform = (
+                    abs(chase_sx - 1.0) > 1e-3
+                    or abs(chase_sy - 1.0) > 1e-3
+                    or abs(chase_rot) > 1e-3
+                )
                 flip_cat = self._social_facing_flip and not self._current_state_name.startswith(
                     ("edge_peek_", "walk_")
                 )
-                if flip_cat or abs(tilt_deg) > 1e-3:
+                if flip_cat or abs(tilt_deg) > 1e-3 or has_chase_xform:
                     painter.save()
                     if flip_cat:
                         painter.translate(float(self.width()), 0.0)
@@ -2381,6 +2391,15 @@ class PetWindow(QWidget):
                         painter.translate(cx, cy)
                         painter.rotate(tilt_deg)
                         painter.translate(-cx, -cy)
+                    if has_chase_xform:
+                        anchor_x = draw_x + draw_w * 0.5
+                        anchor_y = draw_y + draw_h
+                        painter.translate(anchor_x, anchor_y)
+                        if abs(chase_rot) > 1e-3:
+                            painter.rotate(chase_rot)
+                        if abs(chase_sx - 1.0) > 1e-3 or abs(chase_sy - 1.0) > 1e-3:
+                            painter.scale(chase_sx, chase_sy)
+                        painter.translate(-anchor_x, -anchor_y)
                     painter.drawPixmap(draw_x, draw_y, pixmap)
                     painter.restore()
                 else:

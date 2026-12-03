@@ -729,13 +729,12 @@ class MainActivity : AppCompatActivity() {
             ).show()
             return
         }
-        val scalePercent = latestSnapshot.pet(petId)?.instanceConfig?.scalePercent
-            ?: repository.loadAppConfig().petConfig(petId).scalePercent
-        val intent = Intent(this, ChaseGameActivity::class.java).apply {
-            putExtra(ChaseGameActivity.EXTRA_PET_ID, petId)
-            putExtra(ChaseGameActivity.EXTRA_SCALE_PERCENT, scalePercent)
+        requireRunningThen {
+            PetOverlayService.sendCommand(this, PetOverlayService.ACTION_START_TOUCH_CHASE) {
+                putExtra(PetOverlayService.EXTRA_PET_ID, petId)
+            }
+            moveTaskToBack(true)
         }
-        startActivity(intent)
     }
 
     private fun summonPets() {

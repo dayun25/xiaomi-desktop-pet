@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import com.xiaomi.desktoppet.engine.HideStage
 import com.xiaomi.desktoppet.engine.PomodoroPhase
+import com.xiaomi.desktoppet.engine.UpdateDownloadSnapshot
 import com.xiaomi.desktoppet.model.AppPetConfig
 import com.xiaomi.desktoppet.model.PetConfig
 import com.xiaomi.desktoppet.model.PetInstanceConfig
@@ -58,16 +59,27 @@ data class PetRuntimeSnapshot(
 }
 
 object PetRuntimeBus {
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler: Handler? by lazy {
+        try {
+            Looper.getMainLooper()?.let { Handler(it) }
+        } catch (_: Throwable) {
+            null
+        }
+    }
     private val listeners = CopyOnWriteArraySet<(PetRuntimeSnapshot) -> Unit>()
+    private val updateDownloadListeners = CopyOnWriteArraySet<(UpdateDownloadSnapshot) -> Unit>()
 
     @Volatile
     var snapshot: PetRuntimeSnapshot = PetRuntimeSnapshot()
         private set
 
+    @Volatile
+    var updateDownloadSnapshot: UpdateDownloadSnapshot = UpdateDownloadSnapshot()
+        private set
+
     fun publish(newSnapshot: PetRuntimeSnapshot) {
         snapshot = newSnapshot
-        mainHandler.post {
+        postToMain {
             for (listener in listeners) {
                 listener(newSnapshot)
             }
@@ -81,5 +93,32 @@ object PetRuntimeBus {
 
     fun unsubscribe(listener: (PetRuntimeSnapshot) -> Unit) {
         listeners.remove(listener)
+    }
+
+    fun publishUpdateDownload(newSnapshot: UpdateDownloadSnapshot) {
+        updateDownloadSnapshot = newSnapshot
+        postToMain {
+            for (listener in updateDownloadListeners) {
+                listener(newSnapshot)
+            }
+        }
+    }
+
+    fun subscribeUpdateDownload(listener: (UpdateDownloadSnapshot) -> Unit) {
+        updateDownloadListeners.add(listener)
+        listener(updateDownloadSnapshot)
+    }
+
+    fun unsubscribeUpdateDownload(listener: (UpdateDownloadSnapshot) -> Unit) {
+        updateDownloadListeners.remove(listener)
+    }
+
+    private fun postToMain(block: () -> Unit) {
+        val handler = mainHandler
+        if (handler != null) {
+            handler.post(block)
+        } else {
+            block()
+        }
     }
 }

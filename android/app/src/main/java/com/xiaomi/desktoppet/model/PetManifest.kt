@@ -22,6 +22,8 @@ data class PetCatalogEntry(
     val petId: String,
     val manifestPath: String,
     val assetPrefix: String,
+    val isImported: Boolean = false,
+    val localDirPath: String? = null,
 )
 
 data class PetManifest(
@@ -34,6 +36,8 @@ data class PetManifest(
     val states: Map<String, StateSpec>,
     val petId: String = DEFAULT_PET_ID,
     val assetPrefix: String = "",
+    val isImported: Boolean = false,
+    val localDirPath: String? = null,
 ) {
     val defaultScalePercent: Int
         get() = PetInstanceConfig.legacyScaleToPercent(defaultScale)
@@ -44,6 +48,10 @@ data class PetManifest(
 
     fun resolveAssetPath(relPath: String): String {
         val clean = relPath.trim().replace('\\', '/').trimStart('/')
+        val localDir = localDirPath?.trim()?.replace('\\', '/')?.trimEnd('/')
+        if (!localDir.isNullOrEmpty()) {
+            return "$FILE_PATH_PREFIX$localDir/$clean"
+        }
         val prefix = assetPrefix.trim().replace('\\', '/').trim('/')
         return if (prefix.isEmpty()) clean else "$prefix/$clean"
     }
@@ -64,6 +72,7 @@ data class PetManifest(
     companion object {
         const val DEFAULT_PET_ID = "xiaomi"
         const val DEFAULT_PET_NAME = "小咪"
+        const val FILE_PATH_PREFIX = "file://"
 
         val EASTER_STATE_NAMES: List<String> = listOf(
             "easter_sploot",
@@ -132,37 +141,133 @@ object ManifestParser {
         return entries
     }
 
-    fun discoverEntries(assets: AssetManager): List<PetCatalogEntry> = discoverEntries { dir ->
-        try {
-            assets.list(dir)?.toList().orEmpty()
-        } catch (_: Exception) {
-            emptyList()
+    fun discoverImportedEntries(
+        importedPetsRoot: File?,
+        reservedIds: Set<String> = emptySet(),
+    ): List<PetCatalogEntry> {
+        if (importedPetsRoot == null || !importedPetsRoot.isDirectory) return emptyList()
+        val reservedLower = reservedIds.map { it.lowercase() }.toSet()
+        val dirs = importedPetsRoot.listFiles()
+            ?.filter { it.isDirectory && !it.name.startsWith(".") }
+            ?.sortedBy { it.name }
+            .orEmpty()
+        val entries = mutableListOf<PetCatalogEntry>()
+        for (dir in dirs) {
+            val id = dir.name.trim()
+            if (id.isEmpty() || id.lowercase() in reservedLower) continue
+            val manifestFile = File(dir, "manifest.json")
+            if (manifestFile.isFile) {
+                entries.add(
+                    PetCatalogEntry(
+                        petId = id,
+                        manifestPath = manifestFile.absolutePath,
+                        assetPrefix = "",
+                        isImported = true,
+                        localDirPath = dir.absolutePath,
+                    ),
+                )
+            }
+        }
+        return entries
+    }
+
+    @JvmOverloads
+    fun discoverEntries(
+        assets: AssetManager,
+        importedPetsRoot: File? = null,
+    ): List<PetCatalogEntry> {
+        val builtIn = discoverEntries { dir ->
+            try {
+                assets.list(dir)?.toList().orEmpty()
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+        val imported = discoverImportedEntries(
+            importedPetsRoot = importedPetsRoot,
+            reservedIds = builtIn.map { it.petId }.toSet(),
+        )
+        return builtIn + imported
+    }
+
+    @JvmOverloads
+    fun discoverEntries(
+        assetsDir: File,
+        importedPetsRoot: File? = null,
+    ): List<PetCatalogEntry> {
+        val builtIn = discoverEntries { dir ->
+            val target = if (dir.isEmpty()) assetsDir else File(assetsDir, dir)
+            target.list()?.toList().orEmpty()
+        }
+        val imported = discoverImportedEntries(
+            importedPetsRoot = importedPetsRoot,
+            reservedIds = builtIn.map { it.petId }.toSet(),
+        )
+        return builtIn + imported
+    }
+
+    fun loadFromLocalDir(
+        petDir: File,
+        petId: String = petDir.name,
+        isImported: Boolean = true,
+    ): PetManifest {
+        val manifestFile = File(petDir, "manifest.json")
+        if (!manifestFile.isFile) {
+            throw ManifestParseException("本地宠物包缺少 manifest.json")
+        }
+        val rootCanonical = petDir.canonicalFile
+        val rootPrefix = rootCanonical.path + File.separator
+        val json = manifestFile.readText(Charsets.UTF_8)
+        return parse(
+            jsonText = json,
+            petId = petId,
+            assetPrefix = "",
+            isImported = isImported,
+            localDirPath = petDir.absolutePath,
+        ) { relPath ->
+            try {
+                val candidate = File(petDir, relPath).canonicalFile
+                candidate.path.startsWith(rootPrefix) && candidate.isFile
+            } catch (_: Exception) {
+                false
+            }
         }
     }
 
-    fun discoverEntries(assetsDir: File): List<PetCatalogEntry> = discoverEntries { dir ->
-        val target = if (dir.isEmpty()) assetsDir else File(assetsDir, dir)
-        target.list()?.toList().orEmpty()
+    fun loadFromEntry(assets: AssetManager, entry: PetCatalogEntry): PetManifest {
+        if (entry.isImported && !entry.localDirPath.isNullOrBlank()) {
+            return loadFromLocalDir(
+                petDir = File(entry.localDirPath),
+                petId = entry.petId,
+                isImported = true,
+            )
+        }
+        val json = assets.open(entry.manifestPath).bufferedReader(Charsets.UTF_8).use { it.readText() }
+        return parse(
+            jsonText = json,
+            petId = entry.petId,
+            assetPrefix = entry.assetPrefix,
+            isImported = false,
+            localDirPath = null,
+        ) { fullAssetPath ->
+            try {
+                assets.open(fullAssetPath).use { true }
+            } catch (_: Exception) {
+                false
+            }
+        }
     }
 
-    fun loadAllFromAssets(assets: AssetManager): List<PetManifest> {
-        val entries = discoverEntries(assets)
+    @JvmOverloads
+    fun loadAllFromAssets(
+        assets: AssetManager,
+        importedPetsRoot: File? = null,
+    ): List<PetManifest> {
+        val entries = discoverEntries(assets, importedPetsRoot)
         val result = mutableListOf<PetManifest>()
         for (entry in entries) {
             try {
-                val json = assets.open(entry.manifestPath).bufferedReader(Charsets.UTF_8).use { it.readText() }
-                val manifest = parse(
-                    jsonText = json,
-                    petId = entry.petId,
-                    assetPrefix = entry.assetPrefix,
-                ) { fullAssetPath ->
-                    try {
-                        assets.open(fullAssetPath).use { true }
-                    } catch (_: Exception) {
-                        false
-                    }
-                }
-                result.add(manifest)
+                result.add(loadFromEntry(assets, entry))
             } catch (_: Exception) {
                 // Skip invalid optional pet packs so valid pets still launch cleanly.
             }
@@ -174,6 +279,8 @@ object ManifestParser {
         jsonText: String,
         petId: String = PetManifest.DEFAULT_PET_ID,
         assetPrefix: String = "",
+        isImported: Boolean = false,
+        localDirPath: String? = null,
         assetExists: (String) -> Boolean = { true },
     ): PetManifest {
         val root = try {
@@ -252,6 +359,8 @@ object ManifestParser {
             states = parsedStates,
             petId = cleanPetId,
             assetPrefix = cleanPrefix,
+            isImported = isImported,
+            localDirPath = localDirPath,
         )
     }
 

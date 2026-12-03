@@ -32,6 +32,10 @@ PAGES_MANIFEST_URL = "https://dayun25.github.io/xiaomi-desktop-pet/downloads/man
 GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/dayun25/xiaomi-desktop-pet/releases/latest"
 RELEASE_PAGE_URL = PAGES_BASE_URL
 DEFAULT_TIMEOUT_SEC = 7.0
+DEFAULT_GITHUB_PROXY_PREFIXES: tuple[str, ...] = (
+    "https://ghfast.top/",
+    "https://gh-proxy.com/",
+)
 
 _VERSION_RE = re.compile(r"^[vV]?\s*(\d+(?:\.\d+)*)")
 
@@ -52,6 +56,7 @@ class ReleaseInfo:
     sha256: str = ""
     fallback_download_url: str = ""
     size_bytes: int = 0
+    mirror_urls: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -258,17 +263,80 @@ def select_asset_download(
     return (url, name)
 
 
-def select_asset_metadata(
+def normalize_mirror_urls(raw_urls: Any) -> tuple[str, ...]:
+    """Filter explicit mirror_urls to unique HTTPS URLs preserving order."""
+    if not isinstance(raw_urls, (list, tuple)):
+        return ()
+    seen: set[str] = set()
+    result: list[str] = []
+    for item in raw_urls:
+        if not isinstance(item, str):
+            continue
+        cleaned = item.strip()
+        if not cleaned.lower().startswith("https://"):
+            continue
+        if cleaned not in seen:
+            seen.add(cleaned)
+            result.append(cleaned)
+    return tuple(result)
+
+
+def build_download_candidates(release: ReleaseInfo) -> list[str]:
+    """Build ordered, deduplicated download URL candidates for a release.
+
+    Priority:
+      1. Explicit ``mirror_urls`` from manifest.json (HTTPS only)
+      2. Lightweight CN GitHub proxy candidates when a ``https://github.com/...`` release URL exists
+      3. Primary ``download_url`` (GitHub Pages)
+      4. Direct ``fallback_download_url`` (GitHub Releases)
+    """
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw_url: str | None, *, require_https: bool = False) -> None:
+        if not isinstance(raw_url, str):
+            return
+        cleaned = raw_url.strip()
+        if not cleaned:
+            return
+        lower = cleaned.lower()
+        if require_https:
+            if not lower.startswith("https://"):
+                return
+        elif not (lower.startswith("https://") or lower.startswith("http://")):
+            return
+        if cleaned not in seen:
+            seen.add(cleaned)
+            candidates.append(cleaned)
+
+    for mirror in release.mirror_urls:
+        _add(mirror, require_https=True)
+
+    github_url = ""
+    for candidate_gh in (release.fallback_download_url, release.download_url):
+        if isinstance(candidate_gh, str) and candidate_gh.strip().lower().startswith("https://github.com/"):
+            github_url = candidate_gh.strip()
+            break
+    if github_url:
+        for prefix in DEFAULT_GITHUB_PROXY_PREFIXES:
+            _add(f"{prefix.rstrip('/')}/{github_url}", require_https=True)
+
+    _add(release.download_url)
+    _add(release.fallback_download_url)
+    return candidates
+
+
+def _select_asset_record(
     assets: Any,
     *,
     platform_name: str | None = None,
     machine: str | None = None,
     pages_base_url: str = PAGES_BASE_URL,
-) -> tuple[str, str, str, str, int]:
-    """Return (primary_url, asset_name, sha256, fallback_url, size_bytes) for this platform."""
+) -> tuple[str, str, str, str, int, tuple[str, ...]]:
+    """Return (primary_url, asset_name, sha256, fallback_url, size_bytes, mirror_urls)."""
     suffix = detect_platform_asset_suffix(platform_name=platform_name, machine=machine)
     if not suffix or not isinstance(assets, list):
-        return ("", "", "", "", 0)
+        return ("", "", "", "", 0, ())
 
     suffix_lower = suffix.lower()
     for item in assets:
@@ -288,12 +356,30 @@ def select_asset_metadata(
         sha256 = normalize_sha256(item.get("digest"))
         raw_size = item.get("size")
         size_bytes = int(raw_size) if isinstance(raw_size, int) and raw_size > 0 else 0
+        mirror_urls = normalize_mirror_urls(item.get("mirror_urls"))
         if mirror:
             fallback = browser_url if browser_url and browser_url != mirror else ""
-            return (mirror, name.strip(), sha256, fallback, size_bytes)
+            return (mirror, name.strip(), sha256, fallback, size_bytes, mirror_urls)
         if browser_url:
-            return (browser_url, name.strip(), sha256, "", size_bytes)
-    return ("", "", "", "", 0)
+            return (browser_url, name.strip(), sha256, "", size_bytes, mirror_urls)
+    return ("", "", "", "", 0, ())
+
+
+def select_asset_metadata(
+    assets: Any,
+    *,
+    platform_name: str | None = None,
+    machine: str | None = None,
+    pages_base_url: str = PAGES_BASE_URL,
+) -> tuple[str, str, str, str, int]:
+    """Return (primary_url, asset_name, sha256, fallback_url, size_bytes) for this platform."""
+    url, name, sha256, fallback, size_bytes, _mirrors = _select_asset_record(
+        assets,
+        platform_name=platform_name,
+        machine=machine,
+        pages_base_url=pages_base_url,
+    )
+    return (url, name, sha256, fallback, size_bytes)
 
 
 def parse_release_payload(
@@ -319,7 +405,7 @@ def parse_release_payload(
     published = published_at.strip() if isinstance(published_at, str) else ""
     notes = summarize_release_notes(data.get("body"))
 
-    download_url, asset_name, sha256, fallback_url, size_bytes = select_asset_metadata(
+    download_url, asset_name, sha256, fallback_url, size_bytes, mirror_urls = _select_asset_record(
         data.get("assets"),
         platform_name=platform_name,
         machine=machine,
@@ -341,6 +427,7 @@ def parse_release_payload(
         sha256=sha256,
         fallback_download_url=fallback_url,
         size_bytes=size_bytes,
+        mirror_urls=mirror_urls,
     )
 
 
@@ -585,19 +672,33 @@ def download_release_asset(
         safe_name = f"XiaoMi-Pet-v{release.version}.zip"
     zip_path = staging_dir / safe_name
 
-    urls = [u for u in (release.download_url, release.fallback_download_url) if u]
+    # Fast path: reuse already-downloaded & SHA-256 verified archive if present.
+    if (
+        zip_path.is_file()
+        and zip_path.stat().st_size > 0
+        and release.sha256
+        and verify_file_sha256(zip_path, release.sha256)
+    ):
+        cached_size = zip_path.stat().st_size
+        if progress_cb is not None:
+            progress_cb(cached_size, cached_size)
+        return zip_path
+
+    urls = build_download_candidates(release)
     if not urls:
         raise UpdateError("未找到可用的安装包下载地址")
 
     dl_fn = downloader if downloader is not None else _download_single_url
     attempts = 1 if downloader is not None else max(1, int(max_attempts_per_url))
     last_exc: Exception | None = None
-    done = False
+    sha_mismatch_exc: UpdateError | None = None
+
     for url in urls:
         for attempt in range(1, attempts + 1):
             if cancel_event is not None and cancel_event.is_set():
                 zip_path.unlink(missing_ok=True)
                 raise UpdateCancelledError("已取消下载更新")
+            had_partial_before = zip_path.is_file() and zip_path.stat().st_size > 0
             try:
                 dl_fn(
                     url,
@@ -607,9 +708,6 @@ def download_release_asset(
                     progress_cb=progress_cb,
                     cancel_event=cancel_event,
                 )
-                last_exc = None
-                done = True
-                break
             except UpdateCancelledError:
                 zip_path.unlink(missing_ok=True)
                 raise
@@ -618,16 +716,29 @@ def download_release_asset(
                 logger.info("Download source %s attempt %d/%d failed: %s", url, attempt, attempts, exc)
                 if attempt < attempts and (cancel_event is None or not cancel_event.is_set()):
                     time.sleep(0.8)
-        if done:
+                continue
+
+            if not zip_path.is_file() or zip_path.stat().st_size <= 0:
+                zip_path.unlink(missing_ok=True)
+                last_exc = UpdateError("下载到的安装包为空")
+                break
+
+            if verify_file_sha256(zip_path, release.sha256):
+                return zip_path
+
+            # Mandatory SHA-256 enforcement: immediately delete corrupt/tampered file and try next source.
+            zip_path.unlink(missing_ok=True)
+            sha_mismatch_exc = UpdateError("安装包 SHA-256 校验失败，已终止更新以保障安全。")
+            last_exc = sha_mismatch_exc
+            logger.warning("Download source %s failed SHA-256 verification; deleting file and switching source", url)
+            if had_partial_before and attempt < attempts:
+                # Previous partial bytes may have come from a corrupt mirror; retry this source cleanly once.
+                continue
             break
 
-    if last_exc is not None or not zip_path.is_file():
-        raise UpdateError(f"下载更新包失败：{last_exc or '网络异常'}")
-
-    if not verify_file_sha256(zip_path, release.sha256):
-        zip_path.unlink(missing_ok=True)
-        raise UpdateError("安装包 SHA-256 校验失败，已终止更新以保障安全。")
-    return zip_path
+    if sha_mismatch_exc is not None and (last_exc is sha_mismatch_exc or last_exc is None):
+        raise sha_mismatch_exc
+    raise UpdateError(f"下载更新包失败：{last_exc or '网络异常'}")
 
 
 def _safe_extract_zip(zip_path: Path, extract_dir: Path) -> None:

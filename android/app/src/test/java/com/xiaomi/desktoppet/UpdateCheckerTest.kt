@@ -315,4 +315,135 @@ class UpdateCheckerTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun mirrorUrlsCandidatePriorityAndTamperedMirrorSha256Fallback() {
+        val ghUrl = "https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.4.0/XiaoMi-Pet-v1.4.0-Android.apk"
+        val manifestWithMirrors = """
+            {
+              "tag_name": "v1.4.0",
+              "name": "小咪桌面宠物 v1.4.0",
+              "published_at": "2026-12-03T08:00:00Z",
+              "body": "多源镜像测试",
+              "assets": [
+                {
+                  "name": "XiaoMi-Pet-v1.4.0-Android.apk",
+                  "size": 14300000,
+                  "mirror_url": "./downloads/XiaoMi-Pet-v1.4.0-Android.apk",
+                  "mirror_urls": [
+                    "https://cdn1.example.com/XiaoMi-Pet-v1.4.0-Android.apk",
+                    "http://insecure.example.com/ignored.apk",
+                    "https://cdn1.example.com/XiaoMi-Pet-v1.4.0-Android.apk",
+                    "https://cdn2.example.com/XiaoMi-Pet-v1.4.0-Android.apk"
+                  ],
+                  "browser_download_url": "$ghUrl",
+                  "digest": "sha256:${"a".repeat(64)}"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = UpdateChecker.parsePagesManifest(manifestWithMirrors)
+        assertNotNull(parsed)
+        parsed!!
+        assertEquals(
+            listOf(
+                "https://cdn1.example.com/XiaoMi-Pet-v1.4.0-Android.apk",
+                "https://cdn2.example.com/XiaoMi-Pet-v1.4.0-Android.apk",
+            ),
+            parsed.mirrorUrls,
+        )
+
+        val candidates = UpdateChecker.buildDownloadCandidates(parsed)
+        assertEquals(
+            listOf(
+                "https://cdn1.example.com/XiaoMi-Pet-v1.4.0-Android.apk",
+                "https://cdn2.example.com/XiaoMi-Pet-v1.4.0-Android.apk",
+                "https://ghfast.top/$ghUrl",
+                "https://gh-proxy.com/$ghUrl",
+                "https://dayun25.github.io/xiaomi-desktop-pet/downloads/XiaoMi-Pet-v1.4.0-Android.apk",
+                ghUrl,
+            ),
+            candidates,
+        )
+
+        // Legacy manifest without mirror_urls stays compatible and still appends CN GitHub proxy candidates
+        val legacy = UpdateChecker.parsePagesManifest(samplePagesManifest)!!
+        assertTrue(legacy.mirrorUrls.isEmpty())
+        val legacyCandidates = UpdateChecker.buildDownloadCandidates(legacy)
+        assertEquals("https://ghfast.top/$ghUrl", legacyCandidates.first())
+        assertEquals(legacy.downloadUrl, legacyCandidates[legacyCandidates.size - 2])
+        assertEquals(legacy.fallbackDownloadUrl, legacyCandidates.last())
+
+        // Tampered mirror #1 must be rejected & deleted, then fallback to next clean mirror
+        val tempDir = kotlin.io.path.createTempDirectory("xiaomi_mirror_test").toFile()
+        try {
+            val goodPayload = "AUTHENTIC-APK-BYTES-V140".toByteArray()
+            val goodSha = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(goodPayload)
+                .joinToString("") { "%02x".format(it) }
+
+            val release = com.xiaomi.desktoppet.engine.ReleaseInfo(
+                version = "1.4.0",
+                tagName = "v1.4.0",
+                name = "v1.4.0",
+                notes = "test",
+                publishedAt = "",
+                downloadUrl = "https://pages.example/downloads/XiaoMi-Pet-v1.4.0-Android.apk",
+                fallbackDownloadUrl = ghUrl,
+                pageUrl = UpdateChecker.RELEASE_PAGE_URL,
+                assetName = "XiaoMi-Pet-v1.4.0-Android.apk",
+                sha256 = goodSha,
+                sizeBytes = goodPayload.size.toLong(),
+                mirrorUrls = listOf("https://tampered.example/app.apk"),
+            )
+
+            val attempted = mutableListOf<String>()
+            val outApk = UpdateChecker.downloadAndVerifyApk(
+                release = release,
+                updatesDir = tempDir,
+                streamDownloader = { url, dest, _, _, onProgress ->
+                    attempted += url
+                    when {
+                        url.contains("tampered.example") -> dest.writeBytes("TAMPERED-HTML".toByteArray())
+                        url.contains("ghfast.top") -> throw IOException("proxy 502")
+                        else -> {
+                            dest.writeBytes(goodPayload)
+                            onProgress?.invoke(goodPayload.size.toLong(), goodPayload.size.toLong())
+                        }
+                    }
+                },
+            )
+            assertEquals(
+                listOf(
+                    "https://tampered.example/app.apk",
+                    "https://ghfast.top/$ghUrl",
+                    "https://gh-proxy.com/$ghUrl",
+                ),
+                attempted,
+            )
+            assertTrue(outApk.isFile)
+            assertEquals(goodPayload.size.toLong(), outApk.length())
+
+            // When all mirrors serve tampered payloads, bad files are cleaned up and SHA-256 error is thrown
+            outApk.delete()
+            var shaRejected = false
+            try {
+                UpdateChecker.downloadAndVerifyApk(
+                    release = release,
+                    updatesDir = tempDir,
+                    streamDownloader = { _, dest, _, _, _ ->
+                        dest.writeBytes("EVIL-TAMPERED-APK".toByteArray())
+                    },
+                )
+            } catch (exc: IllegalStateException) {
+                shaRejected = exc.message?.contains("SHA-256") == true
+            }
+            assertTrue("Expected SHA-256 rejection for all tampered mirrors", shaRejected)
+            assertFalse(outApk.exists())
+            assertFalse(java.io.File(tempDir, "${release.assetName}.tmp").exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

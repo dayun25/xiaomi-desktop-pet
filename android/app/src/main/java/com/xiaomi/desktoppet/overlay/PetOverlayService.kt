@@ -2085,6 +2085,8 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 edgeClipped = clipped,
                 baseRotationDegrees = currentBaseRotationDegrees,
                 tiltDegrees = currentTiltDegrees,
+                pivotFractionX = currentHideLayout?.pivotFractionX ?: 0.5f,
+                pivotFractionY = currentHideLayout?.pivotFractionY ?: 0.5f,
                 hideClipProgress = currentHideClipProgress,
                 flipHorizontal = flipHorizontal,
             )

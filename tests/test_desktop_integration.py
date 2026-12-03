@@ -22,9 +22,11 @@ from app.edge_hide import (
     CORNER_ANCHORS,
     EDGE_ANCHORS,
     compute_edge_hide_placement,
+    compute_visible_mask_local,
     ease_in_out_cubic,
     ease_out_cubic,
     peek_tilt_degrees,
+    peek_tilt_pivot_local,
 )
 from app.manager_window import PetCenterWindow
 from app.models import STATE_FALLBACK_CHAINS, ManifestLoader, PetState
@@ -929,8 +931,9 @@ def test_edge_peek_dedicated_states_easing_and_smooth_animations(
         use_dedicated_peek_sprite=True,
     )
     assert left_ded_tuck.recommended_state == "edge_peek_right"
-    assert left_ded_tuck.exposed_ratio == pytest.approx(0.52, abs=0.03)
-    assert left_ded_peek.exposed_ratio == pytest.approx(0.88, abs=0.03)
+    assert left_ded_tuck.exposed_ratio == pytest.approx(0.90, abs=0.03)
+    assert left_ded_peek.exposed_ratio == pytest.approx(1.00, abs=0.03)
+    assert left_ded_peek.window_x > left_ded_tuck.window_x
     assert right_ded_tuck.recommended_state == "edge_peek_left"
 
     # 2. Build a workspace where xiaomi HAS dedicated edge_peek sprites and xiaohui falls back to stand
@@ -1048,6 +1051,125 @@ def test_edge_peek_dedicated_states_easing_and_smooth_animations(
         assert xiaomi._hide_approach_phase == ""
         xiaomi.peek_from_edge(auto_tuck_ms=0, animate=False)
         assert xiaomi.current_peek_tilt_degrees() == pytest.approx(-4.5, abs=0.05)
+    finally:
+        manager.cleanup()
+
+
+def test_real_edge_peek_ears_intact_and_wall_flush_on_both_cats(qapp: QApplication) -> None:
+    """Verify real XiaoMi & XiaoHui edge_peek sprites never lose ear pixels to setMask or screen edge."""
+    from PyQt6.QtGui import QColor, QImage, QPainter, QRegion
+
+    # 1. Center-pivoted fallback sprites must also expand mask upward when tilted
+    fallback_body = SilhouetteMetrics(0.65, 80 / 256, 1.0, 1.0, 0.25, (0.8, 0.9))
+    unrot_mask, _ = compute_visible_mask_local(
+        win_x=1664,
+        win_y=500,
+        win_w=256,
+        win_h=256,
+        avail_rect=(0, 0, 1920, 1040),
+        body_metrics=fallback_body,
+        tilt_degrees=0.0,
+    )
+    rot_mask, _ = compute_visible_mask_local(
+        win_x=1664,
+        win_y=500,
+        win_w=256,
+        win_h=256,
+        avail_rect=(0, 0, 1920, 1040),
+        body_metrics=fallback_body,
+        tilt_degrees=-4.5,
+        pivot_local=(128.0, 128.0),
+    )
+    assert rot_mask[1] < unrot_mask[1] - 5  # rotated ear tip (~y=72) included in mask
+
+    # 2. Dedicated pivot anchors at wall-side top (x=0 or x=W, y=body_top)
+    assert peek_tilt_pivot_local(
+        ANCHOR_LEFT_EDGE,
+        draw_x=0.0,
+        draw_y=0.0,
+        draw_w=256.0,
+        draw_h=256.0,
+        body_metrics=SilhouetteMetrics(0.0, 80 / 256, 0.35, 1.0, 0.25, (0.2, 0.9)),
+        use_dedicated_peek_sprite=True,
+    ) == pytest.approx((0.0, 80.0))
+    assert peek_tilt_pivot_local(
+        ANCHOR_RIGHT_EDGE,
+        draw_x=0.0,
+        draw_y=0.0,
+        draw_w=256.0,
+        draw_h=256.0,
+        body_metrics=fallback_body,
+        use_dedicated_peek_sprite=True,
+    ) == pytest.approx((256.0, 80.0))
+
+    # 3. End-to-end real PetWindow render check on both XiaoMi and XiaoHui
+    repo_root = Path(__file__).resolve().parents[1]
+    paths = resolve_paths(project_root=repo_root)
+    cfg = UserConfig(scale=1.0)
+    manager = PetManager(paths=paths, config=cfg)
+    try:
+        manager.load_all()
+        manager.show_initial_pets()
+        for pet_id in ("xiaomi", "xiaohui"):
+            win = manager.windows[pet_id]
+            avail = win._current_screen_geometry()
+            for anchor in (ANCHOR_LEFT_EDGE, ANCHOR_RIGHT_EDGE):
+                tuck_placement = win.hide_at_anchor(anchor, persist=False, animate=False)
+                assert tuck_placement.exposed_ratio >= 0.89
+
+                peek_placement = win.peek_from_edge(auto_tuck_ms=0, animate=False)
+                assert peek_placement is not None
+                assert peek_placement.exposed_ratio >= 0.99
+                if anchor == ANCHOR_LEFT_EDGE:
+                    assert peek_placement.window_x > tuck_placement.window_x
+                else:
+                    assert peek_placement.window_x < tuck_placement.window_x
+
+                for frame_idx in (0, 5):
+                    win._frame_index = frame_idx
+                    saved_mask = QRegion(win.mask())
+                    win.clearMask()
+                    raw_img = win.grab().toImage().convertToFormat(QImage.Format.Format_RGBA8888)
+                    win.setMask(saved_mask)
+
+                    masked_img = QImage(
+                        raw_img.width(), raw_img.height(), QImage.Format.Format_RGBA8888
+                    )
+                    masked_img.fill(QColor(0, 0, 0, 0))
+                    p = QPainter(masked_img)
+                    p.setClipRegion(saved_mask)
+                    p.drawImage(0, 0, raw_img)
+                    p.end()
+
+                    # Check zero opaque pixels inside avail_rect are clipped by setMask (especially ear tips!)
+                    clipped_pixels = 0
+                    wall_opaque_rows = 0
+                    w_px, h_px = raw_img.width(), raw_img.height()
+                    wall_col = 0 if anchor == ANCHOR_LEFT_EDGE else (w_px - 1)
+                    for y in range(h_px):
+                        if masked_img.pixelColor(wall_col, y).alpha() >= 128:
+                            wall_opaque_rows += 1
+                        for x in range(w_px):
+                            scr_x = win.x() + x
+                            scr_y = win.y() + y
+                            in_screen = (
+                                avail.left() <= scr_x < avail.left() + avail.width()
+                                and avail.top() <= scr_y < avail.top() + avail.height()
+                            )
+                            if not in_screen:
+                                continue
+                            if (
+                                raw_img.pixelColor(x, y).alpha() >= 128
+                                and masked_img.pixelColor(x, y).alpha() < 128
+                            ):
+                                clipped_pixels += 1
+
+                    assert clipped_pixels == 0, (
+                        f"{pet_id} {anchor} frame={frame_idx}: setMask clipped {clipped_pixels} opaque pixels"
+                    )
+                    assert wall_opaque_rows >= 30, (
+                        f"{pet_id} {anchor} frame={frame_idx}: wall edge gap (only {wall_opaque_rows} flush rows)"
+                    )
     finally:
         manager.cleanup()
 

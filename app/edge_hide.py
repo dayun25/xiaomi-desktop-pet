@@ -86,6 +86,8 @@ def blocked_edges_for_screen(
 
 
 PEEK_MAX_TILT_DEGREES = 4.5
+DEDICATED_PEEK_MIN_TUCKED_EXPOSED_FRAC = 0.90
+DEDICATED_PEEK_OUT_EXPOSED_FRAC = 1.0
 
 
 def ease_out_cubic(t: float) -> float:
@@ -116,6 +118,56 @@ def peek_tilt_degrees(anchor: str, progress: float) -> float:
     return 0.0
 
 
+def peek_tilt_pivot_local(
+    anchor: str | None,
+    *,
+    draw_x: float,
+    draw_y: float,
+    draw_w: float,
+    draw_h: float,
+    body_metrics: SilhouetteMetrics | None = None,
+    use_dedicated_peek_sprite: bool = False,
+) -> tuple[float, float]:
+    """Return local rotation pivot (px, py) for curious peek tilt.
+
+    Dedicated edge_peek sprites are pre-cropped flush against x=0 (left edge) or x=W
+    (right edge). Anchoring the pivot at the wall-side top of the visible silhouette
+    keeps the neck/paw edge pressed firmly against the screen wall (zero gap) while
+    preventing the upper ear tip from rotating upward out of the silhouette top bound.
+    """
+    if use_dedicated_peek_sprite and anchor in EDGE_ANCHORS and body_metrics is not None:
+        left_f = max(0.0, min(1.0, body_metrics.left_frac))
+        right_f = max(left_f, min(1.0, body_metrics.right_frac))
+        top_f = max(0.0, min(1.0, body_metrics.top_frac))
+        wall_x = draw_x + draw_w * (left_f if anchor == ANCHOR_LEFT_EDGE else right_f)
+        wall_top_y = draw_y + draw_h * top_f
+        return (wall_x, wall_top_y)
+    return (draw_x + draw_w * 0.5, draw_y + draw_h * 0.5)
+
+
+def _rotated_rect_bounds(
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    pivot_x: float,
+    pivot_y: float,
+    degrees: float,
+) -> tuple[float, float, float, float]:
+    """Return axis-aligned bounding box of (x0, y0, x1, y1) rotated clockwise by degrees."""
+    rad = math.radians(float(degrees))
+    cos_a = math.cos(rad)
+    sin_a = math.sin(rad)
+    xs: list[float] = []
+    ys: list[float] = []
+    for cx, cy in ((x0, y0), (x1, y0), (x0, y1), (x1, y1)):
+        dx = cx - pivot_x
+        dy = cy - pivot_y
+        xs.append(pivot_x + dx * cos_a - dy * sin_a)
+        ys.append(pivot_y + dx * sin_a + dy * cos_a)
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
 def compute_visible_mask_local(
     *,
     win_x: float,
@@ -124,6 +176,9 @@ def compute_visible_mask_local(
     win_h: int,
     avail_rect: tuple[int, int, int, int],
     body_metrics: SilhouetteMetrics,
+    tilt_degrees: float = 0.0,
+    pivot_local: tuple[float, float] | None = None,
+    draw_rect: tuple[float, float, float, float] | None = None,
 ) -> tuple[tuple[int, int, int, int], float]:
     """Compute tight local clickable body rectangle inside avail_rect and exposed ratio."""
     ax, ay, aw, ah = avail_rect
@@ -132,10 +187,17 @@ def compute_visible_mask_local(
     wx = round(float(win_x))
     wy = round(float(win_y))
 
-    body_left = w_px * max(0.0, min(1.0, body_metrics.left_frac))
-    body_right = w_px * max(body_metrics.left_frac, min(1.0, body_metrics.right_frac))
-    body_top = h_px * max(0.0, min(1.0, body_metrics.top_frac))
-    body_bottom = h_px * max(body_metrics.top_frac, min(1.0, body_metrics.bottom_frac))
+    if draw_rect is not None:
+        dx, dy, dw, dh = draw_rect
+        dw = max(1.0, float(dw))
+        dh = max(1.0, float(dh))
+    else:
+        dx, dy, dw, dh = 0.0, 0.0, float(w_px), float(h_px)
+
+    body_left = dx + dw * max(0.0, min(1.0, body_metrics.left_frac))
+    body_right = dx + dw * max(body_metrics.left_frac, min(1.0, body_metrics.right_frac))
+    body_top = dy + dh * max(0.0, min(1.0, body_metrics.top_frac))
+    body_bottom = dy + dh * max(body_metrics.top_frac, min(1.0, body_metrics.bottom_frac))
     body_w = max(1.0, body_right - body_left)
     body_h = max(1.0, body_bottom - body_top)
 
@@ -149,10 +211,41 @@ def compute_visible_mask_local(
     vis_right_scr = min(float(ax + aw), sb_right)
     vis_bottom_scr = min(float(ay + ah), sb_bottom)
 
-    local_left = max(0, int(math.ceil(vis_left_scr - wx)))
-    local_top = max(0, int(math.ceil(vis_top_scr - wy)))
-    local_right = min(w_px, int(math.floor(vis_right_scr - wx)))
-    local_bottom = min(h_px, int(math.floor(vis_bottom_scr - wy)))
+    # Expand the visual/hit mask for active peek rotation + 1px anti-alias fringe margin
+    # so tilted ear tips and whiskers are never shaved flat by QWidget.setMask().
+    if abs(float(tilt_degrees)) > 1e-6:
+        px, py = (
+            pivot_local
+            if pivot_local is not None
+            else (dx + dw * 0.5, dy + dh * 0.5)
+        )
+        mask_left, mask_top, mask_right, mask_bottom = _rotated_rect_bounds(
+            body_left,
+            body_top,
+            body_right,
+            body_bottom,
+            px,
+            py,
+            tilt_degrees,
+        )
+    else:
+        mask_left, mask_top, mask_right, mask_bottom = (
+            body_left,
+            body_top,
+            body_right,
+            body_bottom,
+        )
+
+    aa_pad = 1.0 if (w_px >= 8 and h_px >= 8) else 0.0
+    min_screen_lx = max(0, ax - wx)
+    min_screen_ly = max(0, ay - wy)
+    max_screen_rx = min(w_px, (ax + aw) - wx)
+    max_screen_ry = min(h_px, (ay + ah) - wy)
+
+    local_left = max(min_screen_lx, int(math.floor(mask_left - aa_pad)))
+    local_top = max(min_screen_ly, int(math.floor(mask_top - aa_pad)))
+    local_right = min(max_screen_rx, int(math.ceil(mask_right + aa_pad)))
+    local_bottom = min(max_screen_ry, int(math.ceil(mask_bottom + aa_pad)))
 
     # Guard tiny 1% windows where sub-pixel ceil/floor could collapse width/height to 0.
     if local_right <= local_left:
@@ -231,10 +324,17 @@ def compute_edge_hide_placement(
     if anchor in EDGE_ANCHORS:
         clamped_hide = max(0.0, min(0.95, float(hide_fraction)))
         if use_dedicated_peek_sprite:
-            # Dedicated edge-aligned sprite: tucked shows ~52% body (ears/paws/partial face),
-            # peeking slides out to ~88% visible body.
-            tucked_exposed_frac = max(0.05, min(1.0, (1.0 - clamped_hide) + 0.02))
-            target_exposed_frac = max(0.88, tucked_exposed_frac) if peek else tucked_exposed_frac
+            # Dedicated edge-aligned sprites are already pre-cropped flush with the wall edge
+            # (x=0 or x=W) showing a half-body peek with both ears intact. Tucking by 50%
+            # again would slice off the inner ear and half the face, so keep >= 90% exposed
+            # when tucked and slide out to 100% (wall-flush, zero gap) when peeking.
+            tucked_exposed_frac = max(
+                DEDICATED_PEEK_MIN_TUCKED_EXPOSED_FRAC,
+                min(1.0, 1.0 - clamped_hide * 0.20),
+            )
+            target_exposed_frac = (
+                DEDICATED_PEEK_OUT_EXPOSED_FRAC if peek else tucked_exposed_frac
+            )
             recommended_state = (
                 "edge_peek_right" if anchor == ANCHOR_LEFT_EDGE else "edge_peek_left"
             )
@@ -265,6 +365,16 @@ def compute_edge_hide_placement(
             win_x = int(math.floor((ax + aw) - body_right))
         recommended_state = "sleep"
 
+    tilt_deg = peek_tilt_degrees(anchor, 1.0) if (peek and anchor in EDGE_ANCHORS) else 0.0
+    pivot = peek_tilt_pivot_local(
+        anchor,
+        draw_x=0.0,
+        draw_y=0.0,
+        draw_w=float(w_px),
+        draw_h=float(h_px),
+        body_metrics=body_metrics,
+        use_dedicated_peek_sprite=use_dedicated_peek_sprite,
+    )
     visible_rect_local, exposed_ratio = compute_visible_mask_local(
         win_x=win_x,
         win_y=win_y,
@@ -272,6 +382,8 @@ def compute_edge_hide_placement(
         win_h=h_px,
         avail_rect=avail_rect,
         body_metrics=body_metrics,
+        tilt_degrees=tilt_deg,
+        pivot_local=pivot,
     )
 
     return EdgeHidePlacement(

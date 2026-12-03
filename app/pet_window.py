@@ -57,6 +57,7 @@ from app.edge_hide import (
     ease_in_out_cubic,
     ease_out_cubic,
     peek_tilt_degrees,
+    peek_tilt_pivot_local,
     should_snap_to_edge_on_drop,
 )
 from app.models import PetManifest, PetState, StateSpec
@@ -1140,12 +1141,38 @@ class PetWindow(QWidget):
             use_dedicated_peek_sprite=use_dedicated,
         )
 
+    def _current_peek_tilt_pivot(
+        self,
+        draw_x: int,
+        draw_y: int,
+        draw_w: int,
+        draw_h: int,
+    ) -> tuple[float, float]:
+        use_dedicated = self._current_state_name.startswith("edge_peek_")
+        metrics = (
+            get_manifest_silhouette(self.manifest, self._current_state_name)
+            if use_dedicated
+            else None
+        )
+        return peek_tilt_pivot_local(
+            self._hide_anchor,
+            draw_x=float(draw_x),
+            draw_y=float(draw_y),
+            draw_w=float(draw_w),
+            draw_h=float(draw_h),
+            body_metrics=metrics,
+            use_dedicated_peek_sprite=use_dedicated,
+        )
+
     def _update_hide_mask_for_current_pos(self) -> None:
         if self._hide_anchor is None or self._scale_pct <= 0:
             return
         avail = self._current_screen_geometry()
         avail_tuple = (avail.left(), avail.top(), avail.width(), avail.height())
         metrics = get_manifest_silhouette(self.manifest, self._current_state_name)
+        draw_x, draw_y, draw_w, draw_h = self._draw_rect_for_spec(self._current_spec)
+        tilt_deg = self.current_peek_tilt_degrees()
+        pivot = self._current_peek_tilt_pivot(draw_x, draw_y, draw_w, draw_h)
         visible_rect_local, _ = compute_visible_mask_local(
             win_x=self._pos_x,
             win_y=self._pos_y,
@@ -1153,6 +1180,9 @@ class PetWindow(QWidget):
             win_h=self.height(),
             avail_rect=avail_tuple,
             body_metrics=metrics,
+            tilt_degrees=tilt_deg,
+            pivot_local=pivot,
+            draw_rect=(float(draw_x), float(draw_y), float(draw_w), float(draw_h)),
         )
         self.setMask(QRegion(*visible_rect_local))
 
@@ -2323,8 +2353,7 @@ class PetWindow(QWidget):
                         painter.translate(float(self.width()), 0.0)
                         painter.scale(-1.0, 1.0)
                     if abs(tilt_deg) > 1e-3:
-                        cx = draw_x + draw_w * 0.5
-                        cy = draw_y + draw_h * 0.5
+                        cx, cy = self._current_peek_tilt_pivot(draw_x, draw_y, draw_w, draw_h)
                         painter.translate(cx, cy)
                         painter.rotate(tilt_deg)
                         painter.translate(-cx, -cy)

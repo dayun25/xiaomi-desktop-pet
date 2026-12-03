@@ -20,6 +20,7 @@ import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
@@ -27,12 +28,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.google.android.material.switchmaterial.SwitchMaterial
 import com.xiaomi.desktoppet.R
 import com.xiaomi.desktoppet.data.PetPreferencesRepository
 import com.xiaomi.desktoppet.engine.HideStage
 import com.xiaomi.desktoppet.engine.PomodoroPhase
 import com.xiaomi.desktoppet.engine.ReleaseInfo
+import com.xiaomi.desktoppet.engine.UpdateCancelledException
 import com.xiaomi.desktoppet.engine.UpdateCheckResult
 import com.xiaomi.desktoppet.engine.UpdateChecker
 import com.xiaomi.desktoppet.model.ManifestParser
@@ -44,6 +47,7 @@ import com.xiaomi.desktoppet.overlay.PetKeyboardBus
 import com.xiaomi.desktoppet.overlay.PetOverlayService
 import com.xiaomi.desktoppet.overlay.PetRuntimeBus
 import com.xiaomi.desktoppet.overlay.PetRuntimeSnapshot
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
@@ -83,6 +87,10 @@ class MainActivity : AppCompatActivity() {
     private var suppressCallbacks = false
     private var latestSnapshot: PetRuntimeSnapshot = PetRuntimeSnapshot()
     private val updateCheckInProgress = AtomicBoolean(false)
+    private val updateDownloadInProgress = AtomicBoolean(false)
+    private var updateDownloadCancelFlag: AtomicBoolean? = null
+    private var updateProgressDialog: AlertDialog? = null
+    private var pendingInstallApkFile: File? = null
     private var autoUpdateTriggeredThisSession = false
 
     private val notifPermissionLauncher = registerForActivityResult(
@@ -141,6 +149,18 @@ class MainActivity : AppCompatActivity() {
             latestSnapshot = persisted
             renderSnapshot(persisted)
         }
+        val pendingApk = pendingInstallApkFile
+        if (pendingApk != null && pendingApk.isFile && packageManager.canRequestPackageInstalls()) {
+            pendingInstallApkFile = null
+            launchApkInstaller(pendingApk)
+        }
+    }
+
+    override fun onDestroy() {
+        updateDownloadCancelFlag?.set(true)
+        updateDownloadCancelFlag = null
+        dismissUpdateProgressDialog()
+        super.onDestroy()
     }
 
     override fun onStop() {
@@ -1032,11 +1052,16 @@ class MainActivity : AppCompatActivity() {
             append("\n\n")
             append(release.notes)
         }
+        val supportsInApp = UpdateChecker.canInAppDownload(release)
         AlertDialog.Builder(this)
             .setTitle("发现新版本 v${release.version}")
             .setMessage(message)
-            .setPositiveButton("立即下载") { _, _ ->
-                openExternalUrl(release.downloadUrl)
+            .setPositiveButton(if (supportsInApp) "立即更新" else "立即下载") { _, _ ->
+                if (supportsInApp) {
+                    startInAppApkDownload(release)
+                } else {
+                    openExternalUrl(release.downloadUrl)
+                }
             }
             .setNeutralButton("忽略此版本") { _, _ ->
                 repository.saveUpdateSettings(ignoredUpdateVersion = release.version)
@@ -1044,6 +1069,171 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton("稍后再说", null)
             .show()
+    }
+
+    private fun startInAppApkDownload(release: ReleaseInfo) {
+        if (!updateDownloadInProgress.compareAndSet(false, true)) {
+            return
+        }
+        val cancelFlag = AtomicBoolean(false)
+        updateDownloadCancelFlag = cancelFlag
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(14), dp(22), dp(8))
+        }
+        val tvStatus = TextView(this).apply {
+            text = "正在连接更新服务器…"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+        }
+        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = true
+            max = 100
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = dp(12)
+            }
+        }
+        container.addView(tvStatus)
+        container.addView(progressBar)
+
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("正在下载小咪 v${release.version}")
+            .setView(container)
+            .setCancelable(false)
+            .setNegativeButton("取消") { _, _ ->
+                cancelFlag.set(true)
+            }
+            .create()
+        updateProgressDialog = dlg
+        dlg.show()
+
+        val updatesDir = File(cacheDir, "updates")
+        Thread(
+            {
+                var lastUiUpdateMs = 0L
+                try {
+                    val apkFile = UpdateChecker.downloadApkToFile(
+                        release = release,
+                        updatesDir = updatesDir,
+                        cancelled = cancelFlag,
+                        onProgress = { downloaded, total ->
+                            val now = System.currentTimeMillis()
+                            if (now - lastUiUpdateMs < 80L && downloaded < total) return@downloadApkToFile
+                            lastUiUpdateMs = now
+                            runOnUiThread {
+                                if (isFinishing || isDestroyed) return@runOnUiThread
+                                val dlMb = downloaded / (1024.0 * 1024.0)
+                                if (total > 0L) {
+                                    val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 99)
+                                    val totMb = total / (1024.0 * 1024.0)
+                                    progressBar.isIndeterminate = false
+                                    progressBar.progress = pct
+                                    tvStatus.text = String.format("已下载 %.1f MB / %.1f MB (%d%%)", dlMb, totMb, pct)
+                                } else {
+                                    progressBar.isIndeterminate = true
+                                    tvStatus.text = String.format("已下载 %.1f MB…", dlMb)
+                                }
+                            }
+                        },
+                    )
+                    runOnUiThread {
+                        updateDownloadInProgress.set(false)
+                        updateDownloadCancelFlag = null
+                        dismissUpdateProgressDialog()
+                        if (!isFinishing && !isDestroyed) {
+                            installDownloadedApk(apkFile)
+                        }
+                    }
+                } catch (_: UpdateCancelledException) {
+                    runOnUiThread {
+                        updateDownloadInProgress.set(false)
+                        updateDownloadCancelFlag = null
+                        dismissUpdateProgressDialog()
+                        if (!isFinishing && !isDestroyed) {
+                            Toast.makeText(this, "已取消更新下载", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                } catch (exc: Exception) {
+                    val errMsg = exc.message?.takeIf { it.isNotBlank() } ?: exc.javaClass.simpleName
+                    runOnUiThread {
+                        updateDownloadInProgress.set(false)
+                        updateDownloadCancelFlag = null
+                        dismissUpdateProgressDialog()
+                        if (!isFinishing && !isDestroyed && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+                            AlertDialog.Builder(this)
+                                .setTitle("应用内下载失败")
+                                .setMessage("下载 v${release.version} 安装包时出现问题：\n$errMsg")
+                                .setPositiveButton("改为浏览器下载") { _, _ ->
+                                    openExternalUrl(release.downloadUrl)
+                                }
+                                .setNegativeButton("关闭", null)
+                                .show()
+                        }
+                    }
+                }
+            },
+            "xiaomi-apk-download",
+        ).start()
+    }
+
+    private fun dismissUpdateProgressDialog() {
+        val dlg = updateProgressDialog
+        updateProgressDialog = null
+        if (dlg != null && dlg.isShowing) {
+            try {
+                dlg.dismiss()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun installDownloadedApk(apkFile: File) {
+        if (!apkFile.isFile) {
+            Toast.makeText(this, "安装包不存在，请重试", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!packageManager.canRequestPackageInstalls()) {
+            pendingInstallApkFile = apkFile
+            AlertDialog.Builder(this)
+                .setTitle("需要允许安装应用更新")
+                .setMessage("安装包已下载并校验完成。请开启「允许来自此来源的应用」权限，返回后将自动弹出更新安装界面。")
+                .setPositiveButton("去开启") { _, _ ->
+                    try {
+                        startActivity(
+                            Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:$packageName"),
+                            ),
+                        )
+                    } catch (_: Exception) {
+                        openAppDetailsSettings()
+                    }
+                }
+                .setNegativeButton("稍后") { _, _ ->
+                    pendingInstallApkFile = null
+                }
+                .show()
+            return
+        }
+        launchApkInstaller(apkFile)
+    }
+
+    private fun launchApkInstaller(apkFile: File) {
+        try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apkFile)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        } catch (exc: Exception) {
+            Toast.makeText(this, "无法调起安装界面：${exc.message ?: "请手动安装"}", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun openExternalUrl(url: String) {

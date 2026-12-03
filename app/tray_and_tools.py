@@ -27,6 +27,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QMenu,
     QMessageBox,
+    QProgressDialog,
     QPushButton,
     QSlider,
     QSpinBox,
@@ -42,8 +43,12 @@ from app.pet_window import PetWindow
 from app.updater import (
     RELEASE_PAGE_URL,
     ReleaseInfo,
+    UpdateCancelledError,
     UpdateCheckResult,
+    can_self_update,
     check_for_update,
+    launch_staged_self_update,
+    stage_and_prepare_self_update,
 )
 from app.version import APP_VERSION
 
@@ -373,6 +378,9 @@ class TrayAndMenuController(QObject):
 
     quit_requested = pyqtSignal()
     _update_result_ready = pyqtSignal(object, bool)
+    _update_download_progress = pyqtSignal(object, object)
+    _update_download_ready = pyqtSignal(object, object, object, object)
+    _update_download_failed = pyqtSignal(object, str, bool)
 
     def __init__(
         self,
@@ -397,6 +405,9 @@ class TrayAndMenuController(QObject):
         self._size_dialog: SizeAdjustDialog | None = None
         self._closed: bool = False
         self._update_check_in_progress: bool = False
+        self._update_download_in_progress: bool = False
+        self._update_cancel_event: threading.Event | None = None
+        self._update_progress_dialog: QProgressDialog | None = None
         self._startup_update_timer: QTimer | None = None
 
         self.tools = (
@@ -439,6 +450,9 @@ class TrayAndMenuController(QObject):
         self._active_header_action: QAction | None = None
         self._build_menu()
         self._update_result_ready.connect(self._on_update_result_ready)
+        self._update_download_progress.connect(self._on_update_download_progress)
+        self._update_download_ready.connect(self._on_update_download_ready)
+        self._update_download_failed.connect(self._on_update_download_failed)
 
         self.tray_icon: QSystemTrayIcon | None = None
         if QSystemTrayIcon.isSystemTrayAvailable():
@@ -966,6 +980,7 @@ class TrayAndMenuController(QObject):
     def _show_update_available_dialog(self, release: ReleaseInfo) -> None:
         if _is_headless_qt():
             return
+        self_update_supported = can_self_update(release)
         box = QMessageBox()
         box.setIcon(QMessageBox.Icon.Information)
         box.setWindowIcon(self.icon)
@@ -975,18 +990,169 @@ class TrayAndMenuController(QObject):
             f"当前版本：v{APP_VERSION}  →  最新版本：v{release.version}"
         )
         box.setInformativeText(release.notes)
-        btn_download = box.addButton("立即下载", QMessageBox.ButtonRole.AcceptRole)
+        btn_auto_update = None
+        if self_update_supported:
+            btn_auto_update = box.addButton("立即更新并重启", QMessageBox.ButtonRole.AcceptRole)
+            btn_download = box.addButton("浏览器下载", QMessageBox.ButtonRole.ActionRole)
+        else:
+            btn_download = box.addButton("立即下载", QMessageBox.ButtonRole.AcceptRole)
         btn_ignore = box.addButton("忽略此版本", QMessageBox.ButtonRole.DestructiveRole)
         box.addButton("稍后再说", QMessageBox.ButtonRole.RejectRole)
-        box.setDefaultButton(btn_download)
+        box.setDefaultButton(btn_auto_update if btn_auto_update is not None else btn_download)
         box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
         box.exec()
 
         clicked = box.clickedButton()
-        if clicked == btn_download:
+        if btn_auto_update is not None and clicked == btn_auto_update:
+            self._start_in_app_update(release)
+        elif clicked == btn_download:
             self._open_external_url(release.download_url)
         elif clicked == btn_ignore:
             self.ignore_update_version(release.version)
+
+    def _start_in_app_update(self, release: ReleaseInfo) -> None:
+        if self._update_download_in_progress or self._closed:
+            return
+        self._update_download_in_progress = True
+        cancel_event = threading.Event()
+        self._update_cancel_event = cancel_event
+
+        if not _is_headless_qt():
+            dlg = QProgressDialog(
+                f"正在下载 {APP_NAME} v{release.version} 安装包…",
+                "取消",
+                0,
+                100,
+            )
+            dlg.setWindowTitle(f"{APP_NAME} · 正在更新")
+            dlg.setWindowIcon(self.icon)
+            dlg.setWindowModality(Qt.WindowModality.NonModal)
+            dlg.setAutoClose(False)
+            dlg.setAutoReset(False)
+            dlg.setMinimumDuration(0)
+            dlg.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+            dlg.setValue(0)
+            dlg.canceled.connect(cancel_event.set)
+            dlg.show()
+            self._update_progress_dialog = dlg
+
+        def _worker() -> None:
+            def _progress(downloaded: int, total: int) -> None:
+                if not self._closed:
+                    try:
+                        self._update_download_progress.emit(downloaded, total)
+                    except RuntimeError:
+                        pass
+
+            try:
+                staging_dir, payload_path, target = stage_and_prepare_self_update(
+                    release,
+                    progress_cb=_progress,
+                    cancel_event=cancel_event,
+                )
+            except UpdateCancelledError:
+                if not self._closed:
+                    try:
+                        self._update_download_failed.emit(release, "已取消更新下载。", True)
+                    except RuntimeError:
+                        pass
+                return
+            except Exception as exc:
+                if not self._closed:
+                    try:
+                        self._update_download_failed.emit(
+                            release,
+                            str(exc) or exc.__class__.__name__,
+                            False,
+                        )
+                    except RuntimeError:
+                        pass
+                return
+
+            if not self._closed:
+                try:
+                    self._update_download_ready.emit(release, staging_dir, payload_path, target)
+                except RuntimeError:
+                    pass
+
+        threading.Thread(
+            target=_worker,
+            name="xiaomi-update-download",
+            daemon=True,
+        ).start()
+
+    def _close_update_progress_dialog(self) -> None:
+        dlg = self._update_progress_dialog
+        self._update_progress_dialog = None
+        if dlg is not None:
+            try:
+                dlg.close()
+                dlg.deleteLater()
+            except RuntimeError:
+                pass
+
+    def _on_update_download_progress(self, downloaded: Any, total: Any) -> None:
+        dlg = self._update_progress_dialog
+        if dlg is None or self._closed:
+            return
+        dl = max(0, int(downloaded))
+        tot = max(0, int(total))
+        dl_mb = dl / (1024 * 1024)
+        if tot > 0:
+            pct = min(99, max(0, int(dl * 100 / tot)))
+            tot_mb = tot / (1024 * 1024)
+            dlg.setMaximum(100)
+            dlg.setValue(pct)
+            dlg.setLabelText(f"正在下载更新：{dl_mb:.1f} MB / {tot_mb:.1f} MB ({pct}%)")
+        else:
+            dlg.setMaximum(0)
+            dlg.setLabelText(f"正在下载更新：{dl_mb:.1f} MB…")
+
+    def _on_update_download_ready(
+        self,
+        release: ReleaseInfo,
+        staging_dir: Path,
+        payload_path: Path,
+        target: Any,
+    ) -> None:
+        self._update_download_in_progress = False
+        self._update_cancel_event = None
+        if self._closed:
+            return
+        if self._update_progress_dialog is not None:
+            self._update_progress_dialog.setMaximum(100)
+            self._update_progress_dialog.setValue(100)
+            self._update_progress_dialog.setLabelText("校验通过，正在应用更新并重启…")
+        try:
+            launch_staged_self_update(staging_dir, payload_path, target)
+        except Exception as exc:
+            self._close_update_progress_dialog()
+            self._on_update_download_failed(release, f"启动更新程序失败：{exc}", False)
+            return
+        self._close_update_progress_dialog()
+        self.last_notice_message = f"正在重启升级至 v{release.version}"
+        self._request_quit()
+
+    def _on_update_download_failed(self, release: ReleaseInfo, reason: str, cancelled: bool) -> None:
+        self._update_download_in_progress = False
+        self._update_cancel_event = None
+        self._close_update_progress_dialog()
+        if self._closed or cancelled:
+            return
+        self.last_notice_message = f"自动更新失败：{reason}"
+        if _is_headless_qt():
+            return
+        box = QMessageBox()
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowIcon(self.icon)
+        box.setWindowTitle(f"{APP_NAME} · 更新失败")
+        box.setText(f"自动更新至 v{release.version} 未能完成：\n{reason}")
+        btn_browser = box.addButton("改为浏览器下载", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("关闭", QMessageBox.ButtonRole.RejectRole)
+        box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+        box.exec()
+        if box.clickedButton() == btn_browser:
+            self._open_external_url(release.download_url)
 
     def _on_update_result_ready(self, result: UpdateCheckResult, manual: bool) -> None:
         self._update_check_in_progress = False
@@ -1093,6 +1259,10 @@ class TrayAndMenuController(QObject):
 
     def cleanup(self) -> None:
         self._closed = True
+        if self._update_cancel_event is not None:
+            self._update_cancel_event.set()
+            self._update_cancel_event = None
+        self._close_update_progress_dialog()
         if self._startup_update_timer is not None:
             self._startup_update_timer.stop()
         self.tools.stop_all()

@@ -2,10 +2,15 @@ package com.xiaomi.desktoppet.engine
 
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class ReleaseInfo(
     val version: String,
@@ -17,7 +22,12 @@ data class ReleaseInfo(
     val pageUrl: String,
     val assetName: String = "",
     val source: String = "pages",
+    val sha256: String = "",
+    val fallbackDownloadUrl: String = "",
+    val sizeBytes: Long = 0L,
 )
+
+class UpdateCancelledException(message: String = "已取消下载更新") : RuntimeException(message)
 
 sealed class UpdateCheckResult {
     abstract val currentVersion: String
@@ -188,6 +198,9 @@ object UpdateChecker {
 
         var matchedUrl = ""
         var matchedAssetName = ""
+        var matchedSha256 = ""
+        var matchedFallbackUrl = ""
+        var matchedSizeBytes = 0L
         val assets = root.optJSONArray("assets")
         if (assets != null) {
             for (i in 0 until assets.length()) {
@@ -201,6 +214,13 @@ object UpdateChecker {
                 if (!candidate.isNullOrBlank()) {
                     matchedUrl = candidate
                     matchedAssetName = assetName
+                    matchedSha256 = normalizeSha256(item.safeString("digest"))
+                    matchedFallbackUrl = if (mirrorUrl != null && !browserUrl.isNullOrBlank() && browserUrl != mirrorUrl) {
+                        browserUrl
+                    } else {
+                        ""
+                    }
+                    matchedSizeBytes = item.optLong("size", 0L).coerceAtLeast(0L)
                     break
                 }
             }
@@ -217,6 +237,9 @@ object UpdateChecker {
             pageUrl = RELEASE_PAGE_URL,
             assetName = matchedAssetName,
             source = source,
+            sha256 = matchedSha256,
+            fallbackDownloadUrl = matchedFallbackUrl,
+            sizeBytes = matchedSizeBytes,
         )
     }
 
@@ -293,6 +316,158 @@ object UpdateChecker {
             }
             BufferedReader(InputStreamReader(conn.inputStream, StandardCharsets.UTF_8)).use { reader ->
                 return reader.readText()
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun normalizeSha256(raw: String?): String {
+        val trimmed = raw?.trim()?.lowercase().orEmpty()
+        val hex = if (trimmed.startsWith("sha256:")) trimmed.substring(7).trim() else trimmed
+        return if (hex.length == 64 && hex.all { it in '0'..'9' || it in 'a'..'f' }) hex else ""
+    }
+
+    fun computeFileSha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(32 * 1024)
+        FileInputStream(file).use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    fun verifyFileSha256(file: File, expectedDigest: String?): Boolean {
+        val expected = normalizeSha256(expectedDigest)
+        if (expected.isEmpty()) return true
+        val actual = computeFileSha256(file)
+        return MessageDigest.isEqual(
+            actual.toByteArray(StandardCharsets.US_ASCII),
+            expected.toByteArray(StandardCharsets.US_ASCII),
+        )
+    }
+
+    fun canInAppDownload(release: ReleaseInfo): Boolean {
+        val url = release.downloadUrl.trim().lowercase()
+        val name = release.assetName.trim().lowercase()
+        return url.endsWith(".apk") || name.endsWith(".apk")
+    }
+
+    fun downloadApkToFile(
+        release: ReleaseInfo,
+        updatesDir: File,
+        cancelled: AtomicBoolean = AtomicBoolean(false),
+        onProgress: ((downloadedBytes: Long, totalBytes: Long) -> Unit)? = null,
+        streamDownloader: ((url: String, destFile: File, expectedSize: Long, cancelled: AtomicBoolean, onProgress: ((Long, Long) -> Unit)?) -> Unit)? = null,
+    ): File {
+        if (!updatesDir.exists()) {
+            updatesDir.mkdirs()
+        }
+        // Clean older cached APKs so cache stays small.
+        updatesDir.listFiles()?.forEach { existing ->
+            if (existing.isFile && (existing.name.endsWith(".apk") || existing.name.endsWith(".tmp"))) {
+                existing.delete()
+            }
+        }
+
+        val rawName = File(release.assetName.ifBlank { "XiaoMi-Pet-v${release.version}-Android.apk" }).name
+        val safeName = if (rawName.endsWith(".apk", ignoreCase = true)) rawName else "XiaoMi-Pet-v${release.version}-Android.apk"
+        val destFile = File(updatesDir, safeName)
+        val tmpFile = File(updatesDir, "$safeName.tmp")
+
+        val urls = listOf(release.downloadUrl, release.fallbackDownloadUrl)
+            .map { it.trim() }
+            .filter { it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true) }
+            .distinct()
+        if (urls.isEmpty()) {
+            throw IllegalStateException("未找到可用的 APK 下载地址")
+        }
+
+        val dl = streamDownloader ?: ::httpDownloadToFile
+        var lastError: Exception? = null
+        for (url in urls) {
+            if (cancelled.get()) {
+                tmpFile.delete()
+                throw UpdateCancelledException()
+            }
+            try {
+                tmpFile.delete()
+                dl(url, tmpFile, release.sizeBytes, cancelled, onProgress)
+                lastError = null
+                break
+            } catch (exc: UpdateCancelledException) {
+                tmpFile.delete()
+                throw exc
+            } catch (exc: Exception) {
+                tmpFile.delete()
+                lastError = exc
+            }
+        }
+
+        if (lastError != null || !tmpFile.isFile || tmpFile.length() <= 0L) {
+            tmpFile.delete()
+            throw IllegalStateException("下载安装包失败：${lastError?.message ?: "网络异常"}")
+        }
+
+        if (!verifyFileSha256(tmpFile, release.sha256)) {
+            tmpFile.delete()
+            throw IllegalStateException("安装包 SHA-256 校验失败，已取消安装以保障安全。")
+        }
+
+        destFile.delete()
+        if (!tmpFile.renameTo(destFile)) {
+            tmpFile.copyTo(destFile, overwrite = true)
+            tmpFile.delete()
+        }
+        return destFile
+    }
+
+    fun httpDownloadToFile(
+        url: String,
+        destFile: File,
+        expectedSize: Long = 0L,
+        cancelled: AtomicBoolean = AtomicBoolean(false),
+        onProgress: ((downloadedBytes: Long, totalBytes: Long) -> Unit)? = null,
+    ) {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 10_000
+            readTimeout = 25_000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "XiaoMi-Desktop-Pet-Android")
+            setRequestProperty("Accept", "*/*")
+        }
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                throw IllegalStateException("HTTP $code")
+            }
+            val headerLen = conn.contentLengthLong
+            val total = if (headerLen > 0L) headerLen else expectedSize.coerceAtLeast(0L)
+            var downloaded = 0L
+            onProgress?.invoke(0L, total)
+            val buffer = ByteArray(32 * 1024)
+            conn.inputStream.use { input ->
+                FileOutputStream(destFile).use { output ->
+                    while (true) {
+                        if (cancelled.get()) {
+                            throw UpdateCancelledException()
+                        }
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        output.write(buffer, 0, read)
+                        downloaded += read
+                        onProgress?.invoke(downloaded, total)
+                    }
+                    output.flush()
+                }
+            }
+            if (downloaded <= 0L) {
+                throw IllegalStateException("下载内容为空")
             }
         } finally {
             conn.disconnect()

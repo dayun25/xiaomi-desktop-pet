@@ -357,3 +357,166 @@ def test_tray_controller_update_menu_and_background_check(tmp_path: Path) -> Non
     finally:
         controller.cleanup()
         win.close()
+
+
+def test_self_update_target_detection_and_script_generation(tmp_path: Path) -> None:
+    from app.updater import (
+        ReleaseInfo,
+        build_macos_updater_script,
+        build_windows_updater_script,
+        can_self_update,
+        detect_install_target,
+    )
+
+    rel_zip = ReleaseInfo(
+        version="1.4.0",
+        tag_name="v1.4.0",
+        name="v1.4.0",
+        notes="test",
+        published_at="",
+        download_url="https://example.com/XiaoMi-Pet-v1.4.0-Windows-x64.zip",
+        page_url=RELEASE_PAGE_URL,
+        asset_name="XiaoMi-Pet-v1.4.0-Windows-x64.zip",
+    )
+
+    # Non-frozen source run never attempts in-place self-replace
+    assert detect_install_target(frozen=False, executable=tmp_path / "python.exe", platform_name="win32") is None
+    assert can_self_update(rel_zip, frozen=False, executable=tmp_path / "python.exe", platform_name="win32") is False
+
+    # Frozen Windows install dir
+    win_dir = tmp_path / "小咪桌宠-Windows"
+    win_dir.mkdir()
+    win_exe = win_dir / "小咪.exe"
+    win_exe.write_bytes(b"MZ")
+    win_target = detect_install_target(frozen=True, executable=win_exe, platform_name="win32")
+    assert win_target is not None
+    assert win_target.platform_kind == "windows"
+    assert win_target.target_path == win_dir.resolve()
+    assert win_target.executable_name == "小咪.exe"
+    assert win_target.writable is True
+    assert can_self_update(rel_zip, frozen=True, executable=win_exe, platform_name="win32") is True
+
+    ps1 = build_windows_updater_script(
+        wait_pid=12345,
+        source_dir=tmp_path / "src",
+        target_dir=win_dir,
+        executable_name="小咪.exe",
+        staging_dir=tmp_path / "stage",
+    )
+    assert "robocopy" in ps1 and "/MIR" in ps1
+    assert "小咪.exe" in ps1
+    assert "12345" in ps1
+
+    # Frozen macOS .app bundle
+    mac_app = tmp_path / "Applications" / "小咪.app"
+    mac_bin = mac_app / "Contents" / "MacOS" / "小咪"
+    mac_bin.parent.mkdir(parents=True)
+    mac_bin.write_bytes(b"bin")
+    mac_target = detect_install_target(frozen=True, executable=mac_bin, platform_name="darwin")
+    assert mac_target is not None
+    assert mac_target.platform_kind == "macos"
+    assert mac_target.target_path == mac_app.resolve()
+    assert mac_target.writable is True
+
+    sh_script = build_macos_updater_script(
+        wait_pid=54321,
+        new_app=tmp_path / "stage" / "小咪.app",
+        target_app=mac_app,
+        staging_dir=tmp_path / "stage",
+    )
+    assert "xattr -cr" in sh_script
+    assert "ditto" in sh_script
+    assert "open -n" in sh_script
+
+
+def test_stage_and_prepare_self_update_fallback_sha256_and_zip_slip(tmp_path: Path) -> None:
+    import hashlib
+    import zipfile
+
+    from app.updater import (
+        InstallTarget,
+        ReleaseInfo,
+        UpdateError,
+        stage_and_prepare_self_update,
+    )
+
+    # Create a realistic Windows release zip
+    good_zip = tmp_path / "good.zip"
+    with zipfile.ZipFile(good_zip, "w") as zf:
+        zf.writestr("小咪桌宠-Windows/小咪.exe", b"new-exe-bytes")
+        zf.writestr("小咪桌宠-Windows/_internal/manifest.txt", b"ok")
+    good_bytes = good_zip.read_bytes()
+    good_sha = hashlib.sha256(good_bytes).hexdigest()
+
+    install_dir = tmp_path / "installed"
+    install_dir.mkdir()
+    target = InstallTarget(
+        platform_kind="windows",
+        target_path=install_dir,
+        executable_name="小咪.exe",
+        writable=True,
+    )
+
+    rel = ReleaseInfo(
+        version="1.4.0",
+        tag_name="v1.4.0",
+        name="v1.4.0",
+        notes="test",
+        published_at="",
+        download_url="https://pages.example/downloads/XiaoMi-Pet-v1.4.0-Windows-x64.zip",
+        fallback_download_url="https://github.example/XiaoMi-Pet-v1.4.0-Windows-x64.zip",
+        page_url=RELEASE_PAGE_URL,
+        asset_name="XiaoMi-Pet-v1.4.0-Windows-x64.zip",
+        sha256=good_sha,
+        size_bytes=len(good_bytes),
+    )
+
+    attempted: list[str] = []
+
+    def fallback_downloader(url: str, dest: Path, **kwargs: Any) -> None:
+        attempted.append(url)
+        if "pages.example" in url:
+            raise urllib.error.URLError("mirror down")
+        dest.write_bytes(good_bytes)
+        cb = kwargs.get("progress_cb")
+        if cb:
+            cb(len(good_bytes), len(good_bytes))
+
+    staging_dir, payload_dir, resolved = stage_and_prepare_self_update(
+        rel,
+        target=target,
+        staging_root=tmp_path,
+        downloader=fallback_downloader,
+    )
+    assert attempted == [rel.download_url, rel.fallback_download_url]
+    assert resolved == target
+    assert (payload_dir / "小咪.exe").read_bytes() == b"new-exe-bytes"
+    assert staging_dir.is_dir()
+
+    # SHA-256 mismatch must fail cleanly
+    bad_sha_rel = ReleaseInfo(
+        **{**rel.__dict__, "sha256": "0" * 64}
+    )
+    with pytest.raises(UpdateError, match="SHA-256"):
+        stage_and_prepare_self_update(
+            bad_sha_rel,
+            target=target,
+            staging_root=tmp_path,
+            downloader=lambda _u, dest, **_k: dest.write_bytes(good_bytes),
+        )
+
+    # Zip-Slip archive must be rejected
+    evil_zip = tmp_path / "evil.zip"
+    with zipfile.ZipFile(evil_zip, "w") as zf:
+        zf.writestr("../escape.txt", b"bad")
+    evil_bytes = evil_zip.read_bytes()
+    evil_rel = ReleaseInfo(
+        **{**rel.__dict__, "sha256": hashlib.sha256(evil_bytes).hexdigest()}
+    )
+    with pytest.raises(UpdateError, match="非法路径"):
+        stage_and_prepare_self_update(
+            evil_rel,
+            target=target,
+            staging_root=tmp_path,
+            downloader=lambda _u, dest, **_k: dest.write_bytes(evil_bytes),
+        )

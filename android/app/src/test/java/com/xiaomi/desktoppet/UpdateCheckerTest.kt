@@ -211,4 +211,78 @@ class UpdateCheckerTest {
         assertEquals("1.5.0", updated.ignoredUpdateVersion)
         assertEquals(now, updated.lastUpdateCheckMs)
     }
+
+    @Test
+    fun downloadApkFallsBackVerifiesSha256AndHandlesCancellation() {
+        val tempDir = kotlin.io.path.createTempDirectory("xiaomi_apk_test").toFile()
+        try {
+            val payload = "FAKE-APK-BYTES-FOR-V134".toByteArray()
+            val expectedSha = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(payload)
+                .joinToString("") { "%02x".format(it) }
+
+            val stale = java.io.File(tempDir, "old.apk").apply { writeText("stale") }
+            assertTrue(stale.isFile)
+
+            val release = com.xiaomi.desktoppet.engine.ReleaseInfo(
+                version = "1.4.0",
+                tagName = "v1.4.0",
+                name = "v1.4.0",
+                notes = "test",
+                publishedAt = "",
+                downloadUrl = "https://pages.example/downloads/XiaoMi-Pet-v1.4.0-Android.apk",
+                fallbackDownloadUrl = "https://github.example/XiaoMi-Pet-v1.4.0-Android.apk",
+                pageUrl = UpdateChecker.RELEASE_PAGE_URL,
+                assetName = "XiaoMi-Pet-v1.4.0-Android.apk",
+                sha256 = expectedSha,
+                sizeBytes = payload.size.toLong(),
+            )
+            assertTrue(UpdateChecker.canInAppDownload(release))
+
+            val tried = mutableListOf<String>()
+            val outApk = UpdateChecker.downloadApkToFile(
+                release = release,
+                updatesDir = tempDir,
+                streamDownloader = { url, dest, _, _, onProgress ->
+                    tried += url
+                    if (url.contains("pages.example")) throw IOException("mirror timeout")
+                    dest.writeBytes(payload)
+                    onProgress?.invoke(payload.size.toLong(), payload.size.toLong())
+                },
+            )
+            assertEquals(listOf(release.downloadUrl, release.fallbackDownloadUrl), tried)
+            assertFalse("Stale cached APK should be cleaned", stale.exists())
+            assertTrue(outApk.isFile)
+            assertEquals(payload.size.toLong(), outApk.length())
+
+            // SHA-256 mismatch must throw
+            var shaFailed = false
+            try {
+                UpdateChecker.downloadApkToFile(
+                    release = release.copy(sha256 = "0".repeat(64)),
+                    updatesDir = tempDir,
+                    streamDownloader = { _, dest, _, _, _ -> dest.writeBytes(payload) },
+                )
+            } catch (exc: IllegalStateException) {
+                shaFailed = exc.message?.contains("SHA-256") == true
+            }
+            assertTrue("Expected SHA-256 verification failure", shaFailed)
+
+            // Cancellation must throw UpdateCancelledException
+            var cancelledThrown = false
+            try {
+                UpdateChecker.downloadApkToFile(
+                    release = release,
+                    updatesDir = tempDir,
+                    cancelled = java.util.concurrent.atomic.AtomicBoolean(true),
+                    streamDownloader = { _, dest, _, _, _ -> dest.writeBytes(payload) },
+                )
+            } catch (_: com.xiaomi.desktoppet.engine.UpdateCancelledException) {
+                cancelledThrown = true
+            }
+            assertTrue("Expected UpdateCancelledException", cancelledThrown)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

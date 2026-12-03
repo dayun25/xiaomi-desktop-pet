@@ -69,6 +69,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var switchWater: SwitchMaterial
     private lateinit var switchBubble: SwitchMaterial
     private lateinit var switchAvoidKeyboard: SwitchMaterial
+    private lateinit var switchTouchInteractive: SwitchMaterial
 
     private val petCardHolders = LinkedHashMap<String, PetCardHolder>()
     private var suppressCallbacks = false
@@ -189,6 +190,7 @@ class MainActivity : AppCompatActivity() {
         switchWater = findViewById(R.id.switchWater)
         switchBubble = findViewById(R.id.switchBubble)
         switchAvoidKeyboard = findViewById(R.id.switchAvoidKeyboard)
+        switchTouchInteractive = findViewById(R.id.switchTouchInteractive)
     }
 
     private fun loadAvatarFromAssets() {
@@ -630,6 +632,24 @@ class MainActivity : AppCompatActivity() {
                 renderSnapshot(latestSnapshot)
             }
         }
+
+        switchTouchInteractive.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressCallbacks) return@setOnCheckedChangeListener
+            val current = repository.loadAppConfig(
+                discoveredManifests.map { it.petId },
+                discoveredManifests.associate { it.petId to it.defaultScalePercent },
+            )
+            val updated = current.copy(touchInteractive = isChecked).clamped()
+            repository.saveAppConfig(updated)
+            if (latestSnapshot.running) {
+                PetOverlayService.sendCommand(this, PetOverlayService.ACTION_SET_TOUCH_INTERACTIVE) {
+                    putExtra(PetOverlayService.EXTRA_ENABLED, isChecked)
+                }
+            } else {
+                latestSnapshot = latestSnapshot.copy(appConfig = updated)
+                renderSnapshot(latestSnapshot)
+            }
+        }
     }
 
     private fun onPetVisibleChanged(petId: String, visible: Boolean) {
@@ -726,7 +746,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (snapshot.running) {
-            tvRunningBadge.text = if (snapshot.lowDisturbanceMode) "低打扰中" else "桌面陪伴中"
+            tvRunningBadge.text = when {
+                !snapshot.touchInteractive && snapshot.lowDisturbanceMode -> "不可交互 · 低打扰"
+                !snapshot.touchInteractive -> "仅画面（不可交互）"
+                snapshot.lowDisturbanceMode -> "低打扰中"
+                else -> "桌面陪伴中"
+            }
             tvRunningBadge.background = ContextCompat.getDrawable(this, R.drawable.bg_badge_ok)
             tvRunningBadge.setTextColor(ContextCompat.getColor(this, R.color.status_ok))
             btnTogglePet.text = getString(R.string.btn_hide_pet)
@@ -743,6 +768,7 @@ class MainActivity : AppCompatActivity() {
         switchWater.isChecked = if (snapshot.running) snapshot.waterEnabled else snapshot.appConfig.waterReminderEnabled
         switchBubble.isChecked = snapshot.appConfig.bubbleEnabled
         switchAvoidKeyboard.isChecked = snapshot.appConfig.avoidKeyboard
+        switchTouchInteractive.isChecked = snapshot.appConfig.touchInteractive
 
         for ((petId, holder) in petCardHolders) {
             val pet = snapshot.pet(petId) ?: continue

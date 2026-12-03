@@ -210,6 +210,7 @@ class PetPreferencesRepository(
         val config = AppPetConfig(
             lowDisturbanceMode = store.getBoolean(KEY_LOW_DISTURBANCE, false),
             avoidKeyboard = store.getBoolean(KEY_AVOID_KEYBOARD, true),
+            touchInteractive = store.getBoolean(KEY_TOUCH_INTERACTIVE, true),
             bubbleEnabled = store.getBoolean(KEY_BUBBLE_ENABLED, false),
             waterIntervalMin = store.getInt(KEY_WATER_INTERVAL_MIN, 45),
             pomodoroWorkMin = store.getInt(KEY_POMODORO_WORK_MIN, 25),
@@ -246,6 +247,7 @@ class PetPreferencesRepository(
             putString(KEY_PETS_CONFIG_JSON, petsObj.toString())
             putBoolean(KEY_LOW_DISTURBANCE, safe.lowDisturbanceMode)
             putBoolean(KEY_AVOID_KEYBOARD, safe.avoidKeyboard)
+            putBoolean(KEY_TOUCH_INTERACTIVE, safe.touchInteractive)
             putBoolean(KEY_BUBBLE_ENABLED, safe.bubbleEnabled)
             putInt(KEY_WATER_INTERVAL_MIN, safe.waterIntervalMin)
             putInt(KEY_POMODORO_WORK_MIN, safe.pomodoroWorkMin)
@@ -325,6 +327,7 @@ class PetPreferencesRepository(
         const val KEY_PETS_CONFIG_JSON = "pets_config_json"
         const val KEY_LOW_DISTURBANCE = "low_disturbance_mode"
         const val KEY_AVOID_KEYBOARD = "avoid_keyboard"
+        const val KEY_TOUCH_INTERACTIVE = "touch_interactive"
         const val KEY_SCALE = "scale"
         const val KEY_BUBBLE_ENABLED = "bubble_enabled"
         const val KEY_HAS_LAST_POS = "has_last_pos"

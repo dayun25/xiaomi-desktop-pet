@@ -463,4 +463,21 @@ class TopHideAndKeyboardAvoidanceTest {
         assertFalse(reloaded.avoidKeyboard)
         assertEquals(HideAnchor.TOP_EDGE, reloaded.petConfig("xiaomi").hideAnchor)
     }
+
+    @Test
+    fun preferencesPersistTouchInteractiveFlagAndDefaultTrue() {
+        val store = InMemoryPetKeyValueStore()
+        val repo = PetPreferencesRepository(store)
+
+        val initial = repo.loadAppConfig(listOf("xiaomi", "xiaohui"))
+        assertTrue(initial.touchInteractive)
+
+        repo.saveAppConfig(initial.copy(touchInteractive = false))
+        val reloaded = repo.loadAppConfig(listOf("xiaomi", "xiaohui"))
+        assertFalse(reloaded.touchInteractive)
+
+        repo.saveAppConfig(reloaded.copy(touchInteractive = true))
+        val restored = repo.loadAppConfig(listOf("xiaomi", "xiaohui"))
+        assertTrue(restored.touchInteractive)
+    }
 }

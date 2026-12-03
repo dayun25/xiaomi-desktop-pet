@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.hardware.input.InputManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -351,6 +352,19 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             ACTION_SET_AVOID_KEYBOARD -> {
                 val enabled = intent.getBooleanExtra(EXTRA_ENABLED, appConfig.avoidKeyboard)
                 setAvoidKeyboard(enabled)
+            }
+
+            ACTION_SET_TOUCH_INTERACTIVE -> {
+                val enabled = intent.getBooleanExtra(EXTRA_ENABLED, !appConfig.touchInteractive)
+                setTouchInteractive(enabled)
+            }
+
+            ACTION_TOGGLE_TOUCH_INTERACTIVE -> {
+                setTouchInteractive(!appConfig.touchInteractive)
+            }
+
+            ACTION_RESTORE_NOTIFICATION -> {
+                refreshNotification()
             }
 
             ACTION_RECALL_PET -> {
@@ -993,14 +1007,13 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             duoW,
             duoH,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            resolveOverlayTouchFlags(appConfig.touchInteractive),
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = leftX
             y = topY
+            alpha = resolveOverlayAlpha(appConfig.touchInteractive)
         }
 
         try {
@@ -1368,6 +1381,58 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         publishSnapshot()
     }
 
+    private fun resolveOverlayAlpha(interactive: Boolean): Float {
+        if (interactive) return 1.0f
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val inputManager = getSystemService(InputManager::class.java)
+            val maxOpacity = inputManager?.maximumObscuringOpacityForTouch
+            if (maxOpacity != null && maxOpacity.isFinite()) {
+                return maxOpacity.coerceIn(0.1f, 1.0f)
+            }
+            return 0.8f
+        }
+        return 1.0f
+    }
+
+    private fun applyTouchInteractiveToParams(params: WindowManager.LayoutParams, interactive: Boolean) {
+        params.flags = resolveOverlayTouchFlags(interactive)
+        params.alpha = resolveOverlayAlpha(interactive)
+    }
+
+    private fun setTouchInteractive(enabled: Boolean) {
+        appConfig = appConfig.copy(touchInteractive = enabled).clamped()
+        if (!enabled) {
+            quickMenuOverlay?.dismiss()
+        }
+        for (c in controllers.values) {
+            if (!enabled) {
+                c.petView?.cancelPendingGestures()
+                if (c.isDragging) {
+                    c.onDragEnd()
+                }
+            }
+            val view = c.petView
+            val params = c.petParams
+            if (c.overlayAttached && view != null && params != null) {
+                applyTouchInteractiveToParams(params, enabled)
+                try {
+                    windowManager.updateViewLayout(view, params)
+                } catch (_: Exception) {
+                }
+            }
+        }
+        activeDuoOverlay?.let { duo ->
+            applyTouchInteractiveToParams(duo.params, enabled)
+            try {
+                windowManager.updateViewLayout(duo.view, duo.params)
+            } catch (_: Exception) {
+            }
+        }
+        persistAppConfig()
+        refreshNotification()
+        publishSnapshot()
+    }
+
     private fun setWaterReminder(enabled: Boolean) {
         appConfig = appConfig.copy(waterReminderEnabled = enabled).clamped()
         persistAppConfig()
@@ -1731,14 +1796,13 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 petW,
                 petH,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                resolveOverlayTouchFlags(appConfig.touchInteractive),
                 PixelFormat.TRANSLUCENT,
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
                 x = initialPos.first
                 y = initialPos.second
+                alpha = resolveOverlayAlpha(appConfig.touchInteractive)
             }
 
             try {
@@ -3301,13 +3365,11 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val feedIntent = PendingIntent.getService(
+        val toggleInteractiveIntent = PendingIntent.getService(
             this,
             101,
             Intent(this, PetOverlayService::class.java).apply {
-                action = ACTION_FEED
-                putExtra(EXTRA_PET_ID, primaryPetId)
-                putExtra(EXTRA_SNACK_TYPE, "fish")
+                action = ACTION_TOGGLE_TOUCH_INTERACTIVE
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -3319,10 +3381,10 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val stopIntent = PendingIntent.getService(
+        val restoreNotificationIntent = PendingIntent.getService(
             this,
-            103,
-            Intent(this, PetOverlayService::class.java).apply { action = ACTION_STOP },
+            104,
+            Intent(this, PetOverlayService::class.java).apply { action = ACTION_RESTORE_NOTIFICATION },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
@@ -3336,6 +3398,8 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             ""
         }
         val dndSuffix = if (appConfig.lowDisturbanceMode) " · 🔕低打扰" else ""
+        val interactiveSuffix = if (appConfig.touchInteractive) "" else " · 不可交互"
+        val interactiveActionLabel = notificationInteractiveActionLabel(appConfig.touchInteractive)
 
         val activeNames = controllers.values
             .filter { it.overlayAttached }
@@ -3345,15 +3409,20 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
 
         return NotificationCompat.Builder(this, CHANNEL_SERVICE)
             .setSmallIcon(R.drawable.ic_pet_notification)
-            .setContentTitle("${activeNames}正在桌面陪你$dndSuffix$pomoSuffix")
+            .setContentTitle("${activeNames}正在桌面陪你$interactiveSuffix$dndSuffix$pomoSuffix")
             .setContentText("心情 ${primaryState.mood} | 饱食 ${primaryState.hunger} | 亲密 ${primaryState.affection}")
             .setOngoing(true)
+            .setAutoCancel(false)
             .setSilent(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(openAppIntent)
-            .addAction(0, "喂小鱼干", feedIntent)
+            .setDeleteIntent(restoreNotificationIntent)
+            .addAction(0, interactiveActionLabel, toggleInteractiveIntent)
             .addAction(0, "召回", recallIntent)
-            .addAction(0, "收起", stopIntent)
             .build()
+            .apply {
+                flags = flags or Notification.FLAG_ONGOING_EVENT or Notification.FLAG_NO_CLEAR
+            }
     }
 
     private fun startForegroundCompat() {
@@ -3426,6 +3495,9 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         const val ACTION_HIDE_TOP = "com.xiaomi.desktoppet.action.HIDE_TOP"
         const val ACTION_HIDE_CORNER = "com.xiaomi.desktoppet.action.HIDE_CORNER"
         const val ACTION_SET_AVOID_KEYBOARD = "com.xiaomi.desktoppet.action.SET_AVOID_KEYBOARD"
+        const val ACTION_SET_TOUCH_INTERACTIVE = "com.xiaomi.desktoppet.action.SET_TOUCH_INTERACTIVE"
+        const val ACTION_TOGGLE_TOUCH_INTERACTIVE = "com.xiaomi.desktoppet.action.TOGGLE_TOUCH_INTERACTIVE"
+        const val ACTION_RESTORE_NOTIFICATION = "com.xiaomi.desktoppet.action.RESTORE_NOTIFICATION"
         const val ACTION_RECALL_PET = "com.xiaomi.desktoppet.action.RECALL_PET"
         const val ACTION_RECALL_ALL = "com.xiaomi.desktoppet.action.RECALL_ALL"
         const val ACTION_RECALL_CORNER = "com.xiaomi.desktoppet.action.RECALL_CORNER"
@@ -3441,6 +3513,20 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         const val EXTRA_SCALE_PERCENT = "scale_percent"
         const val EXTRA_ENABLED = "enabled"
         const val EXTRA_HIDE_ANCHOR = "hide_anchor"
+
+        internal fun resolveOverlayTouchFlags(interactive: Boolean): Int {
+            val base = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+            return if (interactive) {
+                base
+            } else {
+                base or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            }
+        }
+
+        internal fun notificationInteractiveActionLabel(interactive: Boolean): String =
+            if (interactive) "关闭交互" else "开启交互"
 
         fun sendCommand(context: Context, action: String, extras: (Intent.() -> Unit)? = null) {
             val intent = Intent(context, PetOverlayService::class.java).apply {

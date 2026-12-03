@@ -63,6 +63,7 @@ data class PetInstanceConfig(
 data class AppPetConfig(
     val lowDisturbanceMode: Boolean = false,
     val avoidKeyboard: Boolean = true,
+    val touchInteractive: Boolean = true,
     val bubbleEnabled: Boolean = false,
     val waterIntervalMin: Int = 45,
     val pomodoroWorkMin: Int = 25,

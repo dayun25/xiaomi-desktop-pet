@@ -51,6 +51,9 @@ data class PetRuntimeSnapshot(
     val lowDisturbanceMode: Boolean
         get() = appConfig.lowDisturbanceMode
 
+    val touchInteractive: Boolean
+        get() = appConfig.touchInteractive
+
     fun pet(petId: String): PetInstanceSnapshot? = pets[petId]
 }
 

@@ -32,6 +32,7 @@ class QuickMenuOverlay(
         fun onToggleWaterReminder()
         fun onSelectScalePercent(petId: String, scalePercent: Int)
         fun onHideToEdge(petId: String)
+        fun onHideToTop(petId: String)
         fun onHideToCorner(petId: String)
         fun onRecallPet(petId: String)
         fun onToggleLowDisturbance()
@@ -212,8 +213,9 @@ class QuickMenuOverlay(
         card.addView(
             actionRow(
                 listOf(
-                    "🧱 贴边躲藏" to { dismiss(); callbacks.onHideToEdge(targetId) },
-                    "🌙 角落休息" to { dismiss(); callbacks.onHideToCorner(targetId) },
+                    "🧱 贴边" to { dismiss(); callbacks.onHideToEdge(targetId) },
+                    "⬆️ 顶边" to { dismiss(); callbacks.onHideToTop(targetId) },
+                    "🌙 角落" to { dismiss(); callbacks.onHideToCorner(targetId) },
                     "📍 召回" to { dismiss(); callbacks.onRecallPet(targetId) },
                 ),
                 primary = false,

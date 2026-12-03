@@ -35,6 +35,8 @@ import com.xiaomi.desktoppet.model.ManifestParser
 import com.xiaomi.desktoppet.model.PetInstanceConfig
 import com.xiaomi.desktoppet.model.PetManifest
 import com.xiaomi.desktoppet.overlay.PetInstanceSnapshot
+import com.xiaomi.desktoppet.overlay.PetKeyboardAccessibilityService
+import com.xiaomi.desktoppet.overlay.PetKeyboardBus
 import com.xiaomi.desktoppet.overlay.PetOverlayService
 import com.xiaomi.desktoppet.overlay.PetRuntimeBus
 import com.xiaomi.desktoppet.overlay.PetRuntimeSnapshot
@@ -60,10 +62,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvNotifStatus: TextView
     private lateinit var btnNotifPerm: TextView
     private lateinit var btnBatterySettings: TextView
+    private lateinit var tvKeyboardAccStatus: TextView
+    private lateinit var btnKeyboardAccPerm: TextView
 
     private lateinit var btnPomodoro: TextView
     private lateinit var switchWater: SwitchMaterial
     private lateinit var switchBubble: SwitchMaterial
+    private lateinit var switchAvoidKeyboard: SwitchMaterial
 
     private val petCardHolders = LinkedHashMap<String, PetCardHolder>()
     private var suppressCallbacks = false
@@ -177,10 +182,13 @@ class MainActivity : AppCompatActivity() {
         tvNotifStatus = findViewById(R.id.tvNotifStatus)
         btnNotifPerm = findViewById(R.id.btnNotifPerm)
         btnBatterySettings = findViewById(R.id.btnBatterySettings)
+        tvKeyboardAccStatus = findViewById(R.id.tvKeyboardAccStatus)
+        btnKeyboardAccPerm = findViewById(R.id.btnKeyboardAccPerm)
 
         btnPomodoro = findViewById(R.id.btnPomodoro)
         switchWater = findViewById(R.id.switchWater)
         switchBubble = findViewById(R.id.switchBubble)
+        switchAvoidKeyboard = findViewById(R.id.switchAvoidKeyboard)
     }
 
     private fun loadAvatarFromAssets() {
@@ -412,18 +420,25 @@ class MainActivity : AppCompatActivity() {
                 ),
             )
 
-            // Action row 2: Edge hide, Corner hide, Recall
+            // Action row 2: Edge hide, Top hide, Corner hide, Recall
             card.addView(
                 createActionRow(
                     listOf(
-                        "🧱 贴边躲藏" to {
+                        "🧱 贴边" to {
                             requireRunningThen {
                                 PetOverlayService.sendCommand(this, PetOverlayService.ACTION_HIDE_EDGE) {
                                     putExtra(PetOverlayService.EXTRA_PET_ID, manifest.petId)
                                 }
                             }
                         },
-                        "🌙 角落休息" to {
+                        "⬆️ 顶边" to {
+                            requireRunningThen {
+                                PetOverlayService.sendCommand(this, PetOverlayService.ACTION_HIDE_TOP) {
+                                    putExtra(PetOverlayService.EXTRA_PET_ID, manifest.petId)
+                                }
+                            }
+                        },
+                        "🌙 角落" to {
                             requireRunningThen {
                                 PetOverlayService.sendCommand(this, PetOverlayService.ACTION_HIDE_CORNER) {
                                     putExtra(PetOverlayService.EXTRA_PET_ID, manifest.petId)
@@ -568,6 +583,8 @@ class MainActivity : AppCompatActivity() {
 
         btnBatterySettings.setOnClickListener { openBatterySettings() }
 
+        btnKeyboardAccPerm.setOnClickListener { openAccessibilitySettings() }
+
         btnPomodoro.setOnClickListener {
             requireRunningThen {
                 PetOverlayService.sendCommand(this, PetOverlayService.ACTION_TOGGLE_POMODORO)
@@ -593,6 +610,24 @@ class MainActivity : AppCompatActivity() {
                 PetOverlayService.sendCommand(this, PetOverlayService.ACTION_SET_BUBBLE_ENABLED) {
                     putExtra(PetOverlayService.EXTRA_ENABLED, isChecked)
                 }
+            }
+        }
+
+        switchAvoidKeyboard.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressCallbacks) return@setOnCheckedChangeListener
+            val current = repository.loadAppConfig(
+                discoveredManifests.map { it.petId },
+                discoveredManifests.associate { it.petId to it.defaultScalePercent },
+            )
+            val updated = current.copy(avoidKeyboard = isChecked).clamped()
+            repository.saveAppConfig(updated)
+            if (latestSnapshot.running) {
+                PetOverlayService.sendCommand(this, PetOverlayService.ACTION_SET_AVOID_KEYBOARD) {
+                    putExtra(PetOverlayService.EXTRA_ENABLED, isChecked)
+                }
+            } else {
+                latestSnapshot = latestSnapshot.copy(appConfig = updated)
+                renderSnapshot(latestSnapshot)
             }
         }
     }
@@ -707,6 +742,7 @@ class MainActivity : AppCompatActivity() {
         switchLowDisturbance.isChecked = snapshot.lowDisturbanceMode
         switchWater.isChecked = if (snapshot.running) snapshot.waterEnabled else snapshot.appConfig.waterReminderEnabled
         switchBubble.isChecked = snapshot.appConfig.bubbleEnabled
+        switchAvoidKeyboard.isChecked = snapshot.appConfig.avoidKeyboard
 
         for ((petId, holder) in petCardHolders) {
             val pet = snapshot.pet(petId) ?: continue
@@ -766,6 +802,46 @@ class MainActivity : AppCompatActivity() {
             btnNotifPerm.text = getString(R.string.btn_go_settings)
             btnNotifPerm.background = ContextCompat.getDrawable(this, R.drawable.bg_badge_warn)
             btnNotifPerm.setTextColor(ContextCompat.getColor(this, R.color.status_warn))
+        }
+
+        val accOk = isKeyboardAccessibilityEnabled()
+        if (accOk) {
+            tvKeyboardAccStatus.text = getString(R.string.perm_keyboard_granted)
+            btnKeyboardAccPerm.text = getString(R.string.badge_ready)
+            btnKeyboardAccPerm.background = ContextCompat.getDrawable(this, R.drawable.bg_badge_ok)
+            btnKeyboardAccPerm.setTextColor(ContextCompat.getColor(this, R.color.status_ok))
+        } else {
+            tvKeyboardAccStatus.text = getString(R.string.perm_keyboard_missing)
+            btnKeyboardAccPerm.text = getString(R.string.btn_go_settings)
+            btnKeyboardAccPerm.background = ContextCompat.getDrawable(this, R.drawable.bg_badge_warn)
+            btnKeyboardAccPerm.setTextColor(ContextCompat.getColor(this, R.color.status_warn))
+        }
+    }
+
+    private fun isKeyboardAccessibilityEnabled(): Boolean {
+        if (PetKeyboardBus.isAccessibilityConnected()) return true
+        val enabledServices = Settings.Secure.getString(
+            contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+        ) ?: return false
+        val targetFull = "$packageName/${PetKeyboardAccessibilityService::class.java.name}"
+        val targetShort = "$packageName/.overlay.PetKeyboardAccessibilityService"
+        return enabledServices.split(':').any { entry ->
+            entry.equals(targetFull, ignoreCase = true) ||
+                entry.equals(targetShort, ignoreCase = true)
+        }
+    }
+
+    private fun openAccessibilitySettings() {
+        Toast.makeText(
+            this,
+            "请在无障碍/已下载的应用中找到“小咪桌宠 · 键盘避让识别”并开启",
+            Toast.LENGTH_LONG,
+        ).show()
+        try {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        } catch (_: Exception) {
+            openAppDetailsSettings()
         }
     }
 

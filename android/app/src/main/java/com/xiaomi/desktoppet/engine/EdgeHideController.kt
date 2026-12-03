@@ -36,6 +36,7 @@ data class EdgeHideLayout(
     val clipOffsetX: Float,
     val clipOffsetY: Float,
     val poseState: String,
+    val baseRotationDegrees: Float = 0f,
 )
 
 enum class DndSettleAction {
@@ -67,6 +68,8 @@ object EdgeHideController {
     const val BASE_PET_DP = 160f
     const val EDGE_EXPOSED_RATIO = 0.48f
     const val EDGE_PEEK_RATIO = 0.82f
+    const val TOP_EXPOSED_RATIO = 0.56f
+    const val TOP_PEEK_RATIO = 0.84f
     const val CORNER_EXPOSED_RATIO = 0.68f
     const val CORNER_PEEK_RATIO = 0.90f
     const val PEEK_TILT_MAX_DEGREES = 4.5f
@@ -91,7 +94,11 @@ object EdgeHideController {
 
     fun peekTiltDegrees(anchor: HideAnchor, progress: Float): Float {
         val eased = easeOutCubic(progress)
-        val sign = if (anchor.isLeftSide) 1f else -1f
+        val sign = when {
+            anchor.isLeftSide -> 1f
+            anchor.isTopEdge -> 1f
+            else -> -1f
+        }
         return sign * PEEK_TILT_MAX_DEGREES * eased
     }
 
@@ -101,6 +108,7 @@ object EdgeHideController {
     ): String = when (anchor) {
         HideAnchor.LEFT_EDGE -> if ("edge_peek_right" in availableStates) "edge_peek_right" else "stand"
         HideAnchor.RIGHT_EDGE -> if ("edge_peek_left" in availableStates) "edge_peek_left" else "stand"
+        HideAnchor.TOP_EDGE -> if ("stand" in availableStates) "stand" else availableStates.firstOrNull() ?: "stand"
         HideAnchor.BOTTOM_LEFT_CORNER, HideAnchor.BOTTOM_RIGHT_CORNER -> when {
             "sleep" in availableStates -> "sleep"
             "easter_sploot" in availableStates -> "easter_sploot"
@@ -207,14 +215,50 @@ object EdgeHideController {
         safeBounds: ScreenBounds,
         minExposedPx: Int,
         availableStates: Set<String> = setOf("stand", "sleep", "easter_sploot"),
+        currentX: Int = safeBounds.left,
     ): EdgeHideLayout {
         val safeFullW = fullWidth.coerceAtLeast(1)
         val safeFullH = fullHeight.coerceAtLeast(1)
+        val poseState = recommendedPoseState(anchor, availableStates)
+
+        if (anchor.isTopEdge) {
+            val exposedRatio = if (stage == HideStage.PEEKING) TOP_PEEK_RATIO else TOP_EXPOSED_RATIO
+            val maxAllowedW = safeBounds.width.coerceAtLeast(1)
+            val maxAllowedH = safeBounds.height.coerceAtLeast(1)
+            val effectiveW = minOf(safeFullW, maxAllowedW)
+            val effectiveFullH = minOf(safeFullH, maxAllowedH)
+            val desiredExposedH = (effectiveFullH * exposedRatio).roundToInt()
+            val floorExposedH = minOf(effectiveFullH, minExposedPx.coerceAtLeast(1))
+            val exposedH = desiredExposedH.coerceIn(floorExposedH, effectiveFullH)
+
+            val maxX = maxOf(safeBounds.left, safeBounds.right - effectiveW)
+            val windowX = currentX.coerceIn(safeBounds.left, maxX)
+            val windowY = safeBounds.top
+            val clipOffsetY = -(safeFullH - exposedH).toFloat()
+
+            return EdgeHideLayout(
+                anchor = anchor,
+                stage = if (stage == HideStage.NONE) HideStage.HIDDEN else stage,
+                windowX = windowX,
+                windowY = windowY,
+                windowWidth = effectiveW,
+                windowHeight = exposedH,
+                fullWidth = safeFullW,
+                fullHeight = safeFullH,
+                clipOffsetX = 0f,
+                clipOffsetY = clipOffsetY,
+                poseState = poseState,
+                baseRotationDegrees = 180f,
+            )
+        }
+
         val exposedRatio = when (anchor) {
             HideAnchor.LEFT_EDGE, HideAnchor.RIGHT_EDGE ->
                 if (stage == HideStage.PEEKING) EDGE_PEEK_RATIO else EDGE_EXPOSED_RATIO
             HideAnchor.BOTTOM_LEFT_CORNER, HideAnchor.BOTTOM_RIGHT_CORNER ->
                 if (stage == HideStage.PEEKING) CORNER_PEEK_RATIO else CORNER_EXPOSED_RATIO
+            HideAnchor.TOP_EDGE ->
+                if (stage == HideStage.PEEKING) TOP_PEEK_RATIO else TOP_EXPOSED_RATIO
         }
 
         val maxAllowedW = safeBounds.width.coerceAtLeast(1)
@@ -242,8 +286,6 @@ object EdgeHideController {
             0f
         }
 
-        val poseState = recommendedPoseState(anchor, availableStates)
-
         return EdgeHideLayout(
             anchor = anchor,
             stage = if (stage == HideStage.NONE) HideStage.HIDDEN else stage,
@@ -256,6 +298,7 @@ object EdgeHideController {
             clipOffsetX = clipOffsetX,
             clipOffsetY = 0f,
             poseState = poseState,
+            baseRotationDegrees = 0f,
         )
     }
 
@@ -269,12 +312,19 @@ object EdgeHideController {
         anchor: HideAnchor,
         dragDeltaX: Float,
         thresholdPx: Float,
+    ): Boolean = shouldRecallOnDrag(anchor, dragDeltaX, 0f, thresholdPx)
+
+    fun shouldRecallOnDrag(
+        anchor: HideAnchor,
+        dragDeltaX: Float,
+        dragDeltaY: Float,
+        thresholdPx: Float,
     ): Boolean {
         val threshold = thresholdPx.coerceAtLeast(8f)
-        return if (anchor.isLeftSide) {
-            dragDeltaX >= threshold
-        } else {
-            dragDeltaX <= -threshold
+        return when {
+            anchor.isTopEdge -> dragDeltaY >= threshold
+            anchor.isLeftSide -> dragDeltaX >= threshold
+            else -> dragDeltaX <= -threshold
         }
     }
 
@@ -289,17 +339,32 @@ object EdgeHideController {
     ): HideAnchor? {
         val leftDist = x - safeBounds.left
         val rightDist = safeBounds.right - (x + fullWidth)
+        val topDist = y - safeBounds.top
+        val topThresholdPx = maxOf(edgeThresholdPx * 1.8f, fullHeight * 0.30f)
+
         val nearLeft = leftDist <= edgeThresholdPx
         val nearRight = rightDist <= edgeThresholdPx
-        if (!nearLeft && !nearRight) return null
+        val nearTop = topDist <= topThresholdPx
+        if (!nearLeft && !nearRight && !nearTop) return null
 
         val groundY = safeBounds.groundYFor(fullHeight)
         val nearBottom = abs(y - groundY) <= fullHeight * 0.65f
+
+        val preferTop = nearTop && (
+            (!nearLeft && !nearRight) ||
+                topDist <= minOf(leftDist, rightDist)
+            )
         val preferred = when {
+            preferTop -> HideAnchor.TOP_EDGE
             nearLeft && nearBottom -> HideAnchor.BOTTOM_LEFT_CORNER
             nearRight && nearBottom -> HideAnchor.BOTTOM_RIGHT_CORNER
             nearLeft -> HideAnchor.LEFT_EDGE
             else -> HideAnchor.RIGHT_EDGE
+        }
+
+        if (preferred == HideAnchor.TOP_EDGE) {
+            // Multiple cats can hide side-by-side along the top edge without stacking.
+            return HideAnchor.TOP_EDGE
         }
 
         if (preferred !in occupiedAnchors) return preferred
@@ -375,9 +440,12 @@ object EdgeHideController {
         safeBounds: ScreenBounds,
         marginPx: Int,
         slotIndex: Int = 0,
+        currentX: Int? = null,
     ): Pair<Int, Int> {
         val groundY = safeBounds.groundYFor(fullHeight)
         val rawX = when (anchor) {
+            HideAnchor.TOP_EDGE ->
+                currentX ?: (safeBounds.left + (safeBounds.width - fullWidth) / 2)
             HideAnchor.LEFT_EDGE, HideAnchor.BOTTOM_LEFT_CORNER ->
                 safeBounds.left + marginPx + slotIndex * (fullWidth + marginPx)
             HideAnchor.RIGHT_EDGE, HideAnchor.BOTTOM_RIGHT_CORNER, null ->

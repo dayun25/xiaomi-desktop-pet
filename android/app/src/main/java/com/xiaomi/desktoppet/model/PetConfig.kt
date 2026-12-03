@@ -5,11 +5,18 @@ import kotlin.math.roundToInt
 enum class HideAnchor {
     LEFT_EDGE,
     RIGHT_EDGE,
+    TOP_EDGE,
     BOTTOM_LEFT_CORNER,
     BOTTOM_RIGHT_CORNER;
 
     val isLeftSide: Boolean
         get() = this == LEFT_EDGE || this == BOTTOM_LEFT_CORNER
+
+    val isRightSide: Boolean
+        get() = this == RIGHT_EDGE || this == BOTTOM_RIGHT_CORNER
+
+    val isTopEdge: Boolean
+        get() = this == TOP_EDGE
 
     val isCorner: Boolean
         get() = this == BOTTOM_LEFT_CORNER || this == BOTTOM_RIGHT_CORNER
@@ -55,6 +62,7 @@ data class PetInstanceConfig(
 
 data class AppPetConfig(
     val lowDisturbanceMode: Boolean = false,
+    val avoidKeyboard: Boolean = true,
     val bubbleEnabled: Boolean = false,
     val waterIntervalMin: Int = 45,
     val pomodoroWorkMin: Int = 25,

@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -19,6 +20,7 @@ import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.Toast
@@ -36,6 +38,8 @@ import com.xiaomi.desktoppet.engine.EdgeHideController
 import com.xiaomi.desktoppet.engine.EdgeHideLayout
 import com.xiaomi.desktoppet.engine.HideStage
 import com.xiaomi.desktoppet.engine.HideTapAction
+import com.xiaomi.desktoppet.engine.KeyboardAvoidanceController
+import com.xiaomi.desktoppet.engine.KeyboardState
 import com.xiaomi.desktoppet.engine.PetSizeMetrics
 import com.xiaomi.desktoppet.engine.PhysicsEngine
 import com.xiaomi.desktoppet.engine.PhysicsEvent
@@ -82,6 +86,30 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
     private var serviceReady: Boolean = false
     private var motionActive: Boolean = false
     private var notificationIdCounter: Int = 2000
+
+    private var imeProbeView: View? = null
+    private var imeProbeLayoutListener: ViewTreeObserver.OnGlobalLayoutListener? = null
+    private var imeProbeLastInsetVisible: Boolean = false
+    private var imeProbeLastInsetBottom: Int = 0
+    private var activeKeyboardState: KeyboardState = KeyboardState()
+    private var pendingKeyboardState: KeyboardState? = null
+    private val imeProbeRect = Rect()
+
+    private val keyboardDebounceRunnable = Runnable {
+        val next = pendingKeyboardState ?: return@Runnable
+        pendingKeyboardState = null
+        if (serviceReady) {
+            applyKeyboardStateChange(next)
+        }
+    }
+
+    private val keyboardListener: (KeyboardState) -> Unit = { state ->
+        mainHandler.post {
+            if (serviceReady) {
+                scheduleKeyboardStateChange(state)
+            }
+        }
+    }
 
     private val density: Float
         get() = resources.displayMetrics.density.coerceAtLeast(1f)
@@ -226,6 +254,9 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             applyLowDisturbanceMode(enabled = true, persist = false)
         }
 
+        attachImeProbe()
+        PetKeyboardBus.subscribe(keyboardListener)
+
         mainHandler.postDelayed(socialTickRunnable, SocialCoordinator.SCAN_INTERVAL_MS)
         mainHandler.postDelayed(decayRunnable, DECAY_INTERVAL_MS)
         refreshNotification()
@@ -286,9 +317,18 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 hidePetToEdge(targetPetId, anchor)
             }
 
+            ACTION_HIDE_TOP -> {
+                hidePetToTop(targetPetId)
+            }
+
             ACTION_HIDE_CORNER -> {
                 val anchor = HideAnchor.fromName(intent.getStringExtra(EXTRA_HIDE_ANCHOR))
                 hidePetToCorner(targetPetId, anchor)
+            }
+
+            ACTION_SET_AVOID_KEYBOARD -> {
+                val enabled = intent.getBooleanExtra(EXTRA_ENABLED, appConfig.avoidKeyboard)
+                setAvoidKeyboard(enabled)
             }
 
             ACTION_RECALL_PET -> {
@@ -336,6 +376,8 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
     override fun onDestroy() {
         serviceReady = false
         motionActive = false
+        PetKeyboardBus.unsubscribe(keyboardListener)
+        detachImeProbe()
         mainHandler.removeCallbacksAndMessages(null)
         endActiveDuoOverlay()
         socialCoordinator.cancelAll(applyCooldown = false)
@@ -379,9 +421,20 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         super.onDestroy()
     }
 
-    // ---- Screen & Safe Bounds ----
+    // ---- Screen & Safe Bounds + Keyboard Avoidance ----
 
-    private fun computeScreenBounds(): ScreenBounds {
+    private fun computeFullScreenBottomPx(): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            windowManager.currentWindowMetrics.bounds.bottom
+        } else {
+            val dm = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.getRealMetrics(dm)
+            dm.heightPixels
+        }
+    }
+
+    private fun computeRawScreenBounds(): ScreenBounds {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val metrics = windowManager.currentWindowMetrics
             val rect = metrics.bounds
@@ -417,6 +470,230 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 insetRight = gestureMargin,
                 insetBottom = navBarH,
             )
+        }
+    }
+
+    private fun computeScreenBounds(): ScreenBounds {
+        val raw = computeRawScreenBounds()
+        if (!appConfig.avoidKeyboard || !activeKeyboardState.visible) {
+            return raw
+        }
+        return KeyboardAvoidanceController.effectiveBoundsForKeyboard(
+            baseSafeBounds = raw,
+            keyboardState = activeKeyboardState,
+            screenBottomPx = computeFullScreenBottomPx(),
+            minUsableHeightPx = (KeyboardAvoidanceController.MIN_USABLE_ABOVE_KEYBOARD_DP * density).roundToInt(),
+            gapPx = (KeyboardAvoidanceController.KEYBOARD_GAP_DP * density).roundToInt(),
+        )
+    }
+
+    private fun attachImeProbe() {
+        if (imeProbeView != null) return
+        val probe = View(this).apply {
+            isClickable = false
+            isFocusable = false
+        }
+        val params = WindowManager.LayoutParams(
+            1,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.END
+            @Suppress("DEPRECATION")
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            probe.setOnApplyWindowInsetsListener { v, insets ->
+                imeProbeLastInsetVisible = insets.isVisible(WindowInsets.Type.ime())
+                imeProbeLastInsetBottom = insets.getInsets(WindowInsets.Type.ime()).bottom
+                inspectImeProbe(v)
+                insets
+            }
+        }
+
+        val layoutListener = ViewTreeObserver.OnGlobalLayoutListener {
+            inspectImeProbe(probe)
+        }
+        probe.viewTreeObserver.addOnGlobalLayoutListener(layoutListener)
+
+        try {
+            windowManager.addView(probe, params)
+            imeProbeView = probe
+            imeProbeLayoutListener = layoutListener
+        } catch (_: Exception) {
+            try {
+                probe.viewTreeObserver.removeOnGlobalLayoutListener(layoutListener)
+            } catch (_: Exception) {
+            }
+            imeProbeView = null
+            imeProbeLayoutListener = null
+        }
+    }
+
+    private fun detachImeProbe() {
+        val probe = imeProbeView ?: return
+        val listener = imeProbeLayoutListener
+        imeProbeView = null
+        imeProbeLayoutListener = null
+        if (listener != null) {
+            try {
+                probe.viewTreeObserver.removeOnGlobalLayoutListener(listener)
+            } catch (_: Exception) {
+            }
+        }
+        try {
+            windowManager.removeView(probe)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun inspectImeProbe(probe: View) {
+        if (!serviceReady) return
+        val screenH = computeFullScreenBottomPx()
+        val rawBounds = computeRawScreenBounds()
+        imeProbeRect.setEmpty()
+        try {
+            probe.getWindowVisibleDisplayFrame(imeProbeRect)
+        } catch (_: Exception) {
+            return
+        }
+        val state = KeyboardAvoidanceController.detectProbeKeyboardState(
+            screenHeightPx = screenH,
+            imeInsetBottomPx = imeProbeLastInsetBottom,
+            imeInsetVisible = imeProbeLastInsetVisible,
+            visibleFrameBottomPx = imeProbeRect.bottom,
+            probeViewHeightPx = probe.height,
+            navBarInsetPx = (screenH - rawBounds.bottom).coerceAtLeast(0),
+            statusBarInsetPx = rawBounds.top.coerceAtLeast(0),
+            minKeyboardHeightPx = (KeyboardAvoidanceController.MIN_KEYBOARD_HEIGHT_DP * density).roundToInt(),
+        )
+        PetKeyboardBus.updateFromOverlayProbe(state)
+    }
+
+    private fun scheduleKeyboardStateChange(state: KeyboardState) {
+        val current = activeKeyboardState
+        val significantChange = state.visible != current.visible ||
+            (state.visible && abs(state.topPx - current.topPx) >= (18f * density).roundToInt())
+        if (!significantChange) {
+            return
+        }
+        pendingKeyboardState = state
+        mainHandler.removeCallbacks(keyboardDebounceRunnable)
+        val delayMs = if (state.visible) KEYBOARD_OPEN_DEBOUNCE_MS else KEYBOARD_CLOSE_DEBOUNCE_MS
+        mainHandler.postDelayed(keyboardDebounceRunnable, delayMs)
+    }
+
+    private fun applyKeyboardStateChange(nextState: KeyboardState) {
+        activeKeyboardState = nextState
+        if (!appConfig.avoidKeyboard) return
+
+        if (nextState.visible) {
+            val rawBounds = computeRawScreenBounds()
+            val screenBottom = computeFullScreenBottomPx()
+            val imeTop = KeyboardAvoidanceController.resolveKeyboardTopPx(
+                baseSafeBounds = rawBounds,
+                keyboardState = nextState,
+                screenBottomPx = screenBottom,
+            ) ?: return
+            val gapPx = (KeyboardAvoidanceController.KEYBOARD_GAP_DP * density).roundToInt()
+            val boundsAboveKb = computeScreenBounds()
+
+            applySocialCommands(socialCoordinator.cancelAll(applyCooldown = false, endReason = "keyboard"))
+            endActiveDuoOverlay()
+
+            val occupied = LinkedHashSet<HideAnchor>()
+            val toDodge = ArrayList<PetInstanceController>()
+
+            for (c in controllers.values) {
+                if (!c.overlayAttached || c.isDragging) continue
+                val params = c.petParams ?: continue
+                val overlaps = KeyboardAvoidanceController.overlapsKeyboard(
+                    windowY = params.y,
+                    windowHeight = params.height,
+                    keyboardTopPx = imeTop,
+                    gapPx = gapPx,
+                )
+                val alreadySafeHidden = c.hideStage != HideStage.NONE && !overlaps && c.hideAnchor != null
+                if (alreadySafeHidden) {
+                    occupied.add(c.hideAnchor!!)
+                } else if (overlaps || c.hideStage == HideStage.NONE) {
+                    toDodge.add(c)
+                }
+            }
+
+            toDodge.forEachIndexed { idx, c ->
+                if (!c.keyboardAutoDodged) {
+                    c.keyboardAutoDodged = true
+                    c.preKeyboardHideAnchor = if (c.hideStage != HideStage.NONE) c.hideAnchor else null
+                    c.preKeyboardPosX = c.physics.posX.roundToInt()
+                }
+                val dodgeAnchor = KeyboardAvoidanceController.chooseKeyboardDodgeAnchor(
+                    petX = c.physics.posX,
+                    fullWidth = c.currentFullWidth(),
+                    safeBoundsAboveKeyboard = boundsAboveKb,
+                    occupiedAnchors = occupied,
+                )
+                occupied.add(dodgeAnchor)
+                val dodgeX = KeyboardAvoidanceController.computeKeyboardDodgeX(
+                    petX = c.physics.posX,
+                    fullWidth = c.currentFullWidth(),
+                    safeBoundsAboveKeyboard = boundsAboveKb,
+                    slotIndex = idx,
+                    totalSlots = toDodge.size,
+                )
+                val dodgeY = KeyboardAvoidanceController.computeKeyboardDodgeSideY(
+                    safeBoundsAboveKeyboard = boundsAboveKb,
+                    fullHeight = c.currentFullHeight(),
+                    slotIndex = idx,
+                )
+                c.enterHide(
+                    anchor = dodgeAnchor,
+                    stage = HideStage.HIDDEN,
+                    persist = false,
+                    animate = true,
+                    fromDrag = true,
+                    overrideX = dodgeX,
+                    overrideY = dodgeY,
+                )
+            }
+            publishSnapshot()
+        } else {
+            val fullBounds = computeScreenBounds()
+            for (c in controllers.values) {
+                if (!c.overlayAttached) continue
+                if (c.keyboardAutoDodged) {
+                    c.keyboardAutoDodged = false
+                    val savedAnchor = c.preKeyboardHideAnchor
+                    val savedX = c.preKeyboardPosX
+                    c.preKeyboardHideAnchor = null
+                    c.preKeyboardPosX = null
+                    if (c.isDragging) continue
+                    if (savedAnchor != null) {
+                        c.enterHide(
+                            anchor = savedAnchor,
+                            stage = HideStage.HIDDEN,
+                            persist = false,
+                            animate = true,
+                            fromDrag = true,
+                        )
+                    } else if (appConfig.lowDisturbanceMode) {
+                        c.settleForDndNow()
+                    } else {
+                        c.recallToScreen(announce = false, targetXOverride = savedX)
+                    }
+                } else if (!c.isDragging && c.hideStage == HideStage.NONE) {
+                    val groundY = fullBounds.groundYFor(c.currentWindowHeight()).toFloat()
+                    if (c.physics.posY < groundY - 8f * density) {
+                        c.physics.startFall()
+                        c.setState("fall")
+                    }
+                }
+            }
+            publishSnapshot()
         }
     }
 
@@ -826,6 +1103,9 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         val c = controllers[petId] ?: return
         if (!c.overlayAttached) return
         interruptSocialFor(petId)
+        c.keyboardAutoDodged = false
+        c.preKeyboardHideAnchor = null
+        c.preKeyboardPosX = null
         val bounds = computeScreenBounds()
         val anchor = EdgeHideController.chooseFreeAnchor(
             preferredAnchor = preferredAnchor,
@@ -839,10 +1119,39 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         publishSnapshot()
     }
 
+    private fun hidePetToTop(petId: String) {
+        val c = controllers[petId] ?: return
+        if (!c.overlayAttached) return
+        interruptSocialFor(petId)
+        c.keyboardAutoDodged = false
+        c.preKeyboardHideAnchor = null
+        c.preKeyboardPosX = null
+        val bounds = computeScreenBounds()
+        val targetX = KeyboardAvoidanceController.computeKeyboardDodgeX(
+            petX = c.physics.posX,
+            fullWidth = c.currentFullWidth(),
+            safeBoundsAboveKeyboard = bounds,
+            slotIndex = c.slotIndex,
+            totalSlots = controllers.size.coerceAtLeast(1),
+        )
+        c.enterHide(
+            anchor = HideAnchor.TOP_EDGE,
+            stage = HideStage.HIDDEN,
+            persist = true,
+            animate = true,
+            fromDrag = true,
+            overrideX = targetX,
+        )
+        publishSnapshot()
+    }
+
     private fun hidePetToCorner(petId: String, preferredAnchor: HideAnchor? = null) {
         val c = controllers[petId] ?: return
         if (!c.overlayAttached) return
         interruptSocialFor(petId)
+        c.keyboardAutoDodged = false
+        c.preKeyboardHideAnchor = null
+        c.preKeyboardPosX = null
         val bounds = computeScreenBounds()
         val anchor = EdgeHideController.chooseFreeAnchor(
             preferredAnchor = preferredAnchor,
@@ -853,6 +1162,19 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             preferCorner = true,
         )
         c.enterHide(anchor, HideStage.HIDDEN, persist = true, animate = true)
+        publishSnapshot()
+    }
+
+    private fun setAvoidKeyboard(enabled: Boolean) {
+        appConfig = appConfig.copy(avoidKeyboard = enabled).clamped()
+        persistAppConfig()
+        if (!enabled) {
+            if (activeKeyboardState.visible) {
+                applyKeyboardStateChange(KeyboardState(visible = false))
+            }
+        } else if (PetKeyboardBus.currentState.visible) {
+            applyKeyboardStateChange(PetKeyboardBus.currentState)
+        }
         publishSnapshot()
     }
 
@@ -1032,6 +1354,8 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
 
     override fun onHideToEdge(petId: String) = hidePetToEdge(petId)
 
+    override fun onHideToTop(petId: String) = hidePetToTop(petId)
+
     override fun onHideToCorner(petId: String) = hidePetToCorner(petId)
 
     override fun onRecallPet(petId: String) = recallPet(petId, announce = true)
@@ -1104,7 +1428,11 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         var currentClipOffsetX: Float = 0f
         var currentClipOffsetY: Float = 0f
         var currentHideClipProgress: Float = 0f
+        var currentBaseRotationDegrees: Float = 0f
         var currentTiltDegrees: Float = 0f
+        var keyboardAutoDodged: Boolean = false
+        var preKeyboardHideAnchor: HideAnchor? = null
+        var preKeyboardPosX: Int? = null
 
         var walkStartMs: Long? = null
         var walkTargetX: Float? = null
@@ -1266,7 +1594,11 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             currentClipOffsetX = 0f
             currentClipOffsetY = 0f
             currentHideClipProgress = 0f
+            currentBaseRotationDegrees = 0f
             currentTiltDegrees = 0f
+            keyboardAutoDodged = false
+            preKeyboardHideAnchor = null
+            preKeyboardPosX = null
             hideStage = HideStage.NONE
             currentHideLayout = null
             walkStartMs = null
@@ -1434,11 +1766,13 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                     safeBounds = bounds,
                     minExposedPx = minExposedWidthPx(),
                     availableStates = manifest.states.keys,
+                    currentX = params.x,
                 )
                 currentHideLayout = layout
                 currentClipOffsetX = layout.clipOffsetX
                 currentClipOffsetY = layout.clipOffsetY
                 currentHideClipProgress = 1f
+                currentBaseRotationDegrees = layout.baseRotationDegrees
                 currentTiltDegrees = if (layout.stage == HideStage.PEEKING) {
                     EdgeHideController.peekTiltDegrees(hideAnchor!!, 1f)
                 } else {
@@ -1509,6 +1843,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 edgeClipOffsetX = currentClipOffsetX,
                 edgeClipOffsetY = currentClipOffsetY,
                 edgeClipped = clipped,
+                baseRotationDegrees = currentBaseRotationDegrees,
                 tiltDegrees = currentTiltDegrees,
                 hideClipProgress = currentHideClipProgress,
                 flipHorizontal = flipHorizontal,
@@ -1593,6 +1928,8 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             currentClipOffsetY = tr.fromClipOffsetY + (tr.toClipOffsetY - tr.fromClipOffsetY) * eased
             currentHideClipProgress = (tr.fromClipProgress + (tr.toClipProgress - tr.fromClipProgress) * eased)
                 .coerceIn(0f, 1f)
+            currentBaseRotationDegrees =
+                tr.fromBaseRotationDegrees + (tr.toBaseRotationDegrees - tr.fromBaseRotationDegrees) * eased
             currentTiltDegrees = tr.fromTiltDegrees + (tr.toTiltDegrees - tr.fromTiltDegrees) * eased
 
             params.width = curW
@@ -1771,6 +2108,9 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             persist: Boolean,
             poseOverride: String? = null,
             animate: Boolean = false,
+            fromDrag: Boolean = false,
+            overrideX: Int? = null,
+            overrideY: Int? = null,
         ) {
             if (!overlayAttached) return
             val view = petView ?: return
@@ -1787,7 +2127,17 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             recallWalkActive = false
             recallAnnouncePending = false
 
-            if (animate && stage == HideStage.HIDDEN && hideStage == HideStage.NONE && !appConfig.lowDisturbanceMode) {
+            if (animate && stage == HideStage.HIDDEN && (hideStage == HideStage.NONE || fromDrag) && !appConfig.lowDisturbanceMode) {
+                if (anchor.isTopEdge || fromDrag) {
+                    startSmoothTuckIntoHide(
+                        anchor = anchor,
+                        persist = persist,
+                        poseOverride = poseOverride,
+                        overrideX = overrideX,
+                        overrideY = overrideY,
+                    )
+                    return
+                }
                 val edgeStartX = if (anchor.isLeftSide) {
                     bounds.left.toFloat()
                 } else {
@@ -1802,7 +2152,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                     setState(stateName = walkState, walkTargetX = edgeStartX)
                     return
                 }
-                startSmoothTuckIntoHide(anchor, persist, poseOverride)
+                startSmoothTuckIntoHide(anchor, persist, poseOverride, overrideX, overrideY)
                 return
             }
 
@@ -1821,10 +2171,11 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 stage = stage,
                 fullWidth = currentMetrics.windowWidthPx,
                 fullHeight = currentMetrics.windowHeightPx,
-                currentY = params.y,
+                currentY = overrideY ?: params.y,
                 safeBounds = bounds,
                 minExposedPx = minExposedWidthPx(),
                 availableStates = manifest.states.keys,
+                currentX = overrideX ?: params.x,
             )
 
             hideAnchor = anchor
@@ -1833,6 +2184,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             currentClipOffsetX = layout.clipOffsetX
             currentClipOffsetY = layout.clipOffsetY
             currentHideClipProgress = 1f
+            currentBaseRotationDegrees = layout.baseRotationDegrees
             currentTiltDegrees = if (layout.stage == HideStage.PEEKING) {
                 EdgeHideController.peekTiltDegrees(anchor, 1f)
             } else {
@@ -1856,12 +2208,12 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             val intervalMs = (1000.0 / targetSpec.fps.coerceAtLeast(0.5f)).roundToInt().coerceAtLeast(16)
             mainHandler.postDelayed(animRunnable, intervalMs.toLong())
 
-            instanceConfig = instanceConfig.copy(
-                lastPosX = layout.windowX,
-                lastPosY = layout.windowY,
-                hideAnchor = anchor,
-            )
             if (persist) {
+                instanceConfig = instanceConfig.copy(
+                    lastPosX = layout.windowX,
+                    lastPosY = layout.windowY,
+                    hideAnchor = anchor,
+                )
                 persistAppConfig()
             }
             scheduleAutoPeekIfEligible()
@@ -1872,6 +2224,8 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             anchor: HideAnchor,
             persist: Boolean,
             poseOverride: String? = null,
+            overrideX: Int? = null,
+            overrideY: Int? = null,
         ) {
             if (!overlayAttached) return
             val params = petParams ?: return
@@ -1891,6 +2245,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             val fromClipX = currentClipOffsetX
             val fromClipY = currentClipOffsetY
             val fromProgress = currentHideClipProgress
+            val fromBaseRot = currentBaseRotationDegrees
             val fromTilt = currentTiltDegrees
 
             val targetPose = poseOverride ?: EdgeHideController.recommendedPoseState(anchor, manifest.states.keys)
@@ -1904,10 +2259,11 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 stage = HideStage.HIDDEN,
                 fullWidth = currentMetrics.windowWidthPx,
                 fullHeight = currentMetrics.windowHeightPx,
-                currentY = params.y,
+                currentY = overrideY ?: params.y,
                 safeBounds = bounds,
                 minExposedPx = minExposedWidthPx(),
                 availableStates = manifest.states.keys,
+                currentX = overrideX ?: params.x,
             )
 
             hideAnchor = anchor
@@ -1930,6 +2286,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 fromClipOffsetX = fromClipX,
                 fromClipOffsetY = fromClipY,
                 fromClipProgress = fromProgress,
+                fromBaseRotationDegrees = fromBaseRot,
                 fromTiltDegrees = fromTilt,
                 toX = layout.windowX.toFloat(),
                 toY = layout.windowY.toFloat(),
@@ -1938,6 +2295,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 toClipOffsetX = layout.clipOffsetX,
                 toClipOffsetY = layout.clipOffsetY,
                 toClipProgress = 1f,
+                toBaseRotationDegrees = layout.baseRotationDegrees,
                 toTiltDegrees = 0f,
                 useInOutEase = false,
                 onComplete = {
@@ -1946,12 +2304,12 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 },
             )
 
-            instanceConfig = instanceConfig.copy(
-                lastPosX = layout.windowX,
-                lastPosY = layout.windowY,
-                hideAnchor = anchor,
-            )
             if (persist) {
+                instanceConfig = instanceConfig.copy(
+                    lastPosX = layout.windowX,
+                    lastPosY = layout.windowY,
+                    hideAnchor = anchor,
+                )
                 persistAppConfig()
             }
             renderCurrentFrame()
@@ -1975,6 +2333,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             val fromClipX = currentClipOffsetX
             val fromClipY = currentClipOffsetY
             val fromProgress = currentHideClipProgress
+            val fromBaseRot = currentBaseRotationDegrees
             val fromTilt = currentTiltDegrees
 
             val targetPose = EdgeHideController.recommendedPoseState(anchor, manifest.states.keys)
@@ -1992,6 +2351,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 safeBounds = bounds,
                 minExposedPx = minExposedWidthPx(),
                 availableStates = manifest.states.keys,
+                currentX = params.x,
             )
 
             hideStage = HideStage.PEEKING
@@ -2013,6 +2373,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 fromClipOffsetX = fromClipX,
                 fromClipOffsetY = fromClipY,
                 fromClipProgress = fromProgress,
+                fromBaseRotationDegrees = fromBaseRot,
                 fromTiltDegrees = fromTilt,
                 toX = layout.windowX.toFloat(),
                 toY = layout.windowY.toFloat(),
@@ -2021,6 +2382,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 toClipOffsetX = layout.clipOffsetX,
                 toClipOffsetY = layout.clipOffsetY,
                 toClipProgress = 1f,
+                toBaseRotationDegrees = layout.baseRotationDegrees,
                 toTiltDegrees = EdgeHideController.peekTiltDegrees(anchor, 1f),
                 useInOutEase = true,
             )
@@ -2049,6 +2411,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             val fromClipX = currentClipOffsetX
             val fromClipY = currentClipOffsetY
             val fromProgress = currentHideClipProgress
+            val fromBaseRot = currentBaseRotationDegrees
             val fromTilt = currentTiltDegrees
 
             val layout = EdgeHideController.computeLayout(
@@ -2060,6 +2423,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 safeBounds = bounds,
                 minExposedPx = minExposedWidthPx(),
                 availableStates = manifest.states.keys,
+                currentX = params.x,
             )
 
             hideStage = HideStage.HIDDEN
@@ -2075,6 +2439,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 fromClipOffsetX = fromClipX,
                 fromClipOffsetY = fromClipY,
                 fromClipProgress = fromProgress,
+                fromBaseRotationDegrees = fromBaseRot,
                 fromTiltDegrees = fromTilt,
                 toX = layout.windowX.toFloat(),
                 toY = layout.windowY.toFloat(),
@@ -2083,6 +2448,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 toClipOffsetX = layout.clipOffsetX,
                 toClipOffsetY = layout.clipOffsetY,
                 toClipProgress = 1f,
+                toBaseRotationDegrees = layout.baseRotationDegrees,
                 toTiltDegrees = 0f,
                 useInOutEase = true,
                 onComplete = {
@@ -2107,7 +2473,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
 
         fun recallFromHide(announce: Boolean) = recallToScreen(announce = announce)
 
-        fun recallToScreen(announce: Boolean) {
+        fun recallToScreen(announce: Boolean, targetXOverride: Int? = null) {
             if (!overlayAttached) return
             val view = petView ?: return
             val params = petParams ?: return
@@ -2122,6 +2488,9 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             pendingHidePoseOverride = null
             recallWalkActive = false
             recallAnnouncePending = false
+            keyboardAutoDodged = false
+            preKeyboardHideAnchor = null
+            preKeyboardPosX = null
             hideStage = HideStage.NONE
             hideAnchor = null
             currentHideLayout = null
@@ -2138,6 +2507,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 safeBounds = bounds,
                 marginPx = (18f * density).roundToInt(),
                 slotIndex = slotIndex,
+                currentX = targetXOverride ?: params.x,
             )
 
             instanceConfig = instanceConfig.copy(
@@ -2148,11 +2518,6 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
 
             val slideAnchor = if (wasHidden) prevAnchor else null
             if (slideAnchor != null && !appConfig.lowDisturbanceMode) {
-                val edgeX = if (slideAnchor.isLeftSide) {
-                    bounds.left.toFloat()
-                } else {
-                    (bounds.right - fullW).coerceAtLeast(bounds.left).toFloat()
-                }
                 val fromX = params.x.toFloat()
                 val fromY = params.y.toFloat()
                 val fromW = params.width
@@ -2160,7 +2525,70 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 val fromClipX = currentClipOffsetX
                 val fromClipY = currentClipOffsetY
                 val fromProgress = currentHideClipProgress
+                val fromBaseRot = currentBaseRotationDegrees
                 val fromTilt = currentTiltDegrees
+
+                if (slideAnchor.isTopEdge) {
+                    currentSpec = standSpec
+                    currentStateName = "stand"
+                    frameIndex = 0
+                    repeatRemaining = standSpec.repeat.coerceAtLeast(1)
+                    val dropX = rx.toFloat()
+                    val dropTopY = bounds.top.toFloat()
+
+                    activeHideTransition = HideTransition(
+                        startTimeMs = SystemClock.elapsedRealtime(),
+                        durationMs = EdgeHideController.HIDE_PEEK_ANIM_MS,
+                        fromX = fromX,
+                        fromY = fromY,
+                        fromWidth = fromW,
+                        fromHeight = fromH,
+                        fromClipOffsetX = fromClipX,
+                        fromClipOffsetY = fromClipY,
+                        fromClipProgress = fromProgress,
+                        fromBaseRotationDegrees = fromBaseRot,
+                        fromTiltDegrees = fromTilt,
+                        toX = dropX,
+                        toY = dropTopY,
+                        toWidth = fullW,
+                        toHeight = fullH,
+                        toClipOffsetX = 0f,
+                        toClipOffsetY = 0f,
+                        toClipProgress = 0f,
+                        toBaseRotationDegrees = 0f,
+                        toTiltDegrees = 0f,
+                        useInOutEase = false,
+                        onComplete = {
+                            currentClipOffsetX = 0f
+                            currentClipOffsetY = 0f
+                            currentHideClipProgress = 0f
+                            currentBaseRotationDegrees = 0f
+                            currentTiltDegrees = 0f
+                            physics.setPosition(dropX, dropTopY)
+                            if (ry - dropTopY > 12f) {
+                                physics.startFall()
+                                setState(
+                                    stateName = "fall",
+                                    bubbleText = if (announce) scheduler.pickLine("recall") else null,
+                                )
+                            } else {
+                                setState(
+                                    stateName = "stand",
+                                    bubbleText = if (announce) scheduler.pickLine("recall") else null,
+                                )
+                            }
+                        },
+                    )
+                    renderCurrentFrame()
+                    syncMotionLoop()
+                    return
+                }
+
+                val edgeX = if (slideAnchor.isLeftSide) {
+                    bounds.left.toFloat()
+                } else {
+                    (bounds.right - fullW).coerceAtLeast(bounds.left).toFloat()
+                }
 
                 currentSpec = standSpec
                 currentStateName = "stand"
@@ -2177,6 +2605,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                     fromClipOffsetX = fromClipX,
                     fromClipOffsetY = fromClipY,
                     fromClipProgress = fromProgress,
+                    fromBaseRotationDegrees = fromBaseRot,
                     fromTiltDegrees = fromTilt,
                     toX = edgeX,
                     toY = ry.toFloat(),
@@ -2185,12 +2614,14 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                     toClipOffsetX = 0f,
                     toClipOffsetY = 0f,
                     toClipProgress = 0f,
+                    toBaseRotationDegrees = 0f,
                     toTiltDegrees = 0f,
                     useInOutEase = false,
                     onComplete = {
                         currentClipOffsetX = 0f
                         currentClipOffsetY = 0f
                         currentHideClipProgress = 0f
+                        currentBaseRotationDegrees = 0f
                         currentTiltDegrees = 0f
                         val inwardTargetX = if (slideAnchor.isLeftSide) {
                             maxOf(rx.toFloat(), edgeX + minOf(fullW * 0.45f, 64f * density))
@@ -2220,6 +2651,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             currentClipOffsetX = 0f
             currentClipOffsetY = 0f
             currentHideClipProgress = 0f
+            currentBaseRotationDegrees = 0f
             currentTiltDegrees = 0f
             params.width = fullW
             params.height = fullH
@@ -2238,7 +2670,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             )
         }
 
-        private fun settleForDndNow() {
+        fun settleForDndNow() {
             if (!overlayAttached || !appConfig.lowDisturbanceMode) return
             val bounds = computeScreenBounds()
             val chosen = EdgeHideController.chooseFreeAnchor(
@@ -2271,6 +2703,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             currentClipOffsetX = 0f
             currentClipOffsetY = 0f
             currentHideClipProgress = 0f
+            currentBaseRotationDegrees = 0f
             currentTiltDegrees = 0f
             val params = petParams ?: return
             val (cx, cy) = bounds.clampPosition(
@@ -2501,6 +2934,9 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             activeHideTransition = null
             pendingHideAnchor = null
             recallWalkActive = false
+            keyboardAutoDodged = false
+            preKeyboardHideAnchor = null
+            preKeyboardPosX = null
             isDragging = true
             lastDragRawX = rawX
             lastDragRawY = rawY
@@ -2527,7 +2963,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
 
             if (dragStartedFromHidden) {
                 val anchor = hideAnchor
-                if (anchor != null && EdgeHideController.shouldRecallOnDrag(anchor, totalDeltaX, 24f * density)) {
+                if (anchor != null && EdgeHideController.shouldRecallOnDrag(anchor, totalDeltaX, totalDeltaY, 24f * density)) {
                     dragStartedFromHidden = false
                     cancelDndTimers()
                     hideStage = HideStage.NONE
@@ -2536,6 +2972,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                     currentClipOffsetX = 0f
                     currentClipOffsetY = 0f
                     currentHideClipProgress = 0f
+                    currentBaseRotationDegrees = 0f
                     currentTiltDegrees = 0f
                     val dragSpec = manifest.resolveState("drag")
                     currentMetrics = computeMetricsFor(dragSpec, instanceConfig.scalePercent)
@@ -2579,12 +3016,12 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 fullWidth = currentFullWidth(),
                 fullHeight = currentFullHeight(),
                 safeBounds = bounds,
-                edgeThresholdPx = 22f * density,
+                edgeThresholdPx = 28f * density,
                 occupiedAnchors = occupiedHideAnchors(excludePetId = petId),
             )
             if (snapAnchor != null) {
                 pendingDndSettle = false
-                enterHide(snapAnchor, HideStage.HIDDEN, persist = true, animate = true)
+                enterHide(snapAnchor, HideStage.HIDDEN, persist = true, animate = true, fromDrag = true)
                 publishSnapshot()
                 return
             }
@@ -2616,6 +3053,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         val fromClipOffsetX: Float,
         val fromClipOffsetY: Float,
         val fromClipProgress: Float,
+        val fromBaseRotationDegrees: Float,
         val fromTiltDegrees: Float,
         val toX: Float,
         val toY: Float,
@@ -2624,6 +3062,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         val toClipOffsetX: Float,
         val toClipOffsetY: Float,
         val toClipProgress: Float,
+        val toBaseRotationDegrees: Float,
         val toTiltDegrees: Float,
         val useInOutEase: Boolean = false,
         val onComplete: () -> Unit = {},
@@ -2760,6 +3199,8 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         private const val AUTO_PEEK_MAX_MS = 40_000L
         private const val AUTO_PEEK_HOLD_MS = 3_500L
         private const val DND_FEEDBACK_RETURN_MS = 2_500L
+        private const val KEYBOARD_OPEN_DEBOUNCE_MS = 120L
+        private const val KEYBOARD_CLOSE_DEBOUNCE_MS = 450L
         private const val EDGE_AUTO_HIDE_CHANCE = 0.25f
         private const val BASE_DUO_DP = 240f
 
@@ -2779,7 +3220,9 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         const val ACTION_SET_PET_VISIBLE = "com.xiaomi.desktoppet.action.SET_PET_VISIBLE"
         const val ACTION_SET_LOW_DISTURBANCE = "com.xiaomi.desktoppet.action.SET_LOW_DISTURBANCE"
         const val ACTION_HIDE_EDGE = "com.xiaomi.desktoppet.action.HIDE_EDGE"
+        const val ACTION_HIDE_TOP = "com.xiaomi.desktoppet.action.HIDE_TOP"
         const val ACTION_HIDE_CORNER = "com.xiaomi.desktoppet.action.HIDE_CORNER"
+        const val ACTION_SET_AVOID_KEYBOARD = "com.xiaomi.desktoppet.action.SET_AVOID_KEYBOARD"
         const val ACTION_RECALL_PET = "com.xiaomi.desktoppet.action.RECALL_PET"
         const val ACTION_RECALL_ALL = "com.xiaomi.desktoppet.action.RECALL_ALL"
         const val ACTION_RECALL_CORNER = "com.xiaomi.desktoppet.action.RECALL_CORNER"

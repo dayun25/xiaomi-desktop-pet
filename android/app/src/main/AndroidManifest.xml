@@ -37,5 +37,18 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="floating_desktop_pet_overlay" />
         </service>
+
+        <service
+            android:name=".overlay.PetKeyboardAccessibilityService"
+            android:exported="false"
+            android:label="@string/accessibility_keyboard_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/keyboard_accessibility_service" />
+        </service>
     </application>
 </manifest>

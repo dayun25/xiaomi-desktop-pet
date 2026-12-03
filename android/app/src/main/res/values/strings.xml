@@ -15,6 +15,11 @@
     <string name="perm_notif_missing">未开启，点击允许通知以接收提醒和防杀后台</string>
     <string name="perm_battery_title">电池无限制（防杀后台）</string>
     <string name="perm_battery_desc">国产手机建议将小咪设为“无限制/允许后台高耗电”</string>
+    <string name="perm_keyboard_title">打字自动避让键盘（无障碍·可选）</string>
+    <string name="perm_keyboard_granted">已开启，在微信等任意应用打字时猫咪自动躲出键盘区</string>
+    <string name="perm_keyboard_missing">未开启（仅基础识别），开启后跨应用精准避让键盘，绝不读取文字内容</string>
+    <string name="accessibility_keyboard_label">小咪桌宠 · 键盘避让识别</string>
+    <string name="accessibility_keyboard_desc">仅用于检测系统输入法键盘是否弹出及其高度，让桌面小猫在您打字时自动避开键盘区域；不会读取任何聊天文字、密码或应用内容。</string>
     <string name="btn_go_settings">去开启</string>
     <string name="btn_battery_settings">去设置</string>
     <string name="badge_ready">已就绪</string>
@@ -24,7 +29,7 @@
     <string name="section_display">显示与打扰设置</string>
     <string name="section_guide">手势与双猫玩法</string>
 
-    <string name="guide_text">• 单击猫咪：摸头（眯眼蹭蹭 + 飘小心心）；贴边躲藏时轻点探头、再点召回\n• 双击猫咪：随机触发真实照片彩蛋姿势\n• 按住拖动：拎起猫咪满屏逛，拖到左右屏边松手自动贴边/归角躲藏\n• 长按猫咪：弹出当前猫咪快捷菜单（投喂/切姿势/体型调整 0–200%/躲藏/低打扰/追指尖）\n• 双猫互动：小咪与小灰同屏可见时会结伴散步与喂食围观</string>
+    <string name="guide_text">• 单击猫咪：摸头（眯眼蹭蹭 + 飘小心心）；躲藏时轻点探头、再点召回\n• 双击猫咪：随机触发真实照片彩蛋姿势\n• 按住拖动：拎起猫咪满屏逛，拖到屏幕顶部或左右屏边松手即可自动贴边/顶边/归角躲藏（顶边躲藏可向下拽出）\n• 打字避让键盘：开启“打字自动避让键盘”后，弹出输入法时猫咪会自动躲到屏幕上方，收起键盘后自动回来\n• 长按猫咪：弹出当前猫咪快捷菜单（投喂/切姿势/体型调整 0–200%/躲藏/低打扰/追指尖）\n• 双猫互动：小咪与小灰同屏可见时会自主触发 7 种互动与同框合体彩蛋</string>
 
     <string name="notif_channel_service">猫咪常驻陪伴</string>
     <string name="notif_channel_service_desc">保持小咪与小灰在桌面稳定悬浮，并提供快捷喂食、召回和收起按钮</string>

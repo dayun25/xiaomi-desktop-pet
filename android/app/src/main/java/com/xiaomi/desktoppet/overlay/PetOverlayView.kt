@@ -50,6 +50,7 @@ class PetOverlayView(
     private var clipOffsetX: Float = 0f
     private var clipOffsetY: Float = 0f
     private var isEdgeClipped: Boolean = false
+    private var baseRotationDegrees: Float = 0f
     private var tiltDegrees: Float = 0f
     private var hideClipProgress: Float = 0f
     private var flipHorizontal: Boolean = false
@@ -88,6 +89,7 @@ class PetOverlayView(
         edgeClipOffsetX: Float = 0f,
         edgeClipOffsetY: Float = 0f,
         edgeClipped: Boolean = false,
+        baseRotationDegrees: Float = 0f,
         tiltDegrees: Float = 0f,
         hideClipProgress: Float = if (edgeClipped) 1f else 0f,
         flipHorizontal: Boolean = false,
@@ -100,6 +102,7 @@ class PetOverlayView(
         clipOffsetX = edgeClipOffsetX
         clipOffsetY = edgeClipOffsetY
         isEdgeClipped = edgeClipped
+        this.baseRotationDegrees = if (baseRotationDegrees.isFinite()) baseRotationDegrees else 0f
         this.tiltDegrees = if (tiltDegrees.isFinite()) tiltDegrees else 0f
         this.hideClipProgress = hideClipProgress.coerceIn(0f, 1f)
         this.flipHorizontal = flipHorizontal
@@ -143,14 +146,15 @@ class PetOverlayView(
 
             srcRect.set(0, 0, bmp.width, bmp.height)
             dstRect.set(left, top, left + drawW, top + drawH)
-            val needsTransform = flipHorizontal || abs(tiltDegrees) > 0.01f
+            val totalRotation = baseRotationDegrees + tiltDegrees
+            val needsTransform = flipHorizontal || abs(totalRotation) > 0.01f
             if (needsTransform) {
                 canvas.save()
                 if (flipHorizontal) {
                     canvas.scale(-1f, 1f, width * 0.5f, height * 0.5f)
                 }
-                if (abs(tiltDegrees) > 0.01f) {
-                    canvas.rotate(tiltDegrees, dstRect.centerX(), dstRect.centerY())
+                if (abs(totalRotation) > 0.01f) {
+                    canvas.rotate(totalRotation, dstRect.centerX(), dstRect.centerY())
                 }
                 canvas.drawBitmap(bmp, srcRect, dstRect, bitmapPaint)
                 canvas.restore()

@@ -25,6 +25,7 @@ data class ReleaseInfo(
     val sha256: String = "",
     val fallbackDownloadUrl: String = "",
     val sizeBytes: Long = 0L,
+    val mirrorUrls: List<String> = emptyList(),
 )
 
 class UpdateCancelledException(message: String = "已取消下载更新") : RuntimeException(message)
@@ -61,6 +62,11 @@ object UpdateChecker {
     const val DOWNLOAD_CONNECT_TIMEOUT_MS = 15_000
     const val DOWNLOAD_READ_TIMEOUT_MS = 60_000
     const val DOWNLOAD_RETRY_ATTEMPTS = 4
+
+    val DEFAULT_GITHUB_PROXY_PREFIXES: List<String> = listOf(
+        "https://ghfast.top/",
+        "https://gh-proxy.com/",
+    )
 
     private val VERSION_REGEX = Regex("^[vV]?\\s*(\\d+(?:\\.\\d+)*)")
     private val HEADING_PREFIX_REGEX = Regex("^#{1,6}\\s*")
@@ -204,6 +210,7 @@ object UpdateChecker {
         var matchedSha256 = ""
         var matchedFallbackUrl = ""
         var matchedSizeBytes = 0L
+        var matchedMirrorUrls: List<String> = emptyList()
         val assets = root.optJSONArray("assets")
         if (assets != null) {
             for (i in 0 until assets.length()) {
@@ -224,6 +231,7 @@ object UpdateChecker {
                         ""
                     }
                     matchedSizeBytes = item.optLong("size", 0L).coerceAtLeast(0L)
+                    matchedMirrorUrls = parseMirrorUrls(item.optJSONArray("mirror_urls"))
                     break
                 }
             }
@@ -243,6 +251,7 @@ object UpdateChecker {
             sha256 = matchedSha256,
             fallbackDownloadUrl = matchedFallbackUrl,
             sizeBytes = matchedSizeBytes,
+            mirrorUrls = matchedMirrorUrls,
         )
     }
 
@@ -360,6 +369,56 @@ object UpdateChecker {
         return url.endsWith(".apk") || name.endsWith(".apk")
     }
 
+    fun buildDownloadCandidates(release: ReleaseInfo): List<String> {
+        val candidates = ArrayList<String>()
+        val seen = HashSet<String>()
+
+        fun addCandidate(rawUrl: String?, requireHttps: Boolean = false) {
+            val cleaned = rawUrl?.trim().orEmpty()
+            if (cleaned.isEmpty()) return
+            val valid = if (requireHttps) {
+                cleaned.startsWith("https://", ignoreCase = true)
+            } else {
+                cleaned.startsWith("https://", ignoreCase = true) ||
+                    cleaned.startsWith("http://", ignoreCase = true)
+            }
+            if (valid && seen.add(cleaned)) {
+                candidates.add(cleaned)
+            }
+        }
+
+        for (mirror in release.mirrorUrls) {
+            addCandidate(mirror, requireHttps = true)
+        }
+
+        val githubUrl = listOf(release.fallbackDownloadUrl, release.downloadUrl)
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("https://github.com/", ignoreCase = true) }
+        if (!githubUrl.isNullOrBlank()) {
+            for (prefix in DEFAULT_GITHUB_PROXY_PREFIXES) {
+                addCandidate("${prefix.trimEnd('/')}/$githubUrl", requireHttps = true)
+            }
+        }
+
+        addCandidate(release.downloadUrl)
+        addCandidate(release.fallbackDownloadUrl)
+        return candidates
+    }
+
+    fun downloadAndVerifyApk(
+        release: ReleaseInfo,
+        updatesDir: File,
+        cancelled: AtomicBoolean = AtomicBoolean(false),
+        onProgress: ((downloadedBytes: Long, totalBytes: Long) -> Unit)? = null,
+        streamDownloader: ((url: String, destFile: File, expectedSize: Long, cancelled: AtomicBoolean, onProgress: ((Long, Long) -> Unit)?) -> Unit)? = null,
+    ): File = downloadApkToFile(
+        release = release,
+        updatesDir = updatesDir,
+        cancelled = cancelled,
+        onProgress = onProgress,
+        streamDownloader = streamDownloader,
+    )
+
     fun downloadApkToFile(
         release: ReleaseInfo,
         updatesDir: File,
@@ -395,10 +454,7 @@ object UpdateChecker {
             return destFile
         }
 
-        val urls = listOf(release.downloadUrl, release.fallbackDownloadUrl)
-            .map { it.trim() }
-            .filter { it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true) }
-            .distinct()
+        val urls = buildDownloadCandidates(release)
         if (urls.isEmpty()) {
             throw IllegalStateException("未找到可用的 APK 下载地址")
         }
@@ -406,16 +462,17 @@ object UpdateChecker {
         val dl = streamDownloader ?: ::httpDownloadToFile
         val maxAttemptsPerUrl = if (streamDownloader != null) 1 else DOWNLOAD_RETRY_ATTEMPTS
         var lastError: Exception? = null
-        outer@ for (url in urls) {
+        var shaMismatchError: IllegalStateException? = null
+
+        for (url in urls) {
             for (attempt in 1..maxAttemptsPerUrl) {
                 if (cancelled.get()) {
                     tmpFile.delete()
                     throw UpdateCancelledException()
                 }
+                val hadPartialBefore = tmpFile.isFile && tmpFile.length() > 0L
                 try {
                     dl(url, tmpFile, release.sizeBytes, cancelled, onProgress)
-                    lastError = null
-                    break@outer
                 } catch (exc: UpdateCancelledException) {
                     tmpFile.delete()
                     throw exc
@@ -429,25 +486,41 @@ object UpdateChecker {
                             break
                         }
                     }
+                    continue
                 }
+
+                if (!tmpFile.isFile || tmpFile.length() <= 0L) {
+                    tmpFile.delete()
+                    lastError = IllegalStateException("下载内容为空")
+                    break
+                }
+
+                if (verifyFileSha256(tmpFile, release.sha256)) {
+                    destFile.delete()
+                    if (!tmpFile.renameTo(destFile)) {
+                        tmpFile.copyTo(destFile, overwrite = true)
+                        tmpFile.delete()
+                    }
+                    return destFile
+                }
+
+                // Mandatory SHA-256 enforcement: delete corrupt/tampered file and move to next candidate.
+                tmpFile.delete()
+                val mismatch = IllegalStateException("安装包 SHA-256 校验失败，已取消安装以保障安全。")
+                shaMismatchError = mismatch
+                lastError = mismatch
+                if (hadPartialBefore && attempt < maxAttemptsPerUrl) {
+                    // Previous partial bytes may have come from an earlier bad source; retry this source cleanly once.
+                    continue
+                }
+                break
             }
         }
 
-        if (lastError != null || !tmpFile.isFile || tmpFile.length() <= 0L) {
-            throw IllegalStateException("下载安装包失败：${lastError?.message ?: "网络异常"}（再次点击可断点续传）")
+        if (shaMismatchError != null && (lastError === shaMismatchError || lastError == null)) {
+            throw shaMismatchError
         }
-
-        if (!verifyFileSha256(tmpFile, release.sha256)) {
-            tmpFile.delete()
-            throw IllegalStateException("安装包 SHA-256 校验失败，已取消安装以保障安全。")
-        }
-
-        destFile.delete()
-        if (!tmpFile.renameTo(destFile)) {
-            tmpFile.copyTo(destFile, overwrite = true)
-            tmpFile.delete()
-        }
-        return destFile
+        throw IllegalStateException("下载安装包失败：${lastError?.message ?: "网络异常"}（再次点击可断点续传）")
     }
 
     fun httpDownloadToFile(
@@ -535,6 +608,20 @@ object UpdateChecker {
         val slash = header.lastIndexOf('/')
         if (slash < 0 || slash + 1 >= header.length) return 0L
         return header.substring(slash + 1).trim().toLongOrNull() ?: 0L
+    }
+
+    private fun parseMirrorUrls(array: org.json.JSONArray?): List<String> {
+        if (array == null) return emptyList()
+        val seen = HashSet<String>()
+        val result = ArrayList<String>(array.length())
+        for (i in 0 until array.length()) {
+            val raw = if (array.isNull(i)) "" else array.optString(i, "")
+            val cleaned = raw.trim()
+            if (cleaned.startsWith("https://", ignoreCase = true) && seen.add(cleaned)) {
+                result.add(cleaned)
+            }
+        }
+        return result
     }
 
     private fun JSONObject.safeString(key: String): String {

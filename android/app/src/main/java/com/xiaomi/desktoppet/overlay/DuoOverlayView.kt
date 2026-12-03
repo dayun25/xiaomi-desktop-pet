@@ -28,6 +28,61 @@ class DuoOverlayView(
 
     private var currentBitmap: Bitmap? = null
     private var hearts: List<HeartParticle> = emptyList()
+    private var fadeGeneration: Long = 0L
+
+    fun fadeIn(durationMs: Long = 150L) {
+        val safeDuration = durationMs.coerceAtLeast(0L)
+        val token = ++fadeGeneration
+        animate().cancel()
+        animate().setListener(null)
+        if (safeDuration == 0L) {
+            alpha = 1f
+            return
+        }
+        if (alpha >= 0.99f) {
+            alpha = 0f
+        }
+        animate()
+            .alpha(1f)
+            .setDuration(safeDuration)
+            .withEndAction {
+                if (fadeGeneration == token) {
+                    alpha = 1f
+                }
+            }
+            .start()
+    }
+
+    fun fadeOut(durationMs: Long = 150L, onEnd: (() -> Unit)? = null) {
+        val safeDuration = durationMs.coerceAtLeast(0L)
+        val token = ++fadeGeneration
+        animate().cancel()
+        animate().setListener(null)
+        if (safeDuration == 0L || alpha <= 0.01f) {
+            alpha = 0f
+            onEnd?.invoke()
+            return
+        }
+        var invoked = false
+        animate()
+            .alpha(0f)
+            .setDuration(safeDuration)
+            .withEndAction {
+                if (!invoked && fadeGeneration == token) {
+                    invoked = true
+                    alpha = 0f
+                    onEnd?.invoke()
+                }
+            }
+            .start()
+    }
+
+    override fun onDetachedFromWindow() {
+        fadeGeneration++
+        animate().cancel()
+        animate().setListener(null)
+        super.onDetachedFromWindow()
+    }
 
     fun updateFrame(
         bitmap: Bitmap?,

@@ -520,3 +520,140 @@ def test_stage_and_prepare_self_update_fallback_sha256_and_zip_slip(tmp_path: Pa
             staging_root=tmp_path,
             downloader=lambda _u, dest, **_k: dest.write_bytes(evil_bytes),
         )
+
+
+def test_mirror_urls_parsing_candidate_priority_and_sha256_tamper_fallback(tmp_path: Path) -> None:
+    import hashlib
+    import zipfile
+
+    from app.updater import (
+        DEFAULT_GITHUB_PROXY_PREFIXES,
+        ReleaseInfo,
+        UpdateError,
+        build_download_candidates,
+        download_release_asset,
+    )
+
+    manifest_with_mirrors: dict[str, Any] = {
+        "tag_name": "v1.4.0",
+        "name": "小咪桌面宠物 v1.4.0",
+        "published_at": "2026-12-03T08:00:00Z",
+        "body": "镜像加速测试",
+        "assets": [
+            {
+                "name": "XiaoMi-Pet-v1.4.0-Windows-x64.zip",
+                "size": 45000000,
+                "mirror_url": "./downloads/XiaoMi-Pet-v1.4.0-Windows-x64.zip",
+                "mirror_urls": [
+                    "https://cdn1.example.com/XiaoMi-Pet-v1.4.0-Windows-x64.zip",
+                    "http://insecure.example.com/ignored.zip",
+                    "https://cdn1.example.com/XiaoMi-Pet-v1.4.0-Windows-x64.zip",
+                    "not-a-url",
+                    "https://cdn2.example.com/XiaoMi-Pet-v1.4.0-Windows-x64.zip",
+                ],
+                "browser_download_url": "https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.4.0/XiaoMi-Pet-v1.4.0-Windows-x64.zip",
+                "digest": "sha256:" + "a" * 64,
+            },
+        ],
+    }
+
+    parsed = parse_release_payload(
+        manifest_with_mirrors,
+        source="pages",
+        platform_name="win32",
+        machine="AMD64",
+    )
+    assert parsed is not None
+    assert parsed.mirror_urls == (
+        "https://cdn1.example.com/XiaoMi-Pet-v1.4.0-Windows-x64.zip",
+        "https://cdn2.example.com/XiaoMi-Pet-v1.4.0-Windows-x64.zip",
+    )
+
+    gh_url = "https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.4.0/XiaoMi-Pet-v1.4.0-Windows-x64.zip"
+    candidates = build_download_candidates(parsed)
+    assert candidates == [
+        "https://cdn1.example.com/XiaoMi-Pet-v1.4.0-Windows-x64.zip",
+        "https://cdn2.example.com/XiaoMi-Pet-v1.4.0-Windows-x64.zip",
+        f"{DEFAULT_GITHUB_PROXY_PREFIXES[0].rstrip('/')}/{gh_url}",
+        f"{DEFAULT_GITHUB_PROXY_PREFIXES[1].rstrip('/')}/{gh_url}",
+        "https://dayun25.github.io/xiaomi-desktop-pet/downloads/XiaoMi-Pet-v1.4.0-Windows-x64.zip",
+        gh_url,
+    ]
+
+    # Legacy manifest without mirror_urls stays backward compatible and still appends CN GitHub proxies
+    legacy = parse_release_payload(
+        SAMPLE_PAGES_MANIFEST,
+        source="pages",
+        platform_name="win32",
+        machine="AMD64",
+    )
+    assert legacy is not None
+    assert legacy.mirror_urls == ()
+    legacy_candidates = build_download_candidates(legacy)
+    assert legacy_candidates[0] == f"{DEFAULT_GITHUB_PROXY_PREFIXES[0].rstrip('/')}/{gh_url}"
+    assert legacy_candidates[-2] == legacy.download_url
+    assert legacy_candidates[-1] == legacy.fallback_download_url
+
+    # Tampered mirror #1 must have its bad file deleted and fall back to next candidate
+    good_zip = tmp_path / "good_pkg.zip"
+    with zipfile.ZipFile(good_zip, "w") as zf:
+        zf.writestr("小咪.exe", b"authentic-binary")
+    good_bytes = good_zip.read_bytes()
+    good_sha = hashlib.sha256(good_bytes).hexdigest()
+
+    rel = ReleaseInfo(
+        version="1.4.0",
+        tag_name="v1.4.0",
+        name="v1.4.0",
+        notes="test",
+        published_at="",
+        download_url="https://pages.example/downloads/XiaoMi-Pet-v1.4.0-Windows-x64.zip",
+        fallback_download_url=gh_url,
+        page_url=RELEASE_PAGE_URL,
+        asset_name="XiaoMi-Pet-v1.4.0-Windows-x64.zip",
+        sha256=good_sha,
+        size_bytes=len(good_bytes),
+        mirror_urls=("https://tampered-mirror.example/pkg.zip",),
+    )
+
+    tried: list[str] = []
+
+    def tamper_then_valid(url: str, dest: Path, **_kwargs: Any) -> None:
+        tried.append(url)
+        if "tampered-mirror.example" in url:
+            dest.write_bytes(b"TAMPERED-HTML-OR-MALWARE")
+            return
+        if "ghfast.top" in url:
+            raise urllib.error.URLError("proxy timeout")
+        dest.write_bytes(good_bytes)
+
+    staging = tmp_path / "stage_mirror"
+    out_zip = download_release_asset(rel, staging, downloader=tamper_then_valid)
+    assert out_zip.is_file()
+    assert out_zip.read_bytes() == good_bytes
+    assert tried == [
+        "https://tampered-mirror.example/pkg.zip",
+        f"https://ghfast.top/{gh_url}",
+        f"https://gh-proxy.com/{gh_url}",
+    ]
+
+    # Verified cache reuse: calling again makes zero network calls
+    reuse_calls = 0
+
+    def fail_if_called(*_args: Any, **_kwargs: Any) -> None:
+        nonlocal reuse_calls
+        reuse_calls += 1
+
+    reused = download_release_asset(rel, staging, downloader=fail_if_called)
+    assert reused == out_zip
+    assert reuse_calls == 0
+
+    # When EVERY candidate serves tampered bytes, bad file is deleted and UpdateError(SHA-256) is raised
+    all_bad_stage = tmp_path / "stage_all_bad"
+    with pytest.raises(UpdateError, match="SHA-256"):
+        download_release_asset(
+            rel,
+            all_bad_stage,
+            downloader=lambda _u, dest, **_k: dest.write_bytes(b"CORRUPT"),
+        )
+    assert not (all_bad_stage / rel.asset_name).exists()

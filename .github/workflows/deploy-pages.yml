@@ -34,6 +34,8 @@ jobs:
       - name: Assemble clean static site bundle
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DOWNLOAD_MIRROR_PREFIXES: ${{ vars.DOWNLOAD_MIRROR_PREFIXES || '' }}
+          DOWNLOAD_MIRROR_BASE_URL: ${{ vars.DOWNLOAD_MIRROR_BASE_URL || '' }}
         run: |
           set -euo pipefail
           rm -rf _site
@@ -58,20 +60,41 @@ jobs:
               echo "Mirroring release assets for $LATEST_TAG into _site/downloads/..."
               gh release download "$LATEST_TAG" -R "${{ github.repository }}" --dir _site/downloads --clobber
               printf '%s' "$LATEST_JSON" | python3 -c '
-          import hashlib, json, pathlib, sys
+          import hashlib, json, os, pathlib, re, sys
           rel = json.load(sys.stdin)
           dl_dir = pathlib.Path("_site/downloads")
+          raw_prefixes = os.environ.get("DOWNLOAD_MIRROR_PREFIXES", "").strip()
+          if raw_prefixes:
+              proxy_prefixes = [p.strip() for p in re.split(r"[\s,]+", raw_prefixes) if p.strip().lower().startswith("https://")]
+          else:
+              proxy_prefixes = ["https://ghfast.top/", "https://gh-proxy.com/"]
+          extra_base = os.environ.get("DOWNLOAD_MIRROR_BASE_URL", "").strip()
+          if not extra_base.lower().startswith("https://"):
+              extra_base = ""
+          else:
+              extra_base = extra_base.rstrip("/")
           mirrored = []
           for a in rel.get("assets", []):
               name = a.get("name", "")
               f = dl_dir / name
               if f.is_file():
                   digest = a.get("digest") or ("sha256:" + hashlib.sha256(f.read_bytes()).hexdigest())
+                  browser_url = (a.get("browser_download_url") or "").strip()
+                  mirror_urls = []
+                  if extra_base:
+                      mirror_urls.append(f"{extra_base}/{name}")
+                  if browser_url.lower().startswith("https://github.com/"):
+                      for prefix in proxy_prefixes:
+                          clean_prefix = prefix.rstrip("/")
+                          candidate = f"{clean_prefix}/{browser_url}"
+                          if candidate not in mirror_urls:
+                              mirror_urls.append(candidate)
                   mirrored.append({
                       "name": name,
                       "size": f.stat().st_size,
                       "mirror_url": f"./downloads/{name}",
-                      "browser_download_url": a.get("browser_download_url", ""),
+                      "mirror_urls": mirror_urls,
+                      "browser_download_url": browser_url,
                       "digest": digest,
                       "download_count": a.get("download_count", 0),
                   })

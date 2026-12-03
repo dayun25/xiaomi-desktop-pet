@@ -119,6 +119,10 @@ def copy_runtime_assets(dest_assets: Path) -> None:
             ignore=shutil.ignore_patterns("contact_sheet.png"),
         )
 
+    sfx_src = ASSETS_DIR / "sfx"
+    if sfx_src.is_dir():
+        shutil.copytree(sfx_src, dest_assets / "sfx")
+
 
 def build_windows_bundle(ico_path: Path) -> tuple[Path, Path]:
     """Build standalone Windows app using PyInstaller (--onedir --windowed) + zip."""

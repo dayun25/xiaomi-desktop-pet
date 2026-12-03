@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from PyQt6.QtCore import QProcess, Qt, QUrl, pyqtSignal
-from PyQt6.QtGui import QCloseEvent, QDesktopServices, QFont, QIcon, QPixmap
+from PyQt6.QtGui import QCloseEvent, QDesktopServices, QFont, QIcon, QPixmap, QStandardItemModel
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -38,6 +38,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from app.accessories import ACCESSORY_CATALOG, is_accessory_unlocked
 from app.config import APP_CENTER_TITLE, SCALE_PCT_MAX, SCALE_PCT_MIN, _is_frozen
 from app.pet_manager import (
     IMAGE_EXTS,
@@ -362,6 +363,7 @@ class PetCardWidget(QFrame):
 
     toggle_visibility_requested = pyqtSignal(str, bool)
     scale_pct_change_requested = pyqtSignal(str, int)
+    accessory_change_requested = pyqtSignal(str, str)
     feed_requested = pyqtSignal(str)
     recall_requested = pyqtSignal(str)
     edge_hide_requested = pyqtSignal(str)
@@ -374,12 +376,14 @@ class PetCardWidget(QFrame):
         window: PetWindow,
         *,
         visible: bool,
+        affinity_level: int = 1,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.pet_id = pet_id
         self.pet_window = window
         self._visible = visible
+        self._affinity_level = max(1, int(affinity_level))
         self.setObjectName("Card")
 
         root = QHBoxLayout(self)
@@ -448,6 +452,16 @@ class PetCardWidget(QFrame):
         self.size_spin.setValue(window.scale_pct)
         self.size_spin.valueChanged.connect(self._on_size_spin_changed)
         size_row.addWidget(self.size_spin)
+
+        acc_lbl = QLabel("佩戴饰品:")
+        acc_lbl.setObjectName("MutedText")
+        size_row.addWidget(acc_lbl)
+
+        self.accessory_combo = QComboBox()
+        self.accessory_combo.setMinimumWidth(148)
+        self.accessory_combo.currentIndexChanged.connect(self._on_accessory_combo_changed)
+        size_row.addWidget(self.accessory_combo)
+
         size_row.addStretch(1)
         info_col.addLayout(size_row)
 
@@ -503,6 +517,35 @@ class PetCardWidget(QFrame):
         self.size_slider.blockSignals(False)
         self.scale_pct_change_requested.emit(self.pet_id, int(value))
 
+    def _on_accessory_combo_changed(self, index: int) -> None:
+        acc_id = self.accessory_combo.itemData(index)
+        if isinstance(acc_id, str) and is_accessory_unlocked(acc_id, self._affinity_level):
+            self.accessory_change_requested.emit(self.pet_id, acc_id)
+
+    def sync_accessory_options(self, current_accessory_id: str, affinity_level: int) -> None:
+        self._affinity_level = max(1, int(affinity_level))
+        self.accessory_combo.blockSignals(True)
+        self.accessory_combo.clear()
+        model = self.accessory_combo.model()
+        selected_idx = 0
+        for idx, spec in enumerate(ACCESSORY_CATALOG):
+            prefix = f"{spec.emoji} " if spec.emoji else ""
+            unlocked = is_accessory_unlocked(spec.id, self._affinity_level)
+            label = (
+                f"{prefix}{spec.label}"
+                if unlocked
+                else f"{prefix}{spec.label} (Lv.{spec.unlock_level}解锁)"
+            )
+            self.accessory_combo.addItem(label, spec.id)
+            if isinstance(model, QStandardItemModel):
+                item = model.item(idx)
+                if item is not None:
+                    item.setEnabled(unlocked)
+            if spec.id == current_accessory_id:
+                selected_idx = idx
+        self.accessory_combo.setCurrentIndex(selected_idx)
+        self.accessory_combo.blockSignals(False)
+
     def set_scale_pct_display(self, pct: int) -> None:
         clamped = max(SCALE_PCT_MIN, min(SCALE_PCT_MAX, int(pct)))
         self.size_slider.blockSignals(True)
@@ -512,10 +555,12 @@ class PetCardWidget(QFrame):
         self.size_spin.setValue(clamped)
         self.size_spin.blockSignals(False)
 
-    def refresh(self, *, visible: bool) -> None:
+    def refresh(self, *, visible: bool, affinity_level: int | None = None) -> None:
         self._visible = visible
         pct = self.pet_window.scale_pct
         self.set_scale_pct_display(pct)
+        lvl = self._affinity_level if affinity_level is None else max(1, int(affinity_level))
+        self.sync_accessory_options(self.pet_window.accessory_id, lvl)
 
         if not visible:
             self.status_badge.setText("○ 已隐藏")
@@ -613,6 +658,28 @@ class PetManagementPage(QWidget):
 
         layout.addWidget(header)
 
+        # Companion stats summary card (v1.4.0)
+        self.companion_card = QFrame()
+        self.companion_card.setObjectName("Card")
+        comp_layout = QHBoxLayout(self.companion_card)
+        comp_layout.setContentsMargins(16, 10, 16, 10)
+        comp_layout.setSpacing(12)
+
+        comp_col = QVBoxLayout()
+        comp_col.setSpacing(2)
+        self.companion_title_label = QLabel()
+        self.companion_title_label.setObjectName("SectionTitle")
+        comp_col.addWidget(self.companion_title_label)
+        self.companion_detail_label = QLabel()
+        self.companion_detail_label.setObjectName("MutedText")
+        comp_col.addWidget(self.companion_detail_label)
+        comp_layout.addLayout(comp_col, 1)
+
+        self.companion_badge = QLabel()
+        self.companion_badge.setObjectName("BadgeId")
+        comp_layout.addWidget(self.companion_badge, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(self.companion_card)
+
         # Scrollable cards list
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -632,7 +699,10 @@ class PetManagementPage(QWidget):
         self.pet_manager.low_disturbance_changed.connect(self._on_low_disturbance_changed)
         self.pet_manager.pet_stats_changed.connect(self._on_pet_updated)
         self.pet_manager.pet_state_changed.connect(lambda pid, _st: self._on_pet_updated(pid))
+        self.pet_manager.companion_stats_changed.connect(self._refresh_companion_stats)
+        self.pet_manager.accessory_changed.connect(lambda pid, _acc: self._on_pet_updated(pid))
 
+        self._refresh_companion_stats()
         self.rebuild_cards()
 
     def _on_reload_clicked(self) -> None:
@@ -662,7 +732,28 @@ class PetManagementPage(QWidget):
     def _on_pet_updated(self, pet_id: str) -> None:
         card = self._cards.get(pet_id)
         if card is not None:
-            card.refresh(visible=self.pet_manager.is_pet_visible(pet_id))
+            level = self.pet_manager.companion_stats.affinity_tier().level
+            card.refresh(visible=self.pet_manager.is_pet_visible(pet_id), affinity_level=level)
+
+    def _refresh_companion_stats(self) -> None:
+        stats = self.pet_manager.companion_stats
+        days = stats.companion_days()
+        tier = stats.affinity_tier()
+        score = stats.affinity_score()
+        next_tier = stats.next_affinity_tier()
+        progress_str = (
+            f"好感分 {score} / {next_tier.min_score}（下一等级 Lv.{next_tier.level} {next_tier.title}）"
+            if next_tier is not None
+            else f"好感分 {score}（已满级）"
+        )
+        self.companion_title_label.setText(f"已陪伴 {days} 天 · Lv.{tier.level} {tier.title}")
+        self.companion_detail_label.setText(
+            f"今日互动：摸头 {stats.today_pats} · 喂食 {stats.today_feeds} · 扑抓 {stats.today_catches}  |  "
+            f"累计：摸头 {stats.total_pats} · 喂食 {stats.total_feeds} · 扑抓 {stats.total_catches}"
+        )
+        self.companion_badge.setText(progress_str)
+        for pid, card in self._cards.items():
+            card.refresh(visible=self.pet_manager.is_pet_visible(pid), affinity_level=tier.level)
 
     def _update_summary(self) -> None:
         total = len(self.pet_manager.windows)
@@ -684,15 +775,18 @@ class PetManagementPage(QWidget):
                 widget.setParent(None)
                 widget.deleteLater()
 
+        affinity_level = self.pet_manager.companion_stats.affinity_tier().level
         for pid, win in self.pet_manager.windows.items():
             card = PetCardWidget(
                 pet_id=pid,
                 window=win,
                 visible=self.pet_manager.is_pet_visible(pid),
+                affinity_level=affinity_level,
                 parent=self.cards_container,
             )
             card.toggle_visibility_requested.connect(self.pet_manager.set_pet_visible)
             card.scale_pct_change_requested.connect(self.pet_manager.set_pet_scale_pct)
+            card.accessory_change_requested.connect(self.pet_manager.set_pet_accessory)
             card.feed_requested.connect(self._feed_pet)
             card.recall_requested.connect(
                 lambda p: self.pet_manager.recall_pet(p, announce=True)

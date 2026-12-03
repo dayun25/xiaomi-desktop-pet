@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -488,7 +489,7 @@ def test_plan2_duo_easter_matching_scales_lifecycle_and_interrupts(
     b_left, _, b_right, _ = xiaohui.visible_body_bounds()
     expected_mid_x = 0.5 * (0.5 * (a_left + a_right) + 0.5 * (b_left + b_right))
 
-    # 1. Start Duo Easter scene -> spawns at midpoint with avg_scale = 0.825, hides solo windows
+    # 1. Start Duo Easter scene -> spawns at midpoint with avg_scale = 0.825, crossfades solo windows
     started = mgr.start_duo_easter_scene("duo_groom", "xiaomi", "xiaohui", duration_sec=4.0)
     assert started is True
     assert mgr.duo_window.is_active is True
@@ -499,8 +500,15 @@ def test_plan2_duo_easter_matching_scales_lifecycle_and_interrupts(
     duo_center_x = mgr.duo_window.x() + mgr.duo_window.width() * 0.5
     assert abs(duo_center_x - expected_mid_x) <= 2.0
 
-    assert xiaomi.is_duo_hidden is True and xiaomi.isVisible() is False
-    assert xiaohui.is_duo_hidden is True and xiaohui.isVisible() is False
+    assert xiaomi.is_duo_hidden is True
+    assert xiaohui.is_duo_hidden is True
+    deadline = time.monotonic() + 0.35
+    while (xiaomi.isVisible() or xiaohui.isVisible()) and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.01)
+    qapp.processEvents()
+    assert xiaomi.isVisible() is False
+    assert xiaohui.isVisible() is False
     assert cfg.is_pet_visible("xiaomi") is True
     assert cfg.is_pet_visible("xiaohui") is True
     assert vis_signals == []

@@ -79,9 +79,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var switchBubble: SwitchMaterial
     private lateinit var switchAvoidKeyboard: SwitchMaterial
     private lateinit var switchTouchInteractive: SwitchMaterial
+    private lateinit var cardSoftwareUpdate: LinearLayout
     private lateinit var tvAppVersion: TextView
     private lateinit var switchAutoCheckUpdates: SwitchMaterial
     private lateinit var btnCheckUpdate: TextView
+    private lateinit var layoutUpdateDownload: LinearLayout
+    private lateinit var tvUpdateDownloadTitle: TextView
+    private lateinit var tvUpdateDownloadDetail: TextView
+    private lateinit var pbUpdateDownload: ProgressBar
+    private lateinit var btnCancelUpdateDownload: TextView
 
     private val petCardHolders = LinkedHashMap<String, PetCardHolder>()
     private var suppressCallbacks = false
@@ -89,7 +95,6 @@ class MainActivity : AppCompatActivity() {
     private val updateCheckInProgress = AtomicBoolean(false)
     private val updateDownloadInProgress = AtomicBoolean(false)
     private var updateDownloadCancelFlag: AtomicBoolean? = null
-    private var updateProgressDialog: AlertDialog? = null
     private var pendingInstallApkFile: File? = null
     private var autoUpdateTriggeredThisSession = false
 
@@ -159,7 +164,6 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         updateDownloadCancelFlag?.set(true)
         updateDownloadCancelFlag = null
-        dismissUpdateProgressDialog()
         super.onDestroy()
     }
 
@@ -222,9 +226,15 @@ class MainActivity : AppCompatActivity() {
         switchBubble = findViewById(R.id.switchBubble)
         switchAvoidKeyboard = findViewById(R.id.switchAvoidKeyboard)
         switchTouchInteractive = findViewById(R.id.switchTouchInteractive)
+        cardSoftwareUpdate = findViewById(R.id.cardSoftwareUpdate)
         tvAppVersion = findViewById(R.id.tvAppVersion)
         switchAutoCheckUpdates = findViewById(R.id.switchAutoCheckUpdates)
         btnCheckUpdate = findViewById(R.id.btnCheckUpdate)
+        layoutUpdateDownload = findViewById(R.id.layoutUpdateDownload)
+        tvUpdateDownloadTitle = findViewById(R.id.tvUpdateDownloadTitle)
+        tvUpdateDownloadDetail = findViewById(R.id.tvUpdateDownloadDetail)
+        pbUpdateDownload = findViewById(R.id.pbUpdateDownload)
+        btnCancelUpdateDownload = findViewById(R.id.btnCancelUpdateDownload)
         val ver = currentAppVersion()
         tvAppVersion.text = "当前版本 v$ver"
         btnCheckUpdate.text = "检查更新（当前 v$ver）"
@@ -1078,38 +1088,24 @@ class MainActivity : AppCompatActivity() {
         val cancelFlag = AtomicBoolean(false)
         updateDownloadCancelFlag = cancelFlag
 
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(14), dp(22), dp(8))
+        btnCheckUpdate.visibility = View.GONE
+        layoutUpdateDownload.visibility = View.VISIBLE
+        tvUpdateDownloadTitle.text = "正在下载小咪 v${release.version}"
+        tvUpdateDownloadDetail.text = "正在连接更新服务器…"
+        pbUpdateDownload.isIndeterminate = true
+        pbUpdateDownload.progress = 0
+        btnCancelUpdateDownload.isEnabled = true
+        btnCancelUpdateDownload.alpha = 1f
+        btnCancelUpdateDownload.setOnClickListener {
+            cancelFlag.set(true)
+            btnCancelUpdateDownload.isEnabled = false
+            btnCancelUpdateDownload.alpha = 0.5f
+            tvUpdateDownloadDetail.text = "正在取消下载…"
         }
-        val tvStatus = TextView(this).apply {
-            text = "正在连接更新服务器…"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+        cardSoftwareUpdate.post {
+            val rect = android.graphics.Rect(0, 0, cardSoftwareUpdate.width, cardSoftwareUpdate.height)
+            cardSoftwareUpdate.requestRectangleOnScreen(rect, false)
         }
-        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            isIndeterminate = true
-            max = 100
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply {
-                topMargin = dp(12)
-            }
-        }
-        container.addView(tvStatus)
-        container.addView(progressBar)
-
-        val dlg = AlertDialog.Builder(this)
-            .setTitle("正在下载小咪 v${release.version}")
-            .setView(container)
-            .setCancelable(false)
-            .setNegativeButton("取消") { _, _ ->
-                cancelFlag.set(true)
-            }
-            .create()
-        updateProgressDialog = dlg
-        dlg.show()
 
         val updatesDir = File(cacheDir, "updates")
         Thread(
@@ -1130,12 +1126,12 @@ class MainActivity : AppCompatActivity() {
                                 if (total > 0L) {
                                     val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 99)
                                     val totMb = total / (1024.0 * 1024.0)
-                                    progressBar.isIndeterminate = false
-                                    progressBar.progress = pct
-                                    tvStatus.text = String.format("已下载 %.1f MB / %.1f MB (%d%%)", dlMb, totMb, pct)
+                                    pbUpdateDownload.isIndeterminate = false
+                                    pbUpdateDownload.progress = pct
+                                    tvUpdateDownloadDetail.text = String.format("已下载 %.1f MB / %.1f MB (%d%%)", dlMb, totMb, pct)
                                 } else {
-                                    progressBar.isIndeterminate = true
-                                    tvStatus.text = String.format("已下载 %.1f MB…", dlMb)
+                                    pbUpdateDownload.isIndeterminate = true
+                                    tvUpdateDownloadDetail.text = String.format("已下载 %.1f MB…", dlMb)
                                 }
                             }
                         },
@@ -1143,7 +1139,7 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread {
                         updateDownloadInProgress.set(false)
                         updateDownloadCancelFlag = null
-                        dismissUpdateProgressDialog()
+                        hideInlineUpdateDownload()
                         if (!isFinishing && !isDestroyed) {
                             installDownloadedApk(apkFile)
                         }
@@ -1152,7 +1148,7 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread {
                         updateDownloadInProgress.set(false)
                         updateDownloadCancelFlag = null
-                        dismissUpdateProgressDialog()
+                        hideInlineUpdateDownload()
                         if (!isFinishing && !isDestroyed) {
                             Toast.makeText(this, "已取消更新下载", Toast.LENGTH_SHORT).show()
                         }
@@ -1162,7 +1158,7 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread {
                         updateDownloadInProgress.set(false)
                         updateDownloadCancelFlag = null
-                        dismissUpdateProgressDialog()
+                        hideInlineUpdateDownload()
                         if (!isFinishing && !isDestroyed && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
                             AlertDialog.Builder(this)
                                 .setTitle("应用内下载失败")
@@ -1180,15 +1176,10 @@ class MainActivity : AppCompatActivity() {
         ).start()
     }
 
-    private fun dismissUpdateProgressDialog() {
-        val dlg = updateProgressDialog
-        updateProgressDialog = null
-        if (dlg != null && dlg.isShowing) {
-            try {
-                dlg.dismiss()
-            } catch (_: Exception) {
-            }
-        }
+    private fun hideInlineUpdateDownload() {
+        layoutUpdateDownload.visibility = View.GONE
+        btnCheckUpdate.visibility = View.VISIBLE
+        btnCancelUpdateDownload.setOnClickListener(null)
     }
 
     private fun installDownloadedApk(apkFile: File) {

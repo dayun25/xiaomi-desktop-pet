@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from app.silhouette import SilhouetteMetrics
 
@@ -504,3 +505,142 @@ def should_snap_to_edge_on_drop(
     if right_ok:
         return ANCHOR_RIGHT_EDGE
     return None
+
+
+def _unpack_screen_xywh(screen_rect: tuple[int, int, int, int] | Any) -> tuple[int, int, int, int]:
+    """Extract `(x, y, w, h)` from a 4-tuple or QRect-like object."""
+    if (
+        hasattr(screen_rect, "left")
+        and hasattr(screen_rect, "top")
+        and hasattr(screen_rect, "width")
+        and hasattr(screen_rect, "height")
+    ):
+        return (
+            int(screen_rect.left()),
+            int(screen_rect.top()),
+            int(screen_rect.width()),
+            int(screen_rect.height()),
+        )
+    sx, sy, sw, sh = screen_rect
+    return (int(sx), int(sy), int(sw), int(sh))
+
+
+def _normalize_side(side: str | None) -> str | None:
+    if side is None:
+        return None
+    s = str(side).strip().lower()
+    if s in ("left", ANCHOR_LEFT_EDGE, ANCHOR_BOTTOM_LEFT):
+        return "left"
+    if s in ("right", ANCHOR_RIGHT_EDGE, ANCHOR_BOTTOM_RIGHT):
+        return "right"
+    return None
+
+
+def nearest_side_edge_anchor(
+    x: float,
+    y: float,
+    win_w: float,
+    win_h: float,
+    screen_rect: tuple[int, int, int, int] | Any,
+    *,
+    preferred_side: str | None = None,
+    blocked_edges: Collection[str] = frozenset(),
+) -> str:
+    """Return `"left"` or `"right"` for the side edge nearest the cat's horizontal center.
+
+    Allows multiple cats to peek from the same side edge (stacked vertically via
+    `resolve_non_overlapping_side_y`) rather than kicking a cat across the screen.
+    """
+    _ = (y, win_h)
+    sx, _sy, sw, _sh = _unpack_screen_xywh(screen_rect)
+    blocked = {str(edge).strip().lower() for edge in blocked_edges}
+
+    pref = _normalize_side(preferred_side)
+    if pref is not None and pref not in blocked:
+        return pref
+
+    mid_x = float(sx) + max(0.0, float(sw)) * 0.5
+    cat_center_x = float(x) + max(0.0, float(win_w)) * 0.5
+    nearest = "left" if cat_center_x < mid_x else "right"
+    if nearest not in blocked:
+        return nearest
+    opposite = "right" if nearest == "left" else "left"
+    if opposite not in blocked:
+        return opposite
+    return nearest
+
+
+def resolve_non_overlapping_side_y(
+    preferred_y: int,
+    win_h: int,
+    screen_rect: tuple[int, int, int, int] | Any,
+    occupied_ranges: Sequence[tuple[int, int]],
+    *,
+    min_gap_px: int = 12,
+) -> int:
+    """Resolve a vertical Y coordinate on a side edge without overlapping other hiding cats.
+
+    Aligns with Android `EdgeHideController.resolveNonOverlappingSideY`: keeps
+    `preferred_y` if clear; otherwise searches above/below existing occupied
+    ranges and screen bounds for the closest non-overlapping slot, falling back
+    to minimal vertical overlap in tight screen heights.
+    """
+    _sx, sy, _sw, sh = _unpack_screen_xywh(screen_rect)
+    safe_h = max(1, int(win_h))
+    min_y = int(sy)
+    max_y = max(min_y, int(sy) + int(sh) - safe_h)
+    clamped = max(min_y, min(max_y, round(float(preferred_y))))
+
+    normalized: list[tuple[int, int]] = []
+    for item in occupied_ranges:
+        lo, hi = int(item[0]), int(item[1])
+        if hi < lo:
+            lo, hi = hi, lo
+        normalized.append((lo, hi))
+
+    if not normalized:
+        return clamped
+
+    safe_gap = max(0, int(min_gap_px))
+
+    def _overlaps_any(cand_y: int) -> bool:
+        top = cand_y
+        bottom = cand_y + safe_h
+        return any(
+            top < (r_bottom + safe_gap) and bottom > (r_top - safe_gap)
+            for r_top, r_bottom in normalized
+        )
+
+    if not _overlaps_any(clamped):
+        return clamped
+
+    candidates: list[int] = []
+    seen: set[int] = set()
+
+    def _add_candidate(val: int) -> None:
+        if min_y <= val <= max_y and val not in seen:
+            seen.add(val)
+            candidates.append(val)
+
+    for r_top, r_bottom in normalized:
+        _add_candidate(r_top - safe_gap - safe_h)
+        _add_candidate(r_bottom + safe_gap)
+    _add_candidate(min_y)
+    _add_candidate(max_y)
+
+    valid = [c for c in candidates if not _overlaps_any(c)]
+    if valid:
+        return min(valid, key=lambda c: (abs(c - clamped), c))
+
+    if not candidates:
+        return clamped
+
+    def _overlap_area(cand_y: int) -> int:
+        top = cand_y
+        bottom = cand_y + safe_h
+        return sum(
+            max(0, min(bottom, r_bottom) - max(top, r_top))
+            for r_top, r_bottom in normalized
+        )
+
+    return min(candidates, key=lambda c: (_overlap_area(c), abs(c - clamped), c))

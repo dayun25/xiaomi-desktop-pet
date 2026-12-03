@@ -6,11 +6,12 @@ import json
 import math
 import random
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from PyQt6.QtCore import QRect, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEasingCurve, QPropertyAnimation, QRect, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QMouseEvent, QPainter, QPainterPath, QPaintEvent, QPixmap, QShowEvent
 from PyQt6.QtWidgets import QWidget
 
@@ -197,10 +198,13 @@ class DuoSceneWindow(QWidget):
         super().__init__(parent)
         self.manifest = manifest
         self._always_on_top: bool = bool(always_on_top)
+        self._click_through: bool = False
         self._active: bool = False
         self._active_spec: DuoSceneSpec | None = None
         self._active_scale: float = 1.0
         self._frame_index: int = 0
+        self._fade_anim: QPropertyAnimation | None = None
+        self._fade_token: int = 0
 
         self._raw_pixmaps: dict[Path, QPixmap] = {}
         self._scaled_cache: dict[tuple[str, int, int, int, float], QPixmap] = {}
@@ -238,12 +242,18 @@ class DuoSceneWindow(QWidget):
     def hearts_count(self) -> int:
         return len(self._hearts)
 
+    @property
+    def is_click_through(self) -> bool:
+        return self._click_through
+
     def _apply_window_flags(self) -> None:
         flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint
         if sys.platform != "darwin":
             flags |= Qt.WindowType.Tool
         if self._always_on_top:
             flags |= Qt.WindowType.WindowStaysOnTopHint
+        if self._click_through:
+            flags |= Qt.WindowType.WindowTransparentForInput
         self.setWindowFlags(flags)
 
     def _sync_macos_window(self) -> None:
@@ -256,6 +266,103 @@ class DuoSceneWindow(QWidget):
         self._apply_window_flags()
         if was_visible:
             self.show()
+
+    def set_click_through(self, enabled: bool) -> None:
+        """Toggle OS-level click-through (`WindowTransparentForInput`) safely."""
+        new_value = bool(enabled)
+        has_flag = bool(self.windowFlags() & Qt.WindowType.WindowTransparentForInput)
+        if self._click_through == new_value and has_flag == new_value:
+            return
+        self._click_through = new_value
+        was_visible = self.isVisible()
+        current_opacity = float(self.windowOpacity())
+        self._apply_window_flags()
+        if was_visible:
+            self.setWindowOpacity(current_opacity)
+            self.show()
+
+    def _cancel_fade_animation(self) -> None:
+        """Cancel any active opacity animation and invalidate pending callbacks."""
+        self._fade_token += 1
+        anim = self._fade_anim
+        self._fade_anim = None
+        if anim is not None:
+            try:
+                anim.finished.disconnect()
+            except (TypeError, RuntimeError):
+                pass
+            anim.stop()
+            anim.deleteLater()
+
+    def fade_in(self, duration_ms: int = 150) -> None:
+        """Smoothly fade window opacity to 1.0 over `duration_ms`."""
+        self._cancel_fade_animation()
+        token = self._fade_token
+        dur = max(0, int(duration_ms))
+
+        if dur == 0:
+            self.setWindowOpacity(1.0)
+            if not self.isVisible():
+                self.show()
+            return
+
+        current_opacity = max(0.0, min(1.0, float(self.windowOpacity())))
+        if self.isVisible() and current_opacity < 0.99:
+            start_val = current_opacity
+        else:
+            start_val = 0.0
+            self.setWindowOpacity(0.0)
+            if not self.isVisible():
+                self.show()
+
+        anim = QPropertyAnimation(self, b"windowOpacity", self)
+        anim.setDuration(dur)
+        anim.setStartValue(start_val)
+        anim.setEndValue(1.0)
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        def _on_done() -> None:
+            if token != self._fade_token:
+                return
+            self._fade_anim = None
+            self.setWindowOpacity(1.0)
+
+        anim.finished.connect(_on_done)
+        self._fade_anim = anim
+        anim.start()
+
+    def fade_out(
+        self,
+        duration_ms: int = 150,
+        on_finished: Callable[[], None] | None = None,
+    ) -> None:
+        """Smoothly fade window opacity to 0.0, hide the window, then invoke `on_finished`."""
+        self._cancel_fade_animation()
+        token = self._fade_token
+        dur = max(0, int(duration_ms))
+
+        def _complete() -> None:
+            if token != self._fade_token:
+                return
+            self._fade_anim = None
+            self.hide()
+            self.setWindowOpacity(1.0)
+            if on_finished is not None:
+                on_finished()
+
+        current_opacity = max(0.0, min(1.0, float(self.windowOpacity())))
+        if dur == 0 or not self.isVisible() or current_opacity <= 0.01:
+            _complete()
+            return
+
+        anim = QPropertyAnimation(self, b"windowOpacity", self)
+        anim.setDuration(dur)
+        anim.setStartValue(current_opacity)
+        anim.setEndValue(0.0)
+        anim.setEasingCurve(QEasingCurve.Type.InCubic)
+        anim.finished.connect(_complete)
+        self._fade_anim = anim
+        anim.start()
 
     def showEvent(self, event: QShowEvent) -> None:  # noqa: N802
         super().showEvent(event)
@@ -330,6 +437,7 @@ class DuoSceneWindow(QWidget):
         win_w = max(32, round(canvas_w * effective_scale))
         win_h = max(32, round(canvas_h * effective_scale))
 
+        self._cancel_fade_animation()
         self._anim_timer.stop()
         self._finish_timer.stop()
         self._fx_timer.stop()
@@ -364,6 +472,7 @@ class DuoSceneWindow(QWidget):
         if spec.hearts:
             self._spawn_hearts(count=3)
 
+        self.setWindowOpacity(1.0)
         self.show()
         self.raise_()
         self.update()
@@ -374,11 +483,13 @@ class DuoSceneWindow(QWidget):
         was_active = self._active
         self._active = False
         self._active_spec = None
+        self._cancel_fade_animation()
         self._anim_timer.stop()
         self._finish_timer.stop()
         self._fx_timer.stop()
         self._hearts.clear()
         self.hide()
+        self.setWindowOpacity(1.0)
         if was_active:
             self.scene_finished.emit(str(reason or "completed"))
 
@@ -456,6 +567,7 @@ class DuoSceneWindow(QWidget):
         painter.drawPath(path)
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        self._cancel_fade_animation()
         self._anim_timer.stop()
         self._finish_timer.stop()
         self._fx_timer.stop()

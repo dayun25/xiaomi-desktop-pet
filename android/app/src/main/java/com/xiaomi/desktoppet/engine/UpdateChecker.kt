@@ -10,6 +10,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class ReleaseInfo(
@@ -29,6 +32,8 @@ data class ReleaseInfo(
 )
 
 class UpdateCancelledException(message: String = "已取消下载更新") : RuntimeException(message)
+
+class SlowDownloadException(message: String = "当前线路速度较慢，自动切换备用镜像") : RuntimeException(message)
 
 sealed class UpdateCheckResult {
     abstract val currentVersion: String
@@ -62,6 +67,10 @@ object UpdateChecker {
     const val DOWNLOAD_CONNECT_TIMEOUT_MS = 15_000
     const val DOWNLOAD_READ_TIMEOUT_MS = 60_000
     const val DOWNLOAD_RETRY_ATTEMPTS = 4
+    const val PROBE_TIMEOUT_MS = 3_500
+    const val SLOW_SWITCH_WARMUP_MS = 4_000L
+    const val SLOW_SWITCH_WINDOW_MS = 10_000L
+    const val SLOW_SWITCH_MIN_BYTES_PER_SEC = 32L * 1024L
 
     val DEFAULT_GITHUB_PROXY_PREFIXES: List<String> = listOf(
         "https://ghfast.top/",
@@ -405,6 +414,67 @@ object UpdateChecker {
         return candidates
     }
 
+    private fun probeSingleUrlLatencyMs(url: String, timeoutMs: Int = PROBE_TIMEOUT_MS): Long? {
+        val started = System.nanoTime()
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "HEAD"
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "XiaoMi-Desktop-Pet-Android")
+                setRequestProperty("Accept", "*/*")
+            }
+            val code = conn.responseCode
+            if (code in 200..399) {
+                ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    fun rankDownloadCandidates(
+        urls: List<String>,
+        timeoutMs: Int = PROBE_TIMEOUT_MS,
+        cancelled: AtomicBoolean = AtomicBoolean(false),
+        probeFn: ((String, Int) -> Long?)? = null,
+    ): List<String> {
+        if (urls.size <= 1 || cancelled.get()) return urls
+        val prober = probeFn ?: ::probeSingleUrlLatencyMs
+        val executor = Executors.newFixedThreadPool(urls.size.coerceAtMost(6))
+        val latencies = HashMap<String, Long>()
+        try {
+            val futures = LinkedHashMap<String, Future<Long?>>()
+            for (u in urls) {
+                futures[u] = executor.submit<Long?> { prober(u, timeoutMs) }
+            }
+            val deadlineNs = System.nanoTime() + (timeoutMs.toLong() + 1_500L) * 1_000_000L
+            for ((u, future) in futures) {
+                val remainMs = ((deadlineNs - System.nanoTime()) / 1_000_000L).coerceAtLeast(1L)
+                val lat = try {
+                    future.get(remainMs, TimeUnit.MILLISECONDS)
+                } catch (_: Exception) {
+                    future.cancel(true)
+                    null
+                }
+                if (lat != null && lat >= 0L) {
+                    latencies[u] = lat
+                }
+            }
+        } finally {
+            executor.shutdownNow()
+        }
+        val healthy = urls.filter { it in latencies }.sortedBy { latencies[it] }
+        val fallback = urls.filter { it !in latencies }
+        return healthy + fallback
+    }
+
     fun downloadAndVerifyApk(
         release: ReleaseInfo,
         updatesDir: File,
@@ -454,34 +524,53 @@ object UpdateChecker {
             return destFile
         }
 
-        val urls = buildDownloadCandidates(release)
+        var urls = buildDownloadCandidates(release)
         if (urls.isEmpty()) {
             throw IllegalStateException("未找到可用的 APK 下载地址")
         }
+        if (streamDownloader == null && urls.size > 1) {
+            urls = rankDownloadCandidates(urls, cancelled = cancelled)
+        }
 
-        val dl = streamDownloader ?: ::httpDownloadToFile
-        val maxAttemptsPerUrl = if (streamDownloader != null) 1 else DOWNLOAD_RETRY_ATTEMPTS
+        val maxRounds = if (streamDownloader != null) 1 else DOWNLOAD_RETRY_ATTEMPTS
         var lastError: Exception? = null
         var shaMismatchError: IllegalStateException? = null
+        val blacklisted = HashSet<String>()
 
-        for (url in urls) {
-            for (attempt in 1..maxAttemptsPerUrl) {
+        for (round in 1..maxRounds) {
+            val roundUrls = urls.filter { it !in blacklisted }
+            if (roundUrls.isEmpty()) break
+            for ((idx, url) in roundUrls.withIndex()) {
                 if (cancelled.get()) {
                     tmpFile.delete()
                     throw UpdateCancelledException()
                 }
                 val hadPartialBefore = tmpFile.isFile && tmpFile.length() > 0L
+                val hasBackup = (idx + 1 < roundUrls.size) || (round < maxRounds && roundUrls.size > 1)
                 try {
-                    dl(url, tmpFile, release.sizeBytes, cancelled, onProgress)
+                    if (streamDownloader != null) {
+                        streamDownloader(url, tmpFile, release.sizeBytes, cancelled, onProgress)
+                    } else {
+                        httpDownloadToFile(
+                            url = url,
+                            destFile = tmpFile,
+                            expectedSize = release.sizeBytes,
+                            cancelled = cancelled,
+                            onProgress = onProgress,
+                            allowSlowSwitch = hasBackup && round == 1,
+                        )
+                    }
                 } catch (exc: UpdateCancelledException) {
                     tmpFile.delete()
                     throw exc
+                } catch (exc: SlowDownloadException) {
+                    lastError = exc
+                    continue
                 } catch (exc: Exception) {
                     lastError = exc
-                    // Keep partial tmpFile across retries so Range resume continues from last byte!
-                    if (attempt < maxAttemptsPerUrl && !cancelled.get()) {
+                    if (hasBackup && !cancelled.get()) {
                         try {
-                            Thread.sleep(800L)
+                            Thread.sleep(300L)
                         } catch (_: InterruptedException) {
                             break
                         }
@@ -492,7 +581,8 @@ object UpdateChecker {
                 if (!tmpFile.isFile || tmpFile.length() <= 0L) {
                     tmpFile.delete()
                     lastError = IllegalStateException("下载内容为空")
-                    break
+                    blacklisted.add(url)
+                    continue
                 }
 
                 if (verifyFileSha256(tmpFile, release.sha256)) {
@@ -509,11 +599,17 @@ object UpdateChecker {
                 val mismatch = IllegalStateException("安装包 SHA-256 校验失败，已取消安装以保障安全。")
                 shaMismatchError = mismatch
                 lastError = mismatch
-                if (hadPartialBefore && attempt < maxAttemptsPerUrl) {
-                    // Previous partial bytes may have come from an earlier bad source; retry this source cleanly once.
-                    continue
+                if (!hadPartialBefore) {
+                    blacklisted.add(url)
                 }
-                break
+                continue
+            }
+            if (round < maxRounds && !cancelled.get()) {
+                try {
+                    Thread.sleep(800L)
+                } catch (_: InterruptedException) {
+                    break
+                }
             }
         }
 
@@ -529,6 +625,7 @@ object UpdateChecker {
         expectedSize: Long = 0L,
         cancelled: AtomicBoolean = AtomicBoolean(false),
         onProgress: ((downloadedBytes: Long, totalBytes: Long) -> Unit)? = null,
+        allowSlowSwitch: Boolean = false,
     ) {
         var existingBytes = if (destFile.isFile) destFile.length() else 0L
         if (expectedSize > 0L && existingBytes == expectedSize) {
@@ -577,6 +674,9 @@ object UpdateChecker {
             var downloaded = startOffset
             onProgress?.invoke(downloaded, total)
             val buffer = ByteArray(32 * 1024)
+            val startedMs = System.currentTimeMillis()
+            var windowStartMs = startedMs
+            var windowBytes = 0L
             conn.inputStream.use { input ->
                 FileOutputStream(destFile, resumed).use { output ->
                     while (true) {
@@ -588,6 +688,27 @@ object UpdateChecker {
                         output.write(buffer, 0, read)
                         downloaded += read
                         onProgress?.invoke(downloaded, total)
+                        if (allowSlowSwitch) {
+                            val nowMs = System.currentTimeMillis()
+                            if (nowMs - startedMs >= SLOW_SWITCH_WARMUP_MS) {
+                                windowBytes += read
+                                val elapsedMs = nowMs - windowStartMs
+                                if (elapsedMs >= SLOW_SWITCH_WINDOW_MS) {
+                                    val bps = (windowBytes * 1000L) / elapsedMs.coerceAtLeast(1L)
+                                    if (bps < SLOW_SWITCH_MIN_BYTES_PER_SEC) {
+                                        output.flush()
+                                        throw SlowDownloadException(
+                                            "当前线路速度较慢（${bps / 1024} KB/s），自动切换备用镜像",
+                                        )
+                                    }
+                                    windowStartMs = nowMs
+                                    windowBytes = 0L
+                                }
+                            } else {
+                                windowStartMs = nowMs
+                                windowBytes = 0L
+                            }
+                        }
                     }
                     output.flush()
                 }

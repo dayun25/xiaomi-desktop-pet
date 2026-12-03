@@ -1,6 +1,7 @@
 package com.xiaomi.desktoppet
 
 import com.xiaomi.desktoppet.engine.BehaviorScheduler
+import com.xiaomi.desktoppet.engine.DayPeriod
 import com.xiaomi.desktoppet.model.PetManifest
 import com.xiaomi.desktoppet.model.PetState
 import org.junit.Assert.assertEquals
@@ -94,6 +95,7 @@ class BehaviorSchedulerTest {
                 minX = minX,
                 maxX = maxX,
                 walkSpeedPxPerSec = 90f,
+                dayPeriod = DayPeriod.DAYTIME,
             )
 
             // Verify minute-scale durations per Block 00 table
@@ -162,8 +164,8 @@ class BehaviorSchedulerTest {
         )
         val scheduler = BehaviorScheduler(availableStates = allStates, rng = Random(123))
 
-        val hungry34 = scheduler.candidateWeights("stand", PetState(hunger = 34, mood = 60))
-        val normal35 = scheduler.candidateWeights("stand", PetState(hunger = 35, mood = 60))
+        val hungry34 = scheduler.candidateWeights("stand", PetState(hunger = 34, mood = 60), dayPeriod = DayPeriod.DAYTIME)
+        val normal35 = scheduler.candidateWeights("stand", PetState(hunger = 35, mood = 60), dayPeriod = DayPeriod.DAYTIME)
         val quiet34 = (hungry34["stand"] ?: 0f) + (hungry34["sleep"] ?: 0f)
         val quiet35 = (normal35["stand"] ?: 0f) + (normal35["sleep"] ?: 0f)
         assertTrue("Hunger 34 should prefer quiet waiting over 35", quiet34 > quiet35)
@@ -171,8 +173,8 @@ class BehaviorSchedulerTest {
         val walk35 = (normal35["walk_left"] ?: 0f) + (normal35["walk_right"] ?: 0f)
         assertTrue("Hunger 34 should walk less than 35", walk34 < walk35)
 
-        val mood79 = scheduler.candidateWeights("stand", PetState(hunger = 80, mood = 79))
-        val mood80 = scheduler.candidateWeights("stand", PetState(hunger = 80, mood = 80))
+        val mood79 = scheduler.candidateWeights("stand", PetState(hunger = 80, mood = 79), dayPeriod = DayPeriod.DAYTIME)
+        val mood80 = scheduler.candidateWeights("stand", PetState(hunger = 80, mood = 80), dayPeriod = DayPeriod.DAYTIME)
         val walk79 = (mood79["walk_left"] ?: 0f) + (mood79["walk_right"] ?: 0f)
         val walk80 = (mood80["walk_left"] ?: 0f) + (mood80["walk_right"] ?: 0f)
         assertTrue("Mood 80 should boost exploration over 79", walk80 > walk79)

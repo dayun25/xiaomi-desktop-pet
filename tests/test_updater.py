@@ -317,11 +317,16 @@ def test_tray_controller_update_menu_and_background_check(tmp_path: Path) -> Non
         ignored_version: str = "",
         respect_ignored: bool = False,
     ) -> UpdateCheckResult:
+        future_manifest = {
+            **SAMPLE_PAGES_MANIFEST,
+            "tag_name": "v9.9.0",
+            "name": "小咪桌面宠物 v9.9.0",
+        }
         return check_for_update(
             current_version=current_version,
             ignored_version=ignored_version,
             respect_ignored=respect_ignored,
-            fetcher=lambda _url, _timeout: SAMPLE_PAGES_MANIFEST,
+            fetcher=lambda _url, _timeout: future_manifest,
             platform_name="win32",
             machine="AMD64",
         )
@@ -349,11 +354,11 @@ def test_tray_controller_update_menu_and_background_check(tmp_path: Path) -> Non
         assert controller.last_update_result is not None
         assert controller.last_update_result.status == "available"
         assert controller.last_update_result.release is not None
-        assert controller.last_update_result.release.version == "1.4.0"
+        assert controller.last_update_result.release.version == "9.9.0"
 
         # Ignoring version persists to config.json
-        controller.ignore_update_version("1.4.0")
-        assert UserConfig.load(cfg_path).ignored_update_version == "1.4.0"
+        controller.ignore_update_version("9.9.0")
+        assert UserConfig.load(cfg_path).ignored_update_version == "9.9.0"
     finally:
         controller.cleanup()
         win.close()
@@ -657,3 +662,27 @@ def test_mirror_urls_parsing_candidate_priority_and_sha256_tamper_fallback(tmp_p
             downloader=lambda _u, dest, **_k: dest.write_bytes(b"CORRUPT"),
         )
     assert not (all_bad_stage / rel.asset_name).exists()
+
+
+def test_rank_download_candidates_prefers_fastest_healthy_mirror() -> None:
+    from app.updater import rank_download_candidates
+
+    urls = [
+        "https://dead.example/pkg.zip",
+        "https://slow.example/pkg.zip",
+        "https://fast.example/pkg.zip",
+        "https://medium.example/pkg.zip",
+    ]
+    latencies = {
+        "https://dead.example/pkg.zip": None,
+        "https://slow.example/pkg.zip": 1.20,
+        "https://fast.example/pkg.zip": 0.12,
+        "https://medium.example/pkg.zip": 0.45,
+    }
+    ranked = rank_download_candidates(urls, probe_fn=lambda u, _t: latencies[u])
+    assert ranked == [
+        "https://fast.example/pkg.zip",
+        "https://medium.example/pkg.zip",
+        "https://slow.example/pkg.zip",
+        "https://dead.example/pkg.zip",
+    ]

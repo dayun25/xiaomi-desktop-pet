@@ -19,6 +19,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -75,6 +76,16 @@ class UpdateError(RuntimeError):
 
 class UpdateCancelledError(UpdateError):
     """Raised when the user cancels an active update download."""
+
+
+class SlowDownloadError(UpdateError):
+    """Raised when a mirror sustains crawling throughput so caller can auto-switch mirrors."""
+
+
+PROBE_TIMEOUT_SEC = 3.5
+SLOW_SWITCH_WARMUP_SEC = 4.0
+SLOW_SWITCH_WINDOW_SEC = 10.0
+SLOW_SWITCH_MIN_BYTES_PER_SEC = 32 * 1024
 
 
 @dataclass(frozen=True)
@@ -593,6 +604,61 @@ def can_self_update(
     return True
 
 
+def _probe_single_url_latency(url: str, timeout: float = PROBE_TIMEOUT_SEC) -> float | None:
+    """Measure HEAD latency in seconds for a candidate URL; return None if unreachable."""
+    t0 = time.monotonic()
+    req = urllib.request.Request(
+        url,
+        method="HEAD",
+        headers={
+            "User-Agent": f"XiaoMi-Desktop-Pet/{APP_VERSION}",
+            "Accept": "*/*",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = getattr(resp, "status", 200)
+            if 200 <= status < 400:
+                return max(0.001, time.monotonic() - t0)
+    except Exception:
+        return None
+    return None
+
+
+def rank_download_candidates(
+    urls: list[str],
+    *,
+    timeout: float = PROBE_TIMEOUT_SEC,
+    probe_fn: Callable[[str, float], float | None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> list[str]:
+    """Concurrently probe candidate download URLs and put the fastest healthy mirrors first."""
+    if len(urls) <= 1:
+        return list(urls)
+    if cancel_event is not None and cancel_event.is_set():
+        return list(urls)
+    prober = probe_fn if probe_fn is not None else _probe_single_url_latency
+    latencies: dict[str, float] = {}
+    max_workers = min(len(urls), 6)
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        future_map = {pool.submit(prober, url, timeout): url for url in urls}
+        for fut in as_completed(future_map):
+            url = future_map[fut]
+            try:
+                lat = fut.result()
+            except Exception:
+                lat = None
+            if lat is not None and lat >= 0.0:
+                latencies[url] = float(lat)
+
+    healthy = sorted(
+        (u for u in urls if u in latencies),
+        key=lambda u: latencies[u],
+    )
+    fallback = [u for u in urls if u not in latencies]
+    return healthy + fallback
+
+
 def _download_single_url(
     url: str,
     dest_path: Path,
@@ -601,6 +667,7 @@ def _download_single_url(
     timeout: float = 60.0,
     progress_cb: Callable[[int, int], None] | None = None,
     cancel_event: threading.Event | None = None,
+    allow_slow_switch: bool = False,
 ) -> None:
     existing = dest_path.stat().st_size if dest_path.is_file() else 0
     if expected_size > 0 and existing == expected_size:
@@ -638,6 +705,9 @@ def _download_single_url(
         if progress_cb is not None:
             progress_cb(downloaded, total)
         mode = "ab" if resumed else "wb"
+        started_at = time.monotonic()
+        window_start = started_at
+        window_bytes = 0
         with dest_path.open(mode) as out_fh:
             while True:
                 if cancel_event is not None and cancel_event.is_set():
@@ -646,9 +716,26 @@ def _download_single_url(
                 if not chunk:
                     break
                 out_fh.write(chunk)
-                downloaded += len(chunk)
+                chunk_len = len(chunk)
+                downloaded += chunk_len
                 if progress_cb is not None:
                     progress_cb(downloaded, total)
+                if allow_slow_switch:
+                    now = time.monotonic()
+                    if now - started_at >= SLOW_SWITCH_WARMUP_SEC:
+                        window_bytes += chunk_len
+                        elapsed_win = now - window_start
+                        if elapsed_win >= SLOW_SWITCH_WINDOW_SEC:
+                            bps = window_bytes / max(0.1, elapsed_win)
+                            if bps < SLOW_SWITCH_MIN_BYTES_PER_SEC:
+                                raise SlowDownloadError(
+                                    f"当前线路速度较慢（{bps / 1024:.1f} KB/s），自动切换备用镜像"
+                                )
+                            window_start = now
+                            window_bytes = 0
+                    else:
+                        window_start = now
+                        window_bytes = 0
         if downloaded <= 0:
             raise UpdateError("下载到的安装包为空")
         if total > 0 and downloaded < total:
@@ -688,40 +775,65 @@ def download_release_asset(
     if not urls:
         raise UpdateError("未找到可用的安装包下载地址")
 
+    if downloader is None and len(urls) > 1:
+        urls = rank_download_candidates(urls, cancel_event=cancel_event)
+
     dl_fn = downloader if downloader is not None else _download_single_url
-    attempts = 1 if downloader is not None else max(1, int(max_attempts_per_url))
+    max_rounds = 1 if downloader is not None else max(1, int(max_attempts_per_url))
     last_exc: Exception | None = None
     sha_mismatch_exc: UpdateError | None = None
+    blacklisted: set[str] = set()
 
-    for url in urls:
-        for attempt in range(1, attempts + 1):
+    for round_idx in range(1, max_rounds + 1):
+        round_urls = [u for u in urls if u not in blacklisted]
+        if not round_urls:
+            break
+        for idx, url in enumerate(round_urls):
             if cancel_event is not None and cancel_event.is_set():
                 zip_path.unlink(missing_ok=True)
                 raise UpdateCancelledError("已取消下载更新")
             had_partial_before = zip_path.is_file() and zip_path.stat().st_size > 0
+            has_backup = (idx + 1 < len(round_urls)) or (round_idx < max_rounds and len(round_urls) > 1)
             try:
-                dl_fn(
-                    url,
-                    zip_path,
-                    expected_size=release.size_bytes,
-                    timeout=timeout,
-                    progress_cb=progress_cb,
-                    cancel_event=cancel_event,
-                )
+                if downloader is not None:
+                    dl_fn(
+                        url,
+                        zip_path,
+                        expected_size=release.size_bytes,
+                        timeout=timeout,
+                        progress_cb=progress_cb,
+                        cancel_event=cancel_event,
+                    )
+                else:
+                    dl_fn(
+                        url,
+                        zip_path,
+                        expected_size=release.size_bytes,
+                        timeout=timeout,
+                        progress_cb=progress_cb,
+                        cancel_event=cancel_event,
+                        allow_slow_switch=has_backup and round_idx == 1,
+                    )
             except UpdateCancelledError:
                 zip_path.unlink(missing_ok=True)
                 raise
+            except SlowDownloadError as exc:
+                last_exc = exc
+                logger.info("Auto-switching from slow mirror %s: %s", url, exc)
+                continue
             except Exception as exc:
                 last_exc = exc
-                logger.info("Download source %s attempt %d/%d failed: %s", url, attempt, attempts, exc)
-                if attempt < attempts and (cancel_event is None or not cancel_event.is_set()):
-                    time.sleep(0.8)
+                logger.info("Download source %s round %d/%d failed: %s", url, round_idx, max_rounds, exc)
+                if cancel_event is None or not cancel_event.is_set():
+                    if has_backup:
+                        time.sleep(0.3)
                 continue
 
             if not zip_path.is_file() or zip_path.stat().st_size <= 0:
                 zip_path.unlink(missing_ok=True)
                 last_exc = UpdateError("下载到的安装包为空")
-                break
+                blacklisted.add(url)
+                continue
 
             if verify_file_sha256(zip_path, release.sha256):
                 return zip_path
@@ -731,10 +843,12 @@ def download_release_asset(
             sha_mismatch_exc = UpdateError("安装包 SHA-256 校验失败，已终止更新以保障安全。")
             last_exc = sha_mismatch_exc
             logger.warning("Download source %s failed SHA-256 verification; deleting file and switching source", url)
-            if had_partial_before and attempt < attempts:
-                # Previous partial bytes may have come from a corrupt mirror; retry this source cleanly once.
-                continue
-            break
+            if not had_partial_before:
+                blacklisted.add(url)
+            continue
+
+        if round_idx < max_rounds and (cancel_event is None or not cancel_event.is_set()):
+            time.sleep(0.8)
 
     if sha_mismatch_exc is not None and (last_exc is sha_mismatch_exc or last_exc is None):
         raise sha_mismatch_exc

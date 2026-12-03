@@ -446,4 +446,33 @@ class UpdateCheckerTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun rankDownloadCandidatesPrefersFastestHealthyMirror() {
+        val urls = listOf(
+            "https://dead.example/app.apk",
+            "https://slow.example/app.apk",
+            "https://fast.example/app.apk",
+            "https://medium.example/app.apk",
+        )
+        val latencies = mapOf(
+            "https://dead.example/app.apk" to null,
+            "https://slow.example/app.apk" to 1200L,
+            "https://fast.example/app.apk" to 110L,
+            "https://medium.example/app.apk" to 420L,
+        )
+        val ranked = UpdateChecker.rankDownloadCandidates(
+            urls = urls,
+            probeFn = { u, _ -> latencies[u] },
+        )
+        assertEquals(
+            listOf(
+                "https://fast.example/app.apk",
+                "https://medium.example/app.apk",
+                "https://slow.example/app.apk",
+                "https://dead.example/app.apk",
+            ),
+            ranked,
+        )
+    }
 }

@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 import random
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import (
@@ -406,8 +406,13 @@ class MouseChaseController:
         chase_speed_px_per_sec: float = DEFAULT_CHASE_SPEED_PX_PER_SEC,
         ground_reach_margin_px: float = DEFAULT_GROUND_REACH_MARGIN_PX,
         on_finished: Callable[[str], None] | None = None,
+        on_catch: Callable[[float, float], None] | None = None,
         paw_anchor_frac: tuple[float, float] | None = None,
         rng: random.Random | None = None,
+        target_x_offset_px: float = 0.0,
+        pounce_stagger_delay_sec: float = 0.0,
+        wand_mode: bool = False,
+        continuous_mode: bool = False,
     ) -> None:
         self._window = window
         self._cursor_hold = cursor_hold
@@ -420,7 +425,14 @@ class MouseChaseController:
         self._chase_speed_px_per_sec = max(10.0, float(chase_speed_px_per_sec))
         self._ground_reach_margin_px = max(0.0, float(ground_reach_margin_px))
         self._on_finished = on_finished
+        self._on_catch = on_catch
         self._paw_anchor_frac = paw_anchor_frac
+        self._target_x_offset_px: float = float(target_x_offset_px)
+        self._pounce_stagger_delay_sec: float = max(0.0, float(pounce_stagger_delay_sec))
+        self._partner_pause_remaining_sec: float = 0.0
+        self._partner_yield_dir: float = 0.0
+        self._wand_mode: bool = bool(wand_mode)
+        self._continuous_mode: bool = bool(continuous_mode)
 
         self._phase: str = "idle"
         self._facing_right: bool = True
@@ -461,6 +473,104 @@ class MouseChaseController:
     @property
     def is_holding(self) -> bool:
         return self._phase == "holding"
+
+    @property
+    def is_crouching(self) -> bool:
+        return self._phase == "crouching"
+
+    @property
+    def is_pouncing(self) -> bool:
+        return self._phase == "pouncing"
+
+    @property
+    def is_airborne(self) -> bool:
+        return self._phase in ("pouncing", "falling") or (
+            self._phase == "holding" and self._caught_midair
+        )
+
+    @property
+    def target_x_offset_px(self) -> float:
+        return self._target_x_offset_px
+
+    @target_x_offset_px.setter
+    def target_x_offset_px(self, value: float) -> None:
+        self._target_x_offset_px = float(value)
+
+    @property
+    def pounce_stagger_delay_sec(self) -> float:
+        return self._pounce_stagger_delay_sec
+
+    @pounce_stagger_delay_sec.setter
+    def pounce_stagger_delay_sec(self, value: float) -> None:
+        self._pounce_stagger_delay_sec = max(0.0, float(value))
+
+    @property
+    def wand_mode(self) -> bool:
+        return self._wand_mode
+
+    @wand_mode.setter
+    def wand_mode(self, value: bool) -> None:
+        self._wand_mode = bool(value)
+
+    @property
+    def continuous_mode(self) -> bool:
+        return self._continuous_mode
+
+    @continuous_mode.setter
+    def continuous_mode(self, value: bool) -> None:
+        self._continuous_mode = bool(value)
+
+    @property
+    def on_catch(self) -> Callable[[float, float], None] | None:
+        return self._on_catch
+
+    @on_catch.setter
+    def on_catch(self, callback: Callable[[float, float], None] | None) -> None:
+        self._on_catch = callback
+
+    def get_cat_rect(self) -> tuple[float, float, int, int]:
+        """Return ``(x, y, width, height)`` of the underlying pet window."""
+        return self._get_window_rect()
+
+    def inject_pounce_stagger(self, delay_sec: float) -> None:
+        """Delay this cat's next pounce launch by at least ``delay_sec`` seconds."""
+        d = max(0.0, float(delay_sec))
+        if d > self._pounce_stagger_delay_sec:
+            self._pounce_stagger_delay_sec = d
+
+    def react_to_partner_catch(
+        self,
+        pause_sec: float = 0.45,
+        *,
+        yield_away_from_x: float | None = None,
+        now: float | None = None,
+    ) -> None:
+        """Briefly pause and yield when a partner cat catches the target."""
+        if not self.is_active:
+            return
+        dur = max(0.0, float(pause_sec))
+        if dur <= 0.0:
+            return
+        self._partner_pause_remaining_sec = max(self._partner_pause_remaining_sec, dur)
+        current_time = self._now(now)
+        self._pounce_cooldown_until = max(self._pounce_cooldown_until, current_time + dur)
+
+        if self._phase == "crouching":
+            self._phase = "chasing"
+            self._crouch_started_at = None
+            self._crouch_progress = 0.0
+            self._pounce_aim_pos = None
+            self._set_window_state("stand")
+            self._request_repaint()
+        elif self._phase == "chasing":
+            self._set_window_state("stand")
+
+        if yield_away_from_x is not None:
+            wx, _wy, ww, _wh = self._get_window_rect()
+            center_x = wx + ww * 0.5
+            self._partner_yield_dir = -1.0 if center_x <= float(yield_away_from_x) else 1.0
+        else:
+            self._partner_yield_dir = 0.0
 
     @property
     def facing_right(self) -> bool:
@@ -768,6 +878,8 @@ class MouseChaseController:
                 painter.drawPath(drop)
                 painter.restore()
             return
+        if self._wand_mode:
+            return
         local_pos = self.local_catch_pos()
         if local_pos is None:
             return
@@ -817,6 +929,8 @@ class MouseChaseController:
         self._pounce_total_flight_sec = 0.55
         self._caught_global_pos = None
         self._last_exit_reason = None
+        self._partner_pause_remaining_sec = 0.0
+        self._partner_yield_dir = 0.0
         self._pause_autonomous()
         self._request_repaint()
         return True
@@ -840,18 +954,22 @@ class MouseChaseController:
 
         self._set_window_state("stand")
         self._pause_autonomous()
-        self._apply_blank_cursor()
 
         hold_acquired = False
-        if self._enable_real_cursor_hold and self._cursor_hold is not None and window_is_foreground:
-            hold_acquired = self._cursor_hold.acquire_at(
-                round(cx),
-                round(cy),
-                screen_geom=screen_geom if screen_geom is not None else avail_rect,
-                dpr=screen_dpr,
-                native_origin=native_origin,
-                window_is_foreground=window_is_foreground,
-            )
+        if not self._wand_mode:
+            self._apply_blank_cursor()
+            if self._enable_real_cursor_hold and self._cursor_hold is not None and window_is_foreground:
+                hold_acquired = self._cursor_hold.acquire_at(
+                    round(cx),
+                    round(cy),
+                    screen_geom=screen_geom if screen_geom is not None else avail_rect,
+                    dpr=screen_dpr,
+                    native_origin=native_origin,
+                    window_is_foreground=window_is_foreground,
+                )
+
+        if self._on_catch is not None:
+            self._on_catch(cx, cy)
 
         self._request_repaint()
         return hold_acquired
@@ -927,6 +1045,23 @@ class MouseChaseController:
                         "catches_count": self._catches_count,
                         "facing_right": self._facing_right,
                     }
+                if self._continuous_mode:
+                    if self._cursor_hold is not None:
+                        self._cursor_hold.release()
+                    self._restore_cursor()
+                    self._caught_global_pos = None
+                    self._hold_started_at = None
+                    self._phase = "chasing"
+                    self._pounce_cooldown_until = current_time + DEFAULT_POUNCE_COOLDOWN_SEC
+                    self._set_window_state("stand")
+                    self._pause_autonomous()
+                    self._request_repaint()
+                    return {
+                        "phase": "chasing",
+                        "action": "caught_completed",
+                        "catches_count": self._catches_count,
+                        "facing_right": self._facing_right,
+                    }
                 self.release("caught_completed")
                 return {
                     "phase": "idle",
@@ -952,6 +1087,20 @@ class MouseChaseController:
             self._pounce_vy += gravity * safe_dt
             if next_y >= ground_y:
                 self._set_window_position(wx, ground_y)
+                if self._continuous_mode:
+                    self._pounce_vy = 0.0
+                    self._pounce_ground_y = None
+                    self._phase = "chasing"
+                    self._pounce_cooldown_until = current_time + DEFAULT_POUNCE_COOLDOWN_SEC
+                    self._set_window_state("stand")
+                    self._pause_autonomous()
+                    self._request_repaint()
+                    return {
+                        "phase": "chasing",
+                        "action": "caught_completed",
+                        "catches_count": self._catches_count,
+                        "facing_right": self._facing_right,
+                    }
                 self.release("caught_completed")
                 return {
                     "phase": "idle",
@@ -1022,6 +1171,11 @@ class MouseChaseController:
             }
 
         if self._phase == "crouching":
+            safe_dt_crouch = max(0.0, min(0.1, float(dt)))
+            if self._pounce_stagger_delay_sec > 0.0:
+                self._pounce_stagger_delay_sec = max(0.0, self._pounce_stagger_delay_sec - safe_dt_crouch)
+                if self._crouch_started_at is not None:
+                    self._crouch_started_at += safe_dt_crouch
             crouch_start = self._crouch_started_at if self._crouch_started_at is not None else current_time
             elapsed = max(0.0, current_time - crouch_start)
             self._crouch_progress = min(1.0, elapsed / DEFAULT_CROUCH_DURATION_SEC)
@@ -1034,7 +1188,7 @@ class MouseChaseController:
             self._set_window_state(crouch_pose)
             self._pause_autonomous()
 
-            if elapsed >= DEFAULT_CROUCH_DURATION_SEC:
+            if elapsed >= DEFAULT_CROUCH_DURATION_SEC and self._pounce_stagger_delay_sec <= 0.0:
                 aim_x, aim_y = self._pounce_aim_pos
                 paw_x, paw_y = compute_paw_tip_screen_pos(
                     wx,
@@ -1198,6 +1352,34 @@ class MouseChaseController:
             }
 
         # Phase == "chasing"
+        safe_dt_chase = max(0.0, min(0.1, float(dt)))
+        if self._pounce_stagger_delay_sec > 0.0:
+            self._pounce_stagger_delay_sec = max(0.0, self._pounce_stagger_delay_sec - safe_dt_chase)
+
+        if self._partner_pause_remaining_sec > 0.0:
+            self._partner_pause_remaining_sec = max(0.0, self._partner_pause_remaining_sec - safe_dt_chase)
+            if abs(cx - center_x) > 1.0:
+                self._facing_right = cx >= center_x
+            new_x = wx
+            pose = "stand"
+            if self._partner_yield_dir != 0.0 and abs(center_x - cx) < ww * 0.85:
+                yield_step = self._chase_speed_px_per_sec * 0.55 * safe_dt_chase
+                new_x = max(min_x, min(max_x, wx + self._partner_yield_dir * yield_step))
+                if abs(new_x - wx) > 0.5:
+                    pose = "walk_right" if new_x > wx else "walk_left"
+            self._set_window_state(pose)
+            self._pause_autonomous()
+            self._set_window_position(new_x, ground_y)
+            return {
+                "phase": "chasing",
+                "action": "partner_pause",
+                "state": pose,
+                "x": new_x,
+                "y": ground_y,
+                "pause_remaining_sec": self._partner_pause_remaining_sec,
+                "facing_right": self._facing_right,
+            }
+
         in_reach = cursor_is_in_ground_reach(
             cy, wy, wh, margin_above_px=self._ground_reach_margin_px
         )
@@ -1205,7 +1387,7 @@ class MouseChaseController:
         paw_right_x = wx + ww * fx_right
         paw_left_x = wx + ww * (1.0 - fx_right)
 
-        if not in_reach:
+        if not in_reach or abs(self._target_x_offset_px) > 1e-3:
             if abs(cx - center_x) > 1.0:
                 self._facing_right = cx >= center_x
         elif cx >= paw_right_x:
@@ -1250,7 +1432,14 @@ class MouseChaseController:
             }
 
         if in_reach:
-            dx_paw = cx - paw_pos[0]
+            if abs(self._target_x_offset_px) > 1e-3:
+                flank_center = max(
+                    min_x + ww * 0.5,
+                    min(max_x + ww * 0.5, cx + self._target_x_offset_px),
+                )
+                dx_paw = flank_center - center_x
+            else:
+                dx_paw = cx - paw_pos[0]
 
             if abs(dx_paw) <= 1.5:
                 self._set_window_state("stand")
@@ -1325,10 +1514,26 @@ class MouseChaseController:
 
         # Cursor is above ground reach: stalk horizontally into launch zone, then crouch & pounce!
         launch_horiz = max(ww * DEFAULT_POUNCE_LAUNCH_HORIZ_FACTOR, min(220.0, wh * 1.20))
-        dx_center = cx - center_x
-        if abs(dx_center) > launch_horiz:
+        if abs(self._target_x_offset_px) > 1e-3:
+            stalk_target_x = max(
+                min_x + ww * 0.5,
+                min(max_x + ww * 0.5, cx + self._target_x_offset_px),
+            )
+            dx_stalk = stalk_target_x - center_x
+            flank_tol = max(12.0, ww * 0.25)
+            needs_stalk = abs(dx_stalk) > flank_tol or abs(cx - center_x) > launch_horiz
+            dx_center = dx_stalk if abs(dx_stalk) > flank_tol else (cx - center_x)
+        else:
+            dx_center = cx - center_x
+            needs_stalk = abs(dx_center) > launch_horiz
+
+        if needs_stalk:
             walk_state = "walk_right" if dx_center > 0 else "walk_left"
-            step_mag = min(abs(dx_center) - launch_horiz * 0.7, self._chase_speed_px_per_sec * 1.15 * max(0.0, float(dt)))
+            if abs(self._target_x_offset_px) > 1e-3:
+                step_cap = abs(dx_center)
+            else:
+                step_cap = max(0.0, abs(dx_center) - launch_horiz * 0.7)
+            step_mag = min(step_cap, self._chase_speed_px_per_sec * 1.15 * max(0.0, float(dt)))
             new_x = max(min_x, min(max_x, wx + math.copysign(max(0.0, step_mag), dx_center)))
             self._set_window_state(walk_state)
             self._pause_autonomous()
@@ -1345,7 +1550,7 @@ class MouseChaseController:
                 "facing_right": self._facing_right,
             }
 
-        if current_time >= self._pounce_cooldown_until:
+        if current_time >= self._pounce_cooldown_until and self._pounce_stagger_delay_sec <= 0.0:
             self._phase = "crouching"
             self._crouch_started_at = current_time
             self._crouch_progress = 0.0
@@ -1371,13 +1576,14 @@ class MouseChaseController:
         self._pause_autonomous()
         return {
             "phase": "chasing",
-            "action": "waiting",
+            "action": "waiting_stagger" if self._pounce_stagger_delay_sec > 0.0 else "waiting",
             "state": "stand",
             "x": wx,
             "y": ground_y,
             "paw_pos": paw_pos,
             "distance": dist,
             "hit_radius": hit_radius,
+            "stagger_remaining_sec": self._pounce_stagger_delay_sec,
             "facing_right": self._facing_right,
         }
 
@@ -1413,6 +1619,9 @@ class MouseChaseController:
         self._active_pounce_style = ""
         self._pounce_elapsed_sec = 0.0
         self._pounce_total_flight_sec = 0.55
+        self._pounce_stagger_delay_sec = 0.0
+        self._partner_pause_remaining_sec = 0.0
+        self._partner_yield_dir = 0.0
         self._caught_global_pos = None
         self._last_exit_reason = str(reason)
 
@@ -1471,3 +1680,247 @@ class MouseChaseController:
     def should_swallow_mouse_event(self) -> bool:
         """Return True while holding so clicks are not forwarded to apps underneath."""
         return self.is_holding
+
+
+class DualMouseChaseCoordinator:
+    """Pure-logic coordinator for simultaneous multi-cat desktop chase & pounce.
+
+    Assigns non-crossing left/right flanking offsets (default ``±0.55 * cat_w``),
+    injects staggered pounce delays (default ``0.28~0.42s``) whenever one cat
+    crouches or leaps so cats do not overlap in mid-air, and pauses/yields the
+    partner cat briefly when either cat catches the target.
+    """
+
+    DEFAULT_FLANK_OFFSET_RATIO = 0.55
+    DEFAULT_STAGGER_RANGE_SEC = (0.28, 0.42)
+    DEFAULT_PARTNER_CATCH_PAUSE_SEC = 0.45
+
+    def __init__(
+        self,
+        controllers: dict[str, MouseChaseController]
+        | Sequence[tuple[str, MouseChaseController]]
+        | None = None,
+        *,
+        flank_offset_ratio: float = DEFAULT_FLANK_OFFSET_RATIO,
+        stagger_range_sec: tuple[float, float] = DEFAULT_STAGGER_RANGE_SEC,
+        partner_catch_pause_sec: float = DEFAULT_PARTNER_CATCH_PAUSE_SEC,
+        avail_rect: tuple[int, int, int, int] = (0, 0, 1920, 1040),
+        rng: random.Random | None = None,
+        on_catch: Callable[[str, float, float], None] | None = None,
+    ) -> None:
+        self._controllers: dict[str, MouseChaseController] = {}
+        if controllers is not None:
+            items = controllers.items() if isinstance(controllers, dict) else controllers
+            for pet_id, ctrl in items:
+                self._controllers[str(pet_id)] = ctrl
+
+        self._flank_offset_ratio = max(0.0, float(flank_offset_ratio))
+        lo, hi = float(stagger_range_sec[0]), float(stagger_range_sec[1])
+        self._stagger_min_sec = max(0.0, min(lo, hi))
+        self._stagger_max_sec = max(self._stagger_min_sec, max(lo, hi))
+        self._partner_catch_pause_sec = max(0.0, float(partner_catch_pause_sec))
+        self._default_avail_rect = avail_rect
+        self._rng = rng if rng is not None else random.Random()
+        self._on_catch = on_catch
+        self._prev_phases: dict[str, str] = {}
+        self._prev_catches: dict[str, int] = {
+            pid: ctrl.catches_count for pid, ctrl in self._controllers.items()
+        }
+
+    @property
+    def pet_ids(self) -> list[str]:
+        return list(self._controllers.keys())
+
+    @property
+    def is_active(self) -> bool:
+        return any(ctrl.is_active for ctrl in self._controllers.values())
+
+    def add_pet(self, pet_id: str, controller: MouseChaseController) -> None:
+        pid = str(pet_id)
+        self._controllers[pid] = controller
+        self._prev_catches[pid] = controller.catches_count
+        self._prev_phases[pid] = controller.phase
+
+    def remove_pet(self, pet_id: str) -> None:
+        pid = str(pet_id)
+        ctrl = self._controllers.pop(pid, None)
+        if ctrl is not None:
+            ctrl.target_x_offset_px = 0.0
+            ctrl.pounce_stagger_delay_sec = 0.0
+        self._prev_catches.pop(pid, None)
+        self._prev_phases.pop(pid, None)
+
+    def _draw_stagger_sec(self) -> float:
+        if self._stagger_max_sec <= self._stagger_min_sec:
+            return self._stagger_min_sec
+        return self._rng.uniform(self._stagger_min_sec, self._stagger_max_sec)
+
+    def on_cat_caught(
+        self,
+        pet_id: str,
+        *,
+        catch_x: float | None = None,
+        catch_y: float | None = None,
+        now: float | None = None,
+    ) -> None:
+        """Notify coordinator that ``pet_id`` caught the target; partner cats pause & yield."""
+        catcher = self._controllers.get(str(pet_id))
+        cx = catch_x
+        cy = catch_y
+        if catcher is not None and (cx is None or cy is None):
+            pos = catcher.caught_global_pos
+            if pos is not None:
+                cx = pos[0] if cx is None else cx
+                cy = pos[1] if cy is None else cy
+
+        for other_id, other_ctrl in self._controllers.items():
+            if other_id == str(pet_id) or not other_ctrl.is_active:
+                continue
+            other_ctrl.react_to_partner_catch(
+                self._partner_catch_pause_sec,
+                yield_away_from_x=cx,
+                now=now,
+            )
+
+        if self._on_catch is not None and cx is not None and cy is not None:
+            self._on_catch(str(pet_id), float(cx), float(cy))
+
+    def _assign_flank_offsets(
+        self,
+        active_items: list[tuple[str, MouseChaseController]],
+        cursor_x: float,
+        cursor_y: float,
+        avail_rect: tuple[int, int, int, int],
+        avail_rects: dict[str, tuple[int, int, int, int]] | None = None,
+    ) -> None:
+        if len(active_items) <= 1:
+            for _pid, ctrl in active_items:
+                ctrl.target_x_offset_px = 0.0
+            return
+
+        rects = {pid: ctrl.get_cat_rect() for pid, ctrl in active_items}
+        centers = {pid: r[0] + r[2] * 0.5 for pid, r in rects.items()}
+        order_index = {pid: idx for idx, (pid, _ctrl) in enumerate(active_items)}
+
+        # Sort left-to-right by current center X so cats never cross over unnecessarily.
+        sorted_ids = sorted(
+            (pid for pid, _ in active_items),
+            key=lambda pid: (centers[pid], order_index[pid]),
+        )
+
+        # Check whether cursor is in ground reach (always measured from floor ground_y, not airborne y).
+        def _is_ground_target(pid: str) -> bool:
+            rect = avail_rects[pid] if avail_rects is not None and pid in avail_rects else avail_rect
+            ground_y = float(rect[1] + rect[3] - rects[pid][3])
+            return cursor_is_in_ground_reach(cursor_y, ground_y, rects[pid][3])
+
+        any_in_ground = any(_is_ground_target(pid) for pid in sorted_ids)
+
+        if not any_in_ground:
+            # High target: assign symmetric left/right flanking offsets for opposing leap arcs.
+            mid = (len(sorted_ids) - 1) * 0.5
+            for idx, pid in enumerate(sorted_ids):
+                ctrl = self._controllers[pid]
+                cat_w = float(rects[pid][2])
+                sign = -1.0 if idx < mid else (1.0 if idx > mid else 0.0)
+                ctrl.target_x_offset_px = sign * self._flank_offset_ratio * cat_w
+        else:
+            # Ground target: closest cat strikes directly (offset 0), others flank cleanly.
+            closest_pid = min(
+                sorted_ids,
+                key=lambda pid: (abs(centers[pid] - cursor_x), order_index[pid]),
+            )
+            mid = (len(sorted_ids) - 1) * 0.5
+            for idx, pid in enumerate(sorted_ids):
+                ctrl = self._controllers[pid]
+                if pid == closest_pid:
+                    ctrl.target_x_offset_px = 0.0
+                else:
+                    cat_w = float(rects[pid][2])
+                    sign = -1.0 if idx < mid else 1.0
+                    ctrl.target_x_offset_px = sign * self._flank_offset_ratio * cat_w
+
+    def step(
+        self,
+        cursor_x: float,
+        cursor_y: float,
+        dt: float,
+        *,
+        avail_rect: tuple[int, int, int, int] | None = None,
+        avail_rects: dict[str, tuple[int, int, int, int]] | None = None,
+        screen_dpr: float = 1.0,
+        window_is_foreground: bool = True,
+        now: float | None = None,
+        screen_geom: tuple[int, int, int, int] | None = None,
+        native_origin: tuple[int, int] | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """Advance all active cats one tick with flank coordination and staggered pounces."""
+        cx, cy = float(cursor_x), float(cursor_y)
+        active_items = [
+            (pid, ctrl) for pid, ctrl in self._controllers.items() if ctrl.is_active
+        ]
+        if not active_items:
+            return {}
+
+        effective_rect = avail_rect if avail_rect is not None else self._default_avail_rect
+        self._assign_flank_offsets(active_items, cx, cy, effective_rect, avail_rects)
+
+        # Step closer cat first so it claims the lead pounce cleanly.
+        active_items.sort(
+            key=lambda item: abs((item[1].get_cat_rect()[0] + item[1].get_cat_rect()[2] * 0.5) - cx)
+        )
+
+        results: dict[str, dict[str, Any]] = {}
+        caught_this_tick: list[tuple[str, float, float]] = []
+
+        for pid, ctrl in active_items:
+            prev_phase = self._prev_phases.get(pid, ctrl.phase)
+            prev_catches = self._prev_catches.get(pid, ctrl.catches_count)
+
+            rect = (
+                avail_rects[pid]
+                if avail_rects is not None and pid in avail_rects
+                else (avail_rect if avail_rect is not None else self._default_avail_rect)
+            )
+            res = ctrl.step(
+                dt,
+                (cx, cy),
+                avail_rect=rect,
+                screen_dpr=screen_dpr,
+                window_is_foreground=window_is_foreground,
+                now=now,
+                screen_geom=screen_geom,
+                native_origin=native_origin,
+            )
+            results[pid] = res
+
+            curr_phase = ctrl.phase
+            self._prev_phases[pid] = curr_phase
+
+            # Detect transition into crouching/pouncing -> stagger sibling cats!
+            entered_jump = curr_phase in ("crouching", "pouncing") and prev_phase not in (
+                "crouching",
+                "pouncing",
+            )
+            if entered_jump:
+                for other_id, other_ctrl in active_items:
+                    if other_id == pid or not other_ctrl.is_active:
+                        continue
+                    if (
+                        not other_ctrl.is_airborne
+                        and not other_ctrl.is_holding
+                        and not other_ctrl.is_crouching
+                        and other_ctrl.pounce_stagger_delay_sec <= 0.0
+                    ):
+                        other_ctrl.inject_pounce_stagger(self._draw_stagger_sec())
+
+            # Detect catch event on this tick
+            if ctrl.catches_count > prev_catches:
+                self._prev_catches[pid] = ctrl.catches_count
+                catch_pos = ctrl.caught_global_pos or (cx, cy)
+                caught_this_tick.append((pid, float(catch_pos[0]), float(catch_pos[1])))
+
+        for pid, catch_x, catch_y in caught_this_tick:
+            self.on_cat_caught(pid, catch_x=catch_x, catch_y=catch_y, now=now)
+
+        return results

@@ -91,7 +91,69 @@ class TouchChaseEngine(
     private var pounceElapsedSec: Float = 0f
     private var pounceTotalFlightSec: Float = 0.55f
 
+    // Multi-cat coordination fields (default 0f preserves 100% backward compatibility)
+    var targetXOffsetPx: Float = 0f
+    var pounceDelayRemainingSec: Float = 0f
+    private var partnerPauseRemainingSec: Float = 0f
+    private var partnerYieldDir: Float = 0f
+
     private val hearts = ArrayList<HeartParticle>()
+
+    val currentPhase: TouchChasePhase
+        get() = phase
+
+    val isAirborne: Boolean
+        get() = phase == TouchChasePhase.POUNCING ||
+            phase == TouchChasePhase.FALLING ||
+            (phase == TouchChasePhase.HOLDING && caughtMidAir)
+
+    val isCrouching: Boolean
+        get() = phase == TouchChasePhase.CROUCHING
+
+    val isPouncing: Boolean
+        get() = phase == TouchChasePhase.POUNCING
+
+    val currentCatX: Float
+        get() = catX
+
+    val currentCatWidth: Float
+        get() = catWidth
+
+    val currentCatHeight: Float
+        get() = catHeight
+
+    val currentCatchCount: Int
+        get() = catchCount
+
+    fun injectPounceDelay(delaySec: Float) {
+        val d = delaySec.coerceAtLeast(0f)
+        if (d > pounceDelayRemainingSec) {
+            pounceDelayRemainingSec = d
+        }
+    }
+
+    fun reactToPartnerCatch(pauseSec: Float = 0.45f, catchX: Float? = null) {
+        val dur = pauseSec.coerceAtLeast(0f)
+        if (dur <= 0f) return
+        partnerPauseRemainingSec = maxOf(partnerPauseRemainingSec, dur)
+        pounceCooldownSec = maxOf(pounceCooldownSec, dur)
+        if (phase == TouchChasePhase.CROUCHING) {
+            phase = TouchChasePhase.CHASING
+            crouchElapsedSec = 0f
+            aimX = null
+            aimY = null
+            poseState = "stand"
+        } else if (phase == TouchChasePhase.CHASING || phase == TouchChasePhase.WAITING) {
+            poseState = "stand"
+        }
+        if (catchX != null) {
+            val centerX = catX + catWidth * 0.5f
+            facingRight = catchX >= centerX
+            partnerYieldDir = if (centerX <= catchX) -1f else 1f
+        } else {
+            partnerYieldDir = 0f
+        }
+    }
 
     val hitRadiusPx: Float
         get() = HIT_RADIUS_DP * density.coerceAtLeast(1f)
@@ -293,6 +355,9 @@ class TouchChaseEngine(
         activePounceStyle = ""
         pounceElapsedSec = 0f
         pounceTotalFlightSec = 0.55f
+        pounceDelayRemainingSec = 0f
+        partnerPauseRemainingSec = 0f
+        partnerYieldDir = 0f
         currentCatY = groundCatY
         phase = TouchChasePhase.IDLE
         poseState = "stand"
@@ -307,6 +372,12 @@ class TouchChaseEngine(
         }
         if (pounceCooldownSec > 0f) {
             pounceCooldownSec = (pounceCooldownSec - safeDt).coerceAtLeast(0f)
+        }
+        if (pounceDelayRemainingSec > 0f) {
+            pounceDelayRemainingSec = (pounceDelayRemainingSec - safeDt).coerceAtLeast(0f)
+        }
+        if (partnerPauseRemainingSec > 0f) {
+            partnerPauseRemainingSec = (partnerPauseRemainingSec - safeDt).coerceAtLeast(0f)
         }
 
         // Update floating heart particles.
@@ -377,9 +448,11 @@ class TouchChaseEngine(
                 if (!fingerDown) {
                     cancelActiveInteraction()
                 } else {
-                    crouchElapsedSec += safeDt
+                    if (pounceDelayRemainingSec <= 0f) {
+                        crouchElapsedSec += safeDt
+                    }
                     poseState = if (isDirectionalPounceStyle()) pouncePoseState() else "stand"
-                    if (crouchElapsedSec >= CROUCH_DURATION_SEC) {
+                    if (crouchElapsedSec >= CROUCH_DURATION_SEC && pounceDelayRemainingSec <= 0f) {
                         launchPounce()
                     }
                 }
@@ -463,9 +536,29 @@ class TouchChaseEngine(
                 val ty = targetY
                 if (!fingerDown || tx == null || ty == null) {
                     cancelActiveInteraction()
+                } else if (partnerPauseRemainingSec > 0f) {
+                    currentCatY = groundCatY
+                    val centerX = catX + catWidth * 0.5f
+                    facingRight = tx >= centerX
+                    if (partnerYieldDir != 0f && abs(centerX - tx) < catWidth * 0.85f) {
+                        val yieldStep = CHASE_SPEED_DP_PER_SEC * 0.55f * density.coerceAtLeast(1f) * safeDt
+                        val nextX = (catX + partnerYieldDir * yieldStep).coerceIn(0f, maxX)
+                        poseState = if (abs(nextX - catX) > 0.5f) {
+                            if (nextX > catX) "walk_right" else "walk_left"
+                        } else {
+                            "stand"
+                        }
+                        catX = nextX
+                    } else {
+                        poseState = "stand"
+                    }
                 } else {
                     currentCatY = groundCatY
-                    val desiredCatX = if (tx >= catX + catWidth * 0.5f) {
+                    val hasFlankOffset = abs(targetXOffsetPx) > 1e-3f
+                    val approachX = (tx + targetXOffsetPx).coerceIn(0f, arenaWidth)
+                    val desiredCatX = if (hasFlankOffset) {
+                        (approachX - catWidth * 0.5f).coerceIn(0f, maxX)
+                    } else if (tx >= catX + catWidth * 0.5f) {
                         tx - catWidth * 0.74f
                     } else {
                         tx - catWidth * 0.26f
@@ -552,7 +645,7 @@ class TouchChaseEngine(
         val dist2d = hypot((pawX - tx).toDouble(), (pawY - ty).toDouble()).toFloat()
 
         // True 2D Euclidean paw-tip-to-target hit test on the ground.
-        if (dist2d <= hitRadiusPx) {
+        if (partnerPauseRemainingSec <= 0f && dist2d <= hitRadiusPx) {
             phase = TouchChasePhase.HOLDING
             poseState = "stand"
             holdX = tx
@@ -566,7 +659,15 @@ class TouchChaseEngine(
         if (ty < reachTopY) {
             val catCenterX = catX + catWidth * 0.5f
             val launchHoriz = maxOf(catWidth * POUNCE_LAUNCH_HORIZ_FACTOR, minOf(140f * density, catHeight * 1.20f))
-            if (abs(tx - catCenterX) <= launchHoriz && pounceCooldownSec <= 0f) {
+            val hasFlankOffset = abs(targetXOffsetPx) > 1e-3f
+            val approachX = (tx + targetXOffsetPx).coerceIn(catWidth * 0.5f, (arenaWidth - catWidth * 0.5f).coerceAtLeast(catWidth * 0.5f))
+            val inFlankReadyZone = if (hasFlankOffset) {
+                abs(tx - catCenterX) <= launchHoriz &&
+                    abs(approachX - catCenterX) <= maxOf(catWidth * 0.45f, launchHoriz * 0.65f)
+            } else {
+                abs(tx - catCenterX) <= launchHoriz
+            }
+            if (inFlankReadyZone && pounceCooldownSec <= 0f && pounceDelayRemainingSec <= 0f && partnerPauseRemainingSec <= 0f) {
                 choosePounceStyle(abs(tx - catCenterX), (groundCatY + catHeight * 0.5f - ty).coerceAtLeast(1f))
                 phase = TouchChasePhase.CROUCHING
                 poseState = if (isDirectionalPounceStyle()) pouncePoseState() else "stand"
@@ -576,10 +677,22 @@ class TouchChaseEngine(
                 return
             }
             phase = TouchChasePhase.CHASING
-            poseState = if (tx > catCenterX) "walk_right" else "walk_left"
+            val desiredCenter = if (hasFlankOffset) approachX else tx
+            poseState = when {
+                partnerPauseRemainingSec > 0f || pounceDelayRemainingSec > 0f && abs(desiredCenter - catCenterX) <= 6f -> "stand"
+                desiredCenter > catCenterX + 4f -> "walk_right"
+                desiredCenter < catCenterX - 4f -> "walk_left"
+                else -> "stand"
+            }
         } else {
             phase = TouchChasePhase.CHASING
-            poseState = if (facingRight) "walk_right" else "walk_left"
+            poseState = if (partnerPauseRemainingSec > 0f) {
+                "stand"
+            } else if (facingRight) {
+                "walk_right"
+            } else {
+                "walk_left"
+            }
         }
     }
 

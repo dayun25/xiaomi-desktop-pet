@@ -55,7 +55,7 @@
         0
       ],
       "move_vx": -45.0,
-      "display_scale": 1.16
+      "display_scale": 1.04
     },
     "walk_right": {
       "label": "向右散步",
@@ -82,7 +82,7 @@
         0
       ],
       "move_vx": 45.0,
-      "display_scale": 1.16
+      "display_scale": 1.04
     },
     "patpat": {
       "label": "摸头享受",
@@ -105,7 +105,8 @@
         0,
         0
       ],
-      "move_vx": 0.0
+      "move_vx": 0.0,
+      "display_scale": 1.06
     },
     "sleep": {
       "label": "打盹",
@@ -163,7 +164,7 @@
         0
       ],
       "move_vx": 0.0,
-      "display_scale": 0.83
+      "display_scale": 0.93
     },
     "feed": {
       "label": "干饭",
@@ -202,7 +203,7 @@
         0
       ],
       "move_vx": 0.0,
-      "display_scale": 0.9
+      "display_scale": 0.84
     },
     "easter_sploot": {
       "label": "地板摊平",
@@ -221,7 +222,7 @@
         6
       ],
       "move_vx": 0.0,
-      "display_scale": 1.08
+      "display_scale": 1.15
     },
     "easter_belly": {
       "label": "翻肚皮",
@@ -278,7 +279,7 @@
         0
       ],
       "move_vx": 0.0,
-      "display_scale": 0.78
+      "display_scale": 0.72
     },
     "edge_peek_left": {
       "label": "右侧扒边探头",
@@ -299,7 +300,7 @@
         0
       ],
       "move_vx": 0.0,
-      "display_scale": 0.78
+      "display_scale": 0.72
     },
     "beg": {
       "label": "守嘴讨吃",
@@ -320,7 +321,7 @@
         0
       ],
       "move_vx": 0.0,
-      "display_scale": 1.0
+      "display_scale": 0.94
     },
     "groom": {
       "label": "舔毛洗脸",
@@ -341,7 +342,7 @@
         0
       ],
       "move_vx": 0.0,
-      "display_scale": 1.0
+      "display_scale": 0.96
     },
     "play_fight": {
       "label": "打闹扑腾",
@@ -362,7 +363,7 @@
         0
       ],
       "move_vx": 0.0,
-      "display_scale": 1.0
+      "display_scale": 0.92
     },
     "pounce_leap_right": {
       "label": "向右侧面飞扑",
@@ -384,7 +385,7 @@
         0
       ],
       "move_vx": 0.0,
-      "display_scale": 1.16
+      "display_scale": 1.05
     },
     "pounce_leap_left": {
       "label": "向左侧面飞扑",
@@ -406,7 +407,7 @@
         0
       ],
       "move_vx": 0.0,
-      "display_scale": 1.16
+      "display_scale": 1.05
     },
     "pounce_reach_right": {
       "label": "向右高空捞爪扑",
@@ -428,7 +429,7 @@
         0
       ],
       "move_vx": 0.0,
-      "display_scale": 1.16
+      "display_scale": 1.06
     },
     "pounce_reach_left": {
       "label": "向左高空捞爪扑",
@@ -450,7 +451,7 @@
         0
       ],
       "move_vx": 0.0,
-      "display_scale": 1.16
+      "display_scale": 1.06
     }
   }
 }

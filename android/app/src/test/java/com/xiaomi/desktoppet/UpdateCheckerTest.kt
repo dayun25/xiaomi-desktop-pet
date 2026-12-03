@@ -255,7 +255,37 @@ class UpdateCheckerTest {
             assertTrue(outApk.isFile)
             assertEquals(payload.size.toLong(), outApk.length())
 
+            // Fast-path cache reuse: calling again with same verified APK makes zero network calls
+            var reusedNetworkCalls = 0
+            val reusedApk = UpdateChecker.downloadApkToFile(
+                release = release,
+                updatesDir = tempDir,
+                streamDownloader = { _, _, _, _, _ -> reusedNetworkCalls += 1 },
+            )
+            assertEquals(0, reusedNetworkCalls)
+            assertEquals(outApk.absolutePath, reusedApk.absolutePath)
+
+            // Partial tmp file from a timeout is preserved for Range resume across fallback URLs
+            outApk.delete()
+            val half = payload.size / 2
+            var resumeStartOffset = -1L
+            val resumedApk = UpdateChecker.downloadApkToFile(
+                release = release,
+                updatesDir = tempDir,
+                streamDownloader = { url, dest, _, _, _ ->
+                    if (url.contains("pages.example")) {
+                        dest.writeBytes(payload.copyOfRange(0, half))
+                        throw IOException("Read timed out")
+                    }
+                    resumeStartOffset = dest.length()
+                    dest.appendBytes(payload.copyOfRange(half, payload.size))
+                },
+            )
+            assertEquals(half.toLong(), resumeStartOffset)
+            assertEquals(payload.size.toLong(), resumedApk.length())
+
             // SHA-256 mismatch must throw
+            resumedApk.delete()
             var shaFailed = false
             try {
                 UpdateChecker.downloadApkToFile(

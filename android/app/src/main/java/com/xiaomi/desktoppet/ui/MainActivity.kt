@@ -1111,6 +1111,9 @@ class MainActivity : AppCompatActivity() {
         Thread(
             {
                 var lastUiUpdateMs = 0L
+                var speedWindowStartMs = System.currentTimeMillis()
+                var speedWindowStartBytes = -1L
+                var smoothedBps = 0.0
                 try {
                     val apkFile = UpdateChecker.downloadApkToFile(
                         release = release,
@@ -1118,8 +1121,24 @@ class MainActivity : AppCompatActivity() {
                         cancelled = cancelFlag,
                         onProgress = { downloaded, total ->
                             val now = System.currentTimeMillis()
-                            if (now - lastUiUpdateMs < 80L && downloaded < total) return@downloadApkToFile
+                            if (speedWindowStartBytes < 0L || downloaded < speedWindowStartBytes) {
+                                speedWindowStartBytes = downloaded
+                                speedWindowStartMs = now
+                            }
+                            val elapsedMs = now - speedWindowStartMs
+                            if (elapsedMs >= 500L) {
+                                val instBps = ((downloaded - speedWindowStartBytes) * 1000.0) / elapsedMs
+                                smoothedBps = if (smoothedBps <= 0.0) instBps else smoothedBps * 0.65 + instBps * 0.35
+                                speedWindowStartBytes = downloaded
+                                speedWindowStartMs = now
+                            }
+                            if (now - lastUiUpdateMs < 120L && downloaded < total) return@downloadApkToFile
                             lastUiUpdateMs = now
+                            val speedText = when {
+                                smoothedBps >= 1024.0 * 1024.0 -> String.format(" · %.1f MB/s", smoothedBps / (1024.0 * 1024.0))
+                                smoothedBps >= 1024.0 -> String.format(" · %.0f KB/s", smoothedBps / 1024.0)
+                                else -> ""
+                            }
                             runOnUiThread {
                                 if (isFinishing || isDestroyed) return@runOnUiThread
                                 val dlMb = downloaded / (1024.0 * 1024.0)
@@ -1128,10 +1147,10 @@ class MainActivity : AppCompatActivity() {
                                     val totMb = total / (1024.0 * 1024.0)
                                     pbUpdateDownload.isIndeterminate = false
                                     pbUpdateDownload.progress = pct
-                                    tvUpdateDownloadDetail.text = String.format("已下载 %.1f MB / %.1f MB (%d%%)", dlMb, totMb, pct)
+                                    tvUpdateDownloadDetail.text = String.format("已下载 %.1f MB / %.1f MB (%d%%)%s", dlMb, totMb, pct, speedText)
                                 } else {
                                     pbUpdateDownload.isIndeterminate = true
-                                    tvUpdateDownloadDetail.text = String.format("已下载 %.1f MB…", dlMb)
+                                    tvUpdateDownloadDetail.text = String.format("已下载 %.1f MB%s", dlMb, speedText)
                                 }
                             }
                         },

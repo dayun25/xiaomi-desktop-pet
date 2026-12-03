@@ -58,6 +58,9 @@ object UpdateChecker {
     const val AUTO_CHECK_INTERVAL_MS = 12L * 60L * 60L * 1000L
     const val DEFAULT_CONNECT_TIMEOUT_MS = 6_000
     const val DEFAULT_READ_TIMEOUT_MS = 7_000
+    const val DOWNLOAD_CONNECT_TIMEOUT_MS = 15_000
+    const val DOWNLOAD_READ_TIMEOUT_MS = 60_000
+    const val DOWNLOAD_RETRY_ATTEMPTS = 4
 
     private val VERSION_REGEX = Regex("^[vV]?\\s*(\\d+(?:\\.\\d+)*)")
     private val HEADING_PREFIX_REGEX = Regex("^#{1,6}\\s*")
@@ -367,17 +370,30 @@ object UpdateChecker {
         if (!updatesDir.exists()) {
             updatesDir.mkdirs()
         }
-        // Clean older cached APKs so cache stays small.
-        updatesDir.listFiles()?.forEach { existing ->
-            if (existing.isFile && (existing.name.endsWith(".apk") || existing.name.endsWith(".tmp"))) {
-                existing.delete()
-            }
-        }
-
         val rawName = File(release.assetName.ifBlank { "XiaoMi-Pet-v${release.version}-Android.apk" }).name
         val safeName = if (rawName.endsWith(".apk", ignoreCase = true)) rawName else "XiaoMi-Pet-v${release.version}-Android.apk"
         val destFile = File(updatesDir, safeName)
         val tmpFile = File(updatesDir, "$safeName.tmp")
+
+        // Clean older APKs / temp files belonging to other versions, but preserve current version's resumable .tmp!
+        updatesDir.listFiles()?.forEach { existing ->
+            if (existing.isFile &&
+                existing.name != safeName &&
+                existing.name != "$safeName.tmp" &&
+                (existing.name.endsWith(".apk") || existing.name.endsWith(".tmp"))
+            ) {
+                existing.delete()
+            }
+        }
+
+        // Fast path: if this exact version APK is already downloaded & SHA-256 verified, reuse it immediately!
+        if (destFile.isFile && destFile.length() > 0L &&
+            release.sha256.isNotBlank() &&
+            verifyFileSha256(destFile, release.sha256)
+        ) {
+            onProgress?.invoke(destFile.length(), destFile.length())
+            return destFile
+        }
 
         val urls = listOf(release.downloadUrl, release.fallbackDownloadUrl)
             .map { it.trim() }
@@ -388,29 +404,37 @@ object UpdateChecker {
         }
 
         val dl = streamDownloader ?: ::httpDownloadToFile
+        val maxAttemptsPerUrl = if (streamDownloader != null) 1 else DOWNLOAD_RETRY_ATTEMPTS
         var lastError: Exception? = null
-        for (url in urls) {
-            if (cancelled.get()) {
-                tmpFile.delete()
-                throw UpdateCancelledException()
-            }
-            try {
-                tmpFile.delete()
-                dl(url, tmpFile, release.sizeBytes, cancelled, onProgress)
-                lastError = null
-                break
-            } catch (exc: UpdateCancelledException) {
-                tmpFile.delete()
-                throw exc
-            } catch (exc: Exception) {
-                tmpFile.delete()
-                lastError = exc
+        outer@ for (url in urls) {
+            for (attempt in 1..maxAttemptsPerUrl) {
+                if (cancelled.get()) {
+                    tmpFile.delete()
+                    throw UpdateCancelledException()
+                }
+                try {
+                    dl(url, tmpFile, release.sizeBytes, cancelled, onProgress)
+                    lastError = null
+                    break@outer
+                } catch (exc: UpdateCancelledException) {
+                    tmpFile.delete()
+                    throw exc
+                } catch (exc: Exception) {
+                    lastError = exc
+                    // Keep partial tmpFile across retries so Range resume continues from last byte!
+                    if (attempt < maxAttemptsPerUrl && !cancelled.get()) {
+                        try {
+                            Thread.sleep(800L)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                    }
+                }
             }
         }
 
         if (lastError != null || !tmpFile.isFile || tmpFile.length() <= 0L) {
-            tmpFile.delete()
-            throw IllegalStateException("下载安装包失败：${lastError?.message ?: "网络异常"}")
+            throw IllegalStateException("下载安装包失败：${lastError?.message ?: "网络异常"}（再次点击可断点续传）")
         }
 
         if (!verifyFileSha256(tmpFile, release.sha256)) {
@@ -433,26 +457,55 @@ object UpdateChecker {
         cancelled: AtomicBoolean = AtomicBoolean(false),
         onProgress: ((downloadedBytes: Long, totalBytes: Long) -> Unit)? = null,
     ) {
+        var existingBytes = if (destFile.isFile) destFile.length() else 0L
+        if (expectedSize > 0L && existingBytes == expectedSize) {
+            onProgress?.invoke(existingBytes, expectedSize)
+            return
+        }
+        if (expectedSize > 0L && existingBytes > expectedSize) {
+            destFile.delete()
+            existingBytes = 0L
+        }
+
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
-            connectTimeout = 10_000
-            readTimeout = 25_000
+            connectTimeout = DOWNLOAD_CONNECT_TIMEOUT_MS
+            readTimeout = DOWNLOAD_READ_TIMEOUT_MS
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", "XiaoMi-Desktop-Pet-Android")
             setRequestProperty("Accept", "*/*")
+            if (existingBytes > 0L) {
+                setRequestProperty("Range", "bytes=$existingBytes-")
+            }
         }
         try {
             val code = conn.responseCode
+            if (code == 416 && existingBytes > 0L) {
+                if (expectedSize > 0L && existingBytes == expectedSize) {
+                    onProgress?.invoke(existingBytes, expectedSize)
+                    return
+                }
+                destFile.delete()
+                throw IllegalStateException("HTTP 416")
+            }
             if (code !in 200..299) {
                 throw IllegalStateException("HTTP $code")
             }
+            val resumed = code == HttpURLConnection.HTTP_PARTIAL && existingBytes > 0L
+            val startOffset = if (resumed) existingBytes else 0L
             val headerLen = conn.contentLengthLong
-            val total = if (headerLen > 0L) headerLen else expectedSize.coerceAtLeast(0L)
-            var downloaded = 0L
-            onProgress?.invoke(0L, total)
+            val totalFromRange = parseContentRangeTotal(conn.getHeaderField("Content-Range"))
+            val total = when {
+                totalFromRange > 0L -> totalFromRange
+                headerLen > 0L -> startOffset + headerLen
+                expectedSize > 0L -> expectedSize
+                else -> 0L
+            }
+            var downloaded = startOffset
+            onProgress?.invoke(downloaded, total)
             val buffer = ByteArray(32 * 1024)
             conn.inputStream.use { input ->
-                FileOutputStream(destFile).use { output ->
+                FileOutputStream(destFile, resumed).use { output ->
                     while (true) {
                         if (cancelled.get()) {
                             throw UpdateCancelledException()
@@ -469,9 +522,19 @@ object UpdateChecker {
             if (downloaded <= 0L) {
                 throw IllegalStateException("下载内容为空")
             }
+            if (total > 0L && downloaded < total) {
+                throw IllegalStateException("连接提前中断（已下载 $downloaded / $total 字节）")
+            }
         } finally {
             conn.disconnect()
         }
+    }
+
+    private fun parseContentRangeTotal(header: String?): Long {
+        if (header.isNullOrBlank()) return 0L
+        val slash = header.lastIndexOf('/')
+        if (slash < 0 || slash + 1 >= header.length) return 0L
+        return header.substring(slash + 1).trim().toLongOrNull() ?: 0L
     }
 
     private fun JSONObject.safeString(key: String): String {

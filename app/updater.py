@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -510,24 +511,47 @@ def _download_single_url(
     dest_path: Path,
     *,
     expected_size: int = 0,
-    timeout: float = 25.0,
+    timeout: float = 60.0,
     progress_cb: Callable[[int, int], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> None:
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": f"XiaoMi-Desktop-Pet/{APP_VERSION}",
-            "Accept": "*/*",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw_len = resp.headers.get("Content-Length")
-        total = int(raw_len) if raw_len and raw_len.isdigit() else max(0, int(expected_size))
-        downloaded = 0
+    existing = dest_path.stat().st_size if dest_path.is_file() else 0
+    if expected_size > 0 and existing == expected_size:
         if progress_cb is not None:
-            progress_cb(0, total)
-        with dest_path.open("wb") as out_fh:
+            progress_cb(existing, expected_size)
+        return
+    if expected_size > 0 and existing > expected_size:
+        dest_path.unlink(missing_ok=True)
+        existing = 0
+
+    headers = {
+        "User-Agent": f"XiaoMi-Desktop-Pet/{APP_VERSION}",
+        "Accept": "*/*",
+    }
+    if existing > 0:
+        headers["Range"] = f"bytes={existing}-"
+
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        status = getattr(resp, "status", 200)
+        resumed = (status == 206) and existing > 0
+        start_offset = existing if resumed else 0
+        raw_len = resp.headers.get("Content-Length")
+        content_range = resp.headers.get("Content-Range") or ""
+        total = 0
+        if "/" in content_range:
+            tail = content_range.rsplit("/", 1)[-1].strip()
+            if tail.isdigit():
+                total = int(tail)
+        if total <= 0 and raw_len and raw_len.isdigit():
+            total = start_offset + int(raw_len)
+        if total <= 0:
+            total = max(0, int(expected_size))
+        downloaded = start_offset
+        if progress_cb is not None:
+            progress_cb(downloaded, total)
+        mode = "ab" if resumed else "wb"
+        with dest_path.open(mode) as out_fh:
             while True:
                 if cancel_event is not None and cancel_event.is_set():
                     raise UpdateCancelledError("已取消下载更新")
@@ -540,18 +564,21 @@ def _download_single_url(
                     progress_cb(downloaded, total)
         if downloaded <= 0:
             raise UpdateError("下载到的安装包为空")
+        if total > 0 and downloaded < total:
+            raise UpdateError(f"连接提前中断（已下载 {downloaded} / {total} 字节）")
 
 
 def download_release_asset(
     release: ReleaseInfo,
     staging_dir: Path,
     *,
-    timeout: float = 25.0,
+    timeout: float = 60.0,
+    max_attempts_per_url: int = 4,
     progress_cb: Callable[[int, int], None] | None = None,
     cancel_event: threading.Event | None = None,
     downloader: Callable[..., None] | None = None,
 ) -> Path:
-    """Download the release zip into staging_dir (mirror first, fallback next) and verify SHA-256."""
+    """Download the release zip into staging_dir with Range resume, retries, mirror fallback & SHA-256."""
     staging_dir.mkdir(parents=True, exist_ok=True)
     safe_name = Path(release.asset_name or f"XiaoMi-Pet-v{release.version}.zip").name
     if not safe_name.lower().endswith(".zip"):
@@ -563,28 +590,36 @@ def download_release_asset(
         raise UpdateError("未找到可用的安装包下载地址")
 
     dl_fn = downloader if downloader is not None else _download_single_url
+    attempts = 1 if downloader is not None else max(1, int(max_attempts_per_url))
     last_exc: Exception | None = None
+    done = False
     for url in urls:
-        if cancel_event is not None and cancel_event.is_set():
-            raise UpdateCancelledError("已取消下载更新")
-        try:
-            dl_fn(
-                url,
-                zip_path,
-                expected_size=release.size_bytes,
-                timeout=timeout,
-                progress_cb=progress_cb,
-                cancel_event=cancel_event,
-            )
-            last_exc = None
+        for attempt in range(1, attempts + 1):
+            if cancel_event is not None and cancel_event.is_set():
+                zip_path.unlink(missing_ok=True)
+                raise UpdateCancelledError("已取消下载更新")
+            try:
+                dl_fn(
+                    url,
+                    zip_path,
+                    expected_size=release.size_bytes,
+                    timeout=timeout,
+                    progress_cb=progress_cb,
+                    cancel_event=cancel_event,
+                )
+                last_exc = None
+                done = True
+                break
+            except UpdateCancelledError:
+                zip_path.unlink(missing_ok=True)
+                raise
+            except Exception as exc:
+                last_exc = exc
+                logger.info("Download source %s attempt %d/%d failed: %s", url, attempt, attempts, exc)
+                if attempt < attempts and (cancel_event is None or not cancel_event.is_set()):
+                    time.sleep(0.8)
+        if done:
             break
-        except UpdateCancelledError:
-            zip_path.unlink(missing_ok=True)
-            raise
-        except Exception as exc:
-            zip_path.unlink(missing_ok=True)
-            last_exc = exc
-            logger.info("Download source %s failed: %s", url, exc)
 
     if last_exc is not None or not zip_path.is_file():
         raise UpdateError(f"下载更新包失败：{last_exc or '网络异常'}")

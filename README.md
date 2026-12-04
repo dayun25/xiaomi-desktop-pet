@@ -6,12 +6,12 @@
 
 👉 **[前往 Releases 下载页（查看全部历史版本）](https://github.com/dayun25/xiaomi-desktop-pet/releases)** · **[最新版直达（Latest）](https://github.com/dayun25/xiaomi-desktop-pet/releases/latest)**
 
-| 适用设备 | 最新版直链（`v1.4.4`） | 体积 | 首次启动 / 升级方式 |
+| 适用设备 | 最新版直链（`v1.4.5`） | 体积 | 首次启动 / 升级方式 |
 | :--- | :--- | :---: | :--- |
-| **Android 手机（双猫悬浮版）** | [XiaoMi-Pet-v1.4.4-Android.apk](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.4.4/XiaoMi-Pet-v1.4.4-Android.apk) | 17.2 MB | 直接安装（与历史版本同签名，可直接覆盖更新保留数据）→ 开启「悬浮窗权限」→ 显示猫咪；全新精简顶部三键一行 + 4 种不挡脸互动光效默认全开放 + 修复关闭互动后点击穿透失效 + 无变形影棚双猫合体 |
-| **Windows 电脑** | [XiaoMi-Pet-v1.4.4-Windows-x64.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.4.4/XiaoMi-Pet-v1.4.4-Windows-x64.zip) | 47.6 MB | 全部解压缩 → 双击 `小咪.exe`（管理中心精简重构、4 种互动光效与彩蛋/双猫点播默认全开放、无变形影棚双猫合体与大体型差共享陶瓷猫碗） |
-| **Mac（Apple M1–M4 芯片）** | [XiaoMi-Pet-v1.4.4-macOS-AppleSilicon.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.4.4/XiaoMi-Pet-v1.4.4-macOS-AppleSilicon.zip) | 41.5 MB | 首次解压后右键 `首次点我启动小咪.command` 点「打开」并拖入应用程序；后续升级直接应用内多源自动换源后台静默替换重启，免重复解除拦截 |
-| **Mac（Intel 芯片）** | [XiaoMi-Pet-v1.4.4-macOS-Intel.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.4.4/XiaoMi-Pet-v1.4.4-macOS-Intel.zip) | 44.2 MB | 同上 |
+| **Android 手机（双猫悬浮版）** | [XiaoMi-Pet-v1.4.5-Android.apk](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.4.5/XiaoMi-Pet-v1.4.5-Android.apk) | 17.3 MB | 直接安装（与历史版本同签名，可直接覆盖更新保留数据）→ 开启「悬浮窗权限」→ 显示猫咪；重制「抱团打闹 / 并排干饭」双猫体型比例（参考互相舔毛左大右小）+ 修正主面板互动按钮动作语义文案 |
+| **Windows 电脑** | [XiaoMi-Pet-v1.4.5-Windows-x64.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.4.5/XiaoMi-Pet-v1.4.5-Windows-x64.zip) | 47.7 MB | 全部解压缩 → 双击 `小咪.exe`（重制抱团打闹与并排干饭双猫体型比例、修正管理中心互动按钮文案方向、4 种互动光效默认全开放） |
+| **Mac（Apple M1–M4 芯片）** | [XiaoMi-Pet-v1.4.5-macOS-AppleSilicon.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.4.5/XiaoMi-Pet-v1.4.5-macOS-AppleSilicon.zip) | 41.6 MB | 首次解压后右键 `首次点我启动小咪.command` 点「打开」并拖入应用程序；后续升级直接应用内多源自动换源后台静默替换重启，免重复解除拦截 |
+| **Mac（Intel 芯片）** | [XiaoMi-Pet-v1.4.5-macOS-Intel.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.4.5/XiaoMi-Pet-v1.4.5-macOS-Intel.zip) | 44.3 MB | 同上 |
 
 > 💡 无法直连 GitHub 或下载偏慢时，请直接访问 [发布页（支持多源自动测速优选与线路切换）](https://dayun25.github.io/xiaomi-desktop-pet/) 下载全部四端安装包。
 

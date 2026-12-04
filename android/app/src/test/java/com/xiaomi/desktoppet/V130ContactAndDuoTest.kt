@@ -452,12 +452,16 @@ class V130ContactAndDuoTest {
         val cancelCmds = coord.cancelAll()
         assertTrue(cancelCmds.any { it is SocialCommand.HideSharedBowl })
 
-        // Verify Android 12+ safe pass-through alpha keeps combined opacity < system max (0.80f)
+        // Verify Android 12+ safe pass-through alpha keeps non-overlapping cats crisp (~0.78)
+        // while keeping combined overlapping opacity strictly < system max (0.80f)
         val singleAlpha = com.xiaomi.desktoppet.overlay.PetOverlayService.computeSafePassThroughAlpha(0.8f, false)
         val dualAlpha = com.xiaomi.desktoppet.overlay.PetOverlayService.computeSafePassThroughAlpha(0.8f, true)
+        assertEquals(0.78f, singleAlpha, 0.001f)
         assertTrue(singleAlpha < 0.8f)
         val combinedDualOpacity = 1.0 - (1.0 - dualAlpha) * (1.0 - dualAlpha)
         assertTrue("Combined dual opacity $combinedDualOpacity must be < 0.80", combinedDualOpacity < 0.80)
+        assertTrue(com.xiaomi.desktoppet.overlay.PetOverlayService.rectsOverlap(0, 0, 100, 100, 50, 50, 100, 100))
+        assertFalse(com.xiaomi.desktoppet.overlay.PetOverlayService.rectsOverlap(0, 0, 100, 100, 100, 0, 100, 100))
         // Verify interaction FX catalog has all 4 styles unlocked
         assertEquals(4, com.xiaomi.desktoppet.engine.CompanionStatsEngine.INTERACTION_FX_CATALOG.size)
         assertEquals("sakura_petals", com.xiaomi.desktoppet.engine.CompanionStatsEngine.normalizeInteractionFx("sakura_petals"))

@@ -38,7 +38,11 @@ from PyQt6.QtWidgets import (
     QWidgetAction,
 )
 
-from app.accessories import ACCESSORY_CATALOG, CompanionStats, is_accessory_unlocked
+from app.accessories import (
+    CompanionStats,
+    INTERACTION_FX_CATALOG,
+    normalize_interaction_fx,
+)
 from app.autostart import is_autostart_enabled, set_autostart_enabled
 from app.behaviors import BehaviorScheduler
 from app.config import APP_NAME, SCALE_PCT_MAX, SCALE_PCT_MIN
@@ -452,12 +456,17 @@ class TrayAndMenuController(QObject):
                 win.setWindowIcon(build_pet_icon(win.manifest.icon))
 
         self.menu = QMenu()
+        self.tray_menu = self.menu
+        self.pet_menu = QMenu() if self.pet_manager is not None else self.menu
         self._pose_actions: dict[str, QAction] = {}
         self._size_adjust_menu: QMenu
         self._size_panel: SizeAdjustPanel
         self._per_pet_size_menu: QMenu | None = None
         self._per_pet_size_actions: dict[str, QAction] = {}
         self._play_menu: QMenu
+        self._tray_duo_menu: QMenu | None = None
+        self._tray_wand_dual_action: QAction | None = None
+        self._tray_wand_stop_action: QAction | None = None
         self._feather_wand_single_action: QAction | None = None
         self._feather_wand_dual_action: QAction | None = None
         self._feather_wand_stop_action: QAction | None = None
@@ -465,10 +474,15 @@ class TrayAndMenuController(QObject):
         self._duo_easter_action: QAction | None = None
         self._companion_menu: QMenu
         self._companion_summary_action: QAction | None = None
+        self._fx_menu: QMenu | None = None
+        self._fx_actions: dict[str, QAction] = {}
+        self._settings_menu: QMenu
         self._edge_hide_action: QAction
         self._corner_hide_action: QAction
         self._low_disturbance_action: QAction
         self._touch_interactive_action: QAction
+        self._tray_touch_interactive_toggle_action: QAction | None = None
+        self._pet_touch_interactive_toggle_action: QAction | None = None
         self._window_perch_action: QAction
         self._auto_hide_fullscreen_action: QAction
         self._autostart_action: QAction
@@ -486,6 +500,7 @@ class TrayAndMenuController(QObject):
         self._pets_toggle_menu: QMenu | None = None
         self._active_header_action: QAction | None = None
         self._build_menu()
+        self.menu.aboutToShow.connect(self._sync_before_menu_show)
         self._update_result_ready.connect(self._on_update_result_ready)
         self._update_download_progress.connect(self._on_update_download_progress)
         self._update_download_ready.connect(self._on_update_download_ready)
@@ -506,7 +521,7 @@ class TrayAndMenuController(QObject):
             self.pet_manager.pet_scale_changed.connect(self._on_pet_scale_changed)
             self.pet_manager.low_disturbance_changed.connect(self._sync_low_disturbance_action)
             self.pet_manager.companion_stats_changed.connect(self._sync_companion_menu)
-            self.pet_manager.accessory_changed.connect(lambda _p, _a: self._sync_companion_menu())
+            self.pet_manager.interaction_fx_changed.connect(lambda _fx: self._sync_companion_menu())
             self.pet_manager.touch_interactive_changed.connect(self._sync_experience_actions)
             self.pet_manager.window_perch_changed.connect(self._sync_experience_actions)
             self.pet_manager.auto_hide_fullscreen_changed.connect(self._sync_experience_actions)
@@ -527,6 +542,7 @@ class TrayAndMenuController(QObject):
         self._sync_companion_menu()
         self._sync_experience_actions()
         self._sync_feather_wand_actions()
+        self._sync_active_pet_actions()
         self._sync_low_disturbance_action(bool(self.pet_window.config.low_disturbance_mode))
 
     def _target_window(self) -> PetWindow:
@@ -534,26 +550,17 @@ class TrayAndMenuController(QObject):
             return self.pet_manager.windows[self._active_window.pet_id]
         return self.pet_window
 
-    def _build_menu(self) -> None:
-        # 0. Pinned top action for ready background update (hidden until downloaded & verified)
-        self._install_ready_update_action = self.menu.addAction("")
-        ready_font = QFont(self._install_ready_update_action.font())
-        ready_font.setBold(True)
-        self._install_ready_update_action.setFont(ready_font)
-        self._install_ready_update_action.setVisible(False)
-        self._install_ready_update_action.triggered.connect(self.apply_ready_update)
-        self._install_ready_separator = self.menu.addSeparator()
-        self._install_ready_separator.setVisible(False)
-
-        if self.pet_manager is not None:
-            self._active_header_action = self.menu.addAction(
-                f"当前猫咪：{self.pet_window.manifest.pet_name}"
+    def _build_per_cat_sections(self, target_menu: QMenu, *, include_header: bool) -> None:
+        """Build single-cat interaction items for right-clicking a specific cat (or single-cat mode)."""
+        if include_header:
+            self._active_header_action = target_menu.addAction(
+                f"🐱 {self.pet_window.manifest.pet_name}"
             )
             self._active_header_action.setEnabled(False)
-            self.menu.addSeparator()
+            target_menu.addSeparator()
 
         # 1. 喂食
-        feed_menu = self.menu.addMenu("喂食")
+        feed_menu = target_menu.addMenu("🐟 喂食")
         feed_fish = feed_menu.addAction("喂小鱼干")
         feed_fish.triggered.connect(lambda: self._target_window().feed("fish"))
         feed_treat = feed_menu.addAction("喂猫条")
@@ -561,8 +568,8 @@ class TrayAndMenuController(QObject):
         feed_cucumber = feed_menu.addAction("喂黄瓜粒")
         feed_cucumber.triggered.connect(lambda: self._target_window().feed("cucumber"))
 
-        # 2. 陪它玩 (Block 03, v1.3.0 Duo Easter, v1.4.0 Feather Wand)
-        self._play_menu = self.menu.addMenu("陪它玩")
+        # 2. 陪它玩
+        self._play_menu = target_menu.addMenu("🪶 陪它玩")
         if self.pet_manager is not None:
             self._feather_wand_single_action = self._play_menu.addAction("🪶 羽毛逗猫棒（单猫）")
             self._feather_wand_single_action.triggered.connect(self._start_feather_wand_single)
@@ -579,95 +586,39 @@ class TrayAndMenuController(QObject):
             self._duo_easter_action.triggered.connect(self._trigger_duo_easter)
 
         # 3. 切换姿势
-        pose_menu = self.menu.addMenu("切换姿势")
-        poses: tuple[tuple[str, str], ...] = (
+        pose_menu = target_menu.addMenu("✨ 切换姿势")
+        regular_poses: tuple[tuple[str, str], ...] = (
             ("发呆", "stand"),
             ("散步", "walk_right"),
             ("睡觉", "sleep"),
             ("守嘴讨吃", "beg"),
             ("舔毛洗脸", "groom"),
             ("打闹扑腾", "play_fight"),
+        )
+        special_poses: tuple[tuple[str, str], ...] = (
             ("枕小枕头", "easter_pillow"),
             ("大字趴", "easter_sploot"),
             ("翻肚皮", "easter_belly"),
             ("生闷气", "sulk"),
         )
-        for label, state_key in poses:
+        for label, state_key in regular_poses:
+            action = pose_menu.addAction(label)
+            action.triggered.connect(
+                lambda _checked=False, s=state_key: self._trigger_pose(s)
+            )
+            self._pose_actions[state_key] = action
+        pose_menu.addSeparator()
+        for label, state_key in special_poses:
             action = pose_menu.addAction(label)
             action.triggered.connect(
                 lambda _checked=False, s=state_key: self._trigger_pose(s)
             )
             self._pose_actions[state_key] = action
 
-        # 4. 猫咪管理与生成流水线
-        if (
-            self.pet_manager is not None
-            or self._open_manager_callback is not None
-            or self._open_pipeline_callback is not None
-        ):
-            self.menu.addSeparator()
-            if self.pet_manager is not None:
-                self._pets_toggle_menu = self.menu.addMenu("显示/隐藏猫咪")
-            if self._open_manager_callback is not None:
-                mgr_action = self.menu.addAction("🐱 猫咪管理中心")
-                mgr_action.triggered.connect(self._open_manager_callback)
-            if self._open_pipeline_callback is not None:
-                pipe_action = self.menu.addAction("🛠️ 生成流水线")
-                pipe_action.triggered.connect(lambda: self._open_pipeline_callback(None))
+        target_menu.addSeparator()
 
-        # 5. 陪伴小工具 & 陪伴统计/饰品
-        tools_menu = self.menu.addMenu("陪伴小工具")
-        self._pomodoro_action = tools_menu.addAction(
-            f"开始番茄钟 ({self.tools.work_min}/{self.tools.break_min} 分钟)"
-        )
-        self._pomodoro_action.triggered.connect(self.tools.toggle_pomodoro)
-
-        self._water_action = tools_menu.addAction(
-            f"久坐喝水提醒 (每 {self.tools.water_interval_min} 分钟)"
-        )
-        self._water_action.setCheckable(True)
-        self._water_action.setChecked(self.tools.water_enabled)
-        self._water_action.toggled.connect(self.tools.set_water_reminder)
-
-        self._companion_menu = self.menu.addMenu("陪伴统计与饰品")
-
-        # 6. 互动与体验开关
-        self.menu.addSeparator()
-        self._low_disturbance_action = self.menu.addAction("低打扰模式")
-        self._low_disturbance_action.setCheckable(True)
-        self._low_disturbance_action.setChecked(bool(self.pet_window.config.low_disturbance_mode))
-        self._low_disturbance_action.toggled.connect(self._set_low_disturbance_mode)
-        self._low_disturbance_action.setVisible(False)
-
-        self._touch_interactive_action = self.menu.addAction("🐾 允许互动")
-        self._touch_interactive_action.setCheckable(True)
-        self._touch_interactive_action.setChecked(bool(self._config().touch_interactive))
-        self._touch_interactive_action.toggled.connect(self._set_touch_interactive)
-
-        self._window_perch_action = self.menu.addAction("允许蹲在窗口顶边")
-        self._window_perch_action.setCheckable(True)
-        self._window_perch_action.setChecked(bool(self._config().window_perch_enabled))
-        self._window_perch_action.toggled.connect(self._set_window_perch_enabled)
-
-        self._auto_hide_fullscreen_action = self.menu.addAction("全屏时自动贴边躲藏")
-        self._auto_hide_fullscreen_action.setCheckable(True)
-        self._auto_hide_fullscreen_action.setChecked(bool(self._config().auto_hide_fullscreen))
-        self._auto_hide_fullscreen_action.toggled.connect(self._set_auto_hide_fullscreen)
-
-        self._autostart_action = self.menu.addAction("开机自动启动")
-        self._autostart_action.setCheckable(True)
-        self._autostart_action.setChecked(self._safe_is_autostart_enabled())
-        self._autostart_action.toggled.connect(self._set_autostart_enabled)
-
-        self._sound_fx_action = self.menu.addAction("轻声拟真音效（默认关）")
-        self._sound_fx_action.setCheckable(True)
-        self._sound_fx_action.setChecked(bool(self._config().sound_fx_enabled))
-        self._sound_fx_action.toggled.connect(self._set_sound_fx_enabled)
-
-        # 7. 显示与窗口 (Block 05 & Block 06)
-        display_menu = self.menu.addMenu("显示与窗口")
-
-        self._size_adjust_menu = display_menu.addMenu("体型调整")
+        # 4. 体型调整 (单猫实时滑块)
+        self._size_adjust_menu = target_menu.addMenu("📏 体型调整")
         self._size_panel = SizeAdjustPanel(
             self.pet_window.manifest.pet_name,
             self.pet_window.scale_pct,
@@ -677,40 +628,164 @@ class TrayAndMenuController(QObject):
         size_widget_action.setDefaultWidget(self._size_panel)
         self._size_adjust_menu.addAction(size_widget_action)
 
-        if self.pet_manager is not None:
-            self._per_pet_size_menu = display_menu.addMenu("体型调整（按猫）")
-
-        self._edge_hide_action = display_menu.addAction("贴边躲藏")
+        # 5. 位置与隐藏
+        pos_menu = target_menu.addMenu("📌 位置与隐藏")
+        self._edge_hide_action = pos_menu.addAction("贴边躲藏")
         self._edge_hide_action.triggered.connect(self._hide_at_edge)
-
-        self._corner_hide_action = display_menu.addAction("到角落休息")
+        self._corner_hide_action = pos_menu.addAction("到角落休息")
         self._corner_hide_action.triggered.connect(self._hide_at_corner)
+        self._recall_action = pos_menu.addAction("把小咪召唤回桌面")
+        self._recall_action.triggered.connect(self._recall_target)
+        if self.pet_manager is not None:
+            pos_menu.addSeparator()
+            self._hide_active_action = pos_menu.addAction("隐藏当前猫咪")
+            self._hide_active_action.triggered.connect(self._hide_active_pet)
 
-        self._always_on_top_action = display_menu.addAction("始终置顶")
+    def _build_menu(self) -> None:
+        # 0. Pinned top action for ready background update (hidden until downloaded & verified)
+        self._install_ready_update_action = self.menu.addAction("")
+        ready_font = QFont(self._install_ready_update_action.font())
+        ready_font.setBold(True)
+        self._install_ready_update_action.setFont(ready_font)
+        self._install_ready_update_action.setVisible(False)
+        self._install_ready_update_action.triggered.connect(self.apply_ready_update)
+        self._install_ready_separator = self.menu.addSeparator()
+        self._install_ready_separator.setVisible(False)
+
+        if self.pet_manager is not None:
+            # --- A. Dedicated Per-Cat Context Menu (right-click a specific cat) ---
+            self._build_per_cat_sections(self.pet_menu, include_header=True)
+            self.pet_menu.addSeparator()
+            if self._open_manager_callback is not None:
+                self._pet_open_manager_action = self.pet_menu.addAction("🐱 打开猫咪管理中心")
+                self._pet_open_manager_action.triggered.connect(
+                    lambda _checked=False: self._invoke_open_manager()
+                )
+            self._pet_touch_interactive_toggle_action = self.pet_menu.addAction("🐾 关闭互动")
+            self._pet_touch_interactive_toggle_action.triggered.connect(
+                self._toggle_touch_interactive
+            )
+
+            # --- B. Global System Tray Menu (no specific cat assumed) ---
+            if self._open_manager_callback is not None:
+                self._open_manager_action = self.menu.addAction("🐱 猫咪管理中心")
+                self._open_manager_action.triggered.connect(
+                    lambda _checked=False: self._invoke_open_manager()
+                )
+                self.menu.addSeparator()
+
+            self._pets_toggle_menu = self.menu.addMenu("👀 猫咪显示与体型")
+
+            self._tray_duo_menu = self.menu.addMenu("💕 双猫互动")
+            duo_random = self._tray_duo_menu.addAction("🎲 随机双猫互动")
+            duo_random.triggered.connect(lambda: self.pet_manager.trigger_duo_interaction(None))
+            self._tray_duo_menu.addSeparator()
+            duo_groom = self._tray_duo_menu.addAction("💕 互相舔毛")
+            duo_groom.triggered.connect(
+                lambda: self.pet_manager.trigger_duo_interaction("duo_groom")
+            )
+            duo_wrestle = self._tray_duo_menu.addAction("🐾 抱团打闹")
+            duo_wrestle.triggered.connect(
+                lambda: self.pet_manager.trigger_duo_interaction("duo_wrestle")
+            )
+            duo_meal = self._tray_duo_menu.addAction("🥣 并排干饭")
+            duo_meal.triggered.connect(
+                lambda: self.pet_manager.trigger_duo_interaction("duo_meal")
+            )
+            self._tray_duo_menu.addSeparator()
+            self._tray_wand_dual_action = self._tray_duo_menu.addAction("🪶 羽毛逗猫棒（双猫同场）")
+            self._tray_wand_dual_action.triggered.connect(self._start_feather_wand_dual)
+            self._tray_wand_stop_action = self._tray_duo_menu.addAction("⏹ 停止逗猫棒")
+            self._tray_wand_stop_action.triggered.connect(self._stop_feather_wand)
+            self._tray_wand_stop_action.setVisible(False)
+
+            self._tray_touch_interactive_toggle_action = self.menu.addAction("🐾 关闭互动")
+            self._tray_touch_interactive_toggle_action.triggered.connect(
+                self._toggle_touch_interactive
+            )
+            self.menu.addSeparator()
+        else:
+            # Standalone single-cat mode (legacy single-window tests)
+            self._build_per_cat_sections(self.menu, include_header=False)
+            self.menu.addSeparator()
+
+        # Shared global sections on tray menu: 陪伴与光效 / 偏好设置 / 检查更新 / 退出
+        self._companion_menu = self.menu.addMenu("⏰ 陪伴与光效")
+        self._companion_summary_action = self._companion_menu.addAction("")
+        self._companion_summary_action.setEnabled(False)
+        self._companion_menu.addSeparator()
+        self._pomodoro_action = self._companion_menu.addAction(
+            f"开始番茄钟 ({self.tools.work_min}/{self.tools.break_min} 分钟)"
+        )
+        self._pomodoro_action.triggered.connect(self.tools.toggle_pomodoro)
+        self._water_action = self._companion_menu.addAction(
+            f"久坐喝水提醒 (每 {self.tools.water_interval_min} 分钟)"
+        )
+        self._water_action.setCheckable(True)
+        self._water_action.setChecked(self.tools.water_enabled)
+        self._water_action.toggled.connect(self.tools.set_water_reminder)
+        self._companion_menu.addSeparator()
+        self._fx_menu = self._companion_menu.addMenu("✨ 互动光效")
+        for spec in INTERACTION_FX_CATALOG:
+            act = self._fx_menu.addAction(f"{spec.emoji} {spec.label}")
+            act.setCheckable(True)
+            act.triggered.connect(
+                lambda _checked=False, fx=spec.id: self._select_interaction_fx(fx)
+            )
+            self._fx_actions[spec.id] = act
+
+        self._settings_menu = self.menu.addMenu("⚙️ 偏好设置")
+        self._low_disturbance_action = self._settings_menu.addAction("低打扰模式")
+        self._low_disturbance_action.setCheckable(True)
+        self._low_disturbance_action.setChecked(bool(self.pet_window.config.low_disturbance_mode))
+        self._low_disturbance_action.toggled.connect(self._set_low_disturbance_mode)
+        self._low_disturbance_action.setVisible(False)
+
+        self._touch_interactive_action = self._settings_menu.addAction("允许点击交互")
+        self._touch_interactive_action.setCheckable(True)
+        self._touch_interactive_action.setChecked(bool(self._config().touch_interactive))
+        self._touch_interactive_action.toggled.connect(self._set_touch_interactive)
+        if self.pet_manager is not None:
+            # Top-level tray & pet menus already expose the action-verb toggle; avoid duplicate entry here.
+            self._touch_interactive_action.setVisible(False)
+
+        self._window_perch_action = self._settings_menu.addAction("允许蹲在窗口顶边")
+        self._window_perch_action.setCheckable(True)
+        self._window_perch_action.setChecked(bool(self._config().window_perch_enabled))
+        self._window_perch_action.toggled.connect(self._set_window_perch_enabled)
+
+        self._auto_hide_fullscreen_action = self._settings_menu.addAction("全屏时自动贴边躲藏")
+        self._auto_hide_fullscreen_action.setCheckable(True)
+        self._auto_hide_fullscreen_action.setChecked(bool(self._config().auto_hide_fullscreen))
+        self._auto_hide_fullscreen_action.toggled.connect(self._set_auto_hide_fullscreen)
+
+        self._always_on_top_action = self._settings_menu.addAction("始终置顶")
         self._always_on_top_action.setCheckable(True)
         self._always_on_top_action.setChecked(self.pet_window.config.always_on_top)
         self._always_on_top_action.toggled.connect(self._set_always_on_top)
 
-        if self.pet_manager is not None:
-            self._hide_active_action = display_menu.addAction("隐藏当前猫咪")
-            self._hide_active_action.triggered.connect(self._hide_active_pet)
+        self._sound_fx_action = self._settings_menu.addAction("轻声拟真音效")
+        self._sound_fx_action.setCheckable(True)
+        self._sound_fx_action.setChecked(bool(self._config().sound_fx_enabled))
+        self._sound_fx_action.toggled.connect(self._set_sound_fx_enabled)
 
-        self._recall_action = display_menu.addAction("把小咪召唤回桌面")
-        self._recall_action.triggered.connect(self._recall_target)
+        self._autostart_action = self._settings_menu.addAction("开机自动启动")
+        self._autostart_action.setCheckable(True)
+        self._autostart_action.setChecked(self._safe_is_autostart_enabled())
+        self._autostart_action.toggled.connect(self._set_autostart_enabled)
 
-        # 8. 检查更新
-        self.menu.addSeparator()
+        self._settings_menu.addSeparator()
+        self._auto_update_action = self._settings_menu.addAction("启动时自动检查更新")
+        self._auto_update_action.setCheckable(True)
+        self._auto_update_action.setChecked(bool(self._config().auto_check_updates))
+        self._auto_update_action.toggled.connect(self._set_auto_check_updates)
+
         self._check_update_action = self.menu.addAction("检查更新")
         self._check_update_action.triggered.connect(self.check_for_updates_manual)
 
         self._cancel_update_download_action = self.menu.addAction("取消下载更新")
         self._cancel_update_download_action.setVisible(False)
         self._cancel_update_download_action.triggered.connect(self.cancel_in_app_update)
-
-        self._auto_update_action = self.menu.addAction("启动时自动检查更新")
-        self._auto_update_action.setCheckable(True)
-        self._auto_update_action.setChecked(bool(self._config().auto_check_updates))
-        self._auto_update_action.toggled.connect(self._set_auto_check_updates)
 
         self.menu.addSeparator()
         quit_label = (
@@ -741,7 +816,7 @@ class TrayAndMenuController(QObject):
         self.update_tooltip()
 
     def _sync_duo_easter_action(self) -> None:
-        if self._duo_easter_action is None or self.pet_manager is None:
+        if self.pet_manager is None:
             return
         visible_count = sum(
             1
@@ -749,10 +824,13 @@ class TrayAndMenuController(QObject):
             if self.pet_manager.is_effectively_visible(pid)
         )
         has_two = visible_count >= 2
-        self._duo_easter_action.setVisible(has_two)
-        self._duo_easter_action.setEnabled(
-            has_two and not bool(self.pet_manager.config.low_disturbance_mode)
-        )
+        enabled = has_two and not bool(self.pet_manager.config.low_disturbance_mode)
+        if self._duo_easter_action is not None:
+            self._duo_easter_action.setVisible(has_two)
+            self._duo_easter_action.setEnabled(enabled)
+        if self._tray_duo_menu is not None:
+            self._tray_duo_menu.menuAction().setVisible(has_two)
+            self._tray_duo_menu.setEnabled(enabled)
 
     def _sync_multi_pet_menu(self) -> None:
         if self.pet_manager is None or self._pets_toggle_menu is None:
@@ -770,6 +848,11 @@ class TrayAndMenuController(QObject):
         show_all.triggered.connect(self.pet_manager.show_all_pets)
         hide_all = self._pets_toggle_menu.addAction("全部隐藏")
         hide_all.triggered.connect(self.pet_manager.hide_all_pets)
+        recall_all = self._pets_toggle_menu.addAction("📍 全部召唤回桌面")
+        recall_all.triggered.connect(lambda: self.pet_manager.recall_all_pets(announce=True))
+        self._pets_toggle_menu.addSeparator()
+        self._per_pet_size_menu = self._pets_toggle_menu.addMenu("📏 体型调整（按猫）")
+        self._sync_per_pet_size_menu()
         self._sync_duo_easter_action()
 
     def _sync_per_pet_size_menu(self) -> None:
@@ -824,16 +907,45 @@ class TrayAndMenuController(QObject):
 
     def _sync_experience_actions(self, *_args: Any) -> None:
         cfg = self._config()
+        interactive = bool(cfg.touch_interactive)
         for action, checked in (
-            (self._touch_interactive_action, bool(cfg.touch_interactive)),
+            (self._touch_interactive_action, interactive),
             (self._window_perch_action, bool(cfg.window_perch_enabled)),
             (self._auto_hide_fullscreen_action, bool(cfg.auto_hide_fullscreen)),
+            (self._always_on_top_action, bool(cfg.always_on_top)),
             (self._autostart_action, self._safe_is_autostart_enabled()),
             (self._sound_fx_action, bool(cfg.sound_fx_enabled)),
         ):
             action.blockSignals(True)
             action.setChecked(checked)
             action.blockSignals(False)
+        toggle_label = "🐾 关闭互动" if interactive else "🐾 允许互动"
+        if self._tray_touch_interactive_toggle_action is not None:
+            self._tray_touch_interactive_toggle_action.setText(toggle_label)
+        if self._pet_touch_interactive_toggle_action is not None:
+            self._pet_touch_interactive_toggle_action.setText(toggle_label)
+
+    def _invoke_open_manager(self) -> None:
+        cb = self._open_manager_callback
+        if cb is None:
+            return
+
+        def _run() -> None:
+            try:
+                cb()
+            except Exception:
+                import logging
+
+                logging.getLogger("xiaomi_pet").exception("Failed to open PetCenterWindow")
+
+        if _is_headless_qt():
+            _run()
+            return
+        # Wait 30ms so Windows Explorer finishes closing the tray popup before we surface the window.
+        QTimer.singleShot(30, _run)
+
+    def _toggle_touch_interactive(self) -> None:
+        self._set_touch_interactive(not bool(self._config().touch_interactive))
 
     def _sync_feather_wand_actions(self) -> None:
         if self.pet_manager is None:
@@ -853,6 +965,12 @@ class TrayAndMenuController(QObject):
         if self._feather_wand_stop_action is not None:
             self._feather_wand_stop_action.setVisible(wand_active)
             self._feather_wand_stop_action.setEnabled(wand_active)
+        if self._tray_wand_dual_action is not None:
+            self._tray_wand_dual_action.setVisible(visible_count >= 2)
+            self._tray_wand_dual_action.setEnabled(visible_count >= 2 and not dnd)
+        if self._tray_wand_stop_action is not None:
+            self._tray_wand_stop_action.setVisible(wand_active)
+            self._tray_wand_stop_action.setEnabled(wand_active)
 
     def _current_companion_stats(self) -> CompanionStats:
         if self.pet_manager is not None:
@@ -860,49 +978,26 @@ class TrayAndMenuController(QObject):
         return self._config().get_companion_stats().with_date_rollover()
 
     def _sync_companion_menu(self) -> None:
-        self._companion_menu.clear()
         stats = self._current_companion_stats()
         days = stats.companion_days()
-        tier = stats.affinity_tier()
         summary = (
-            f"已陪伴 {days} 天 · Lv.{tier.level} {tier.title} "
-            f"· 今日 摸{stats.today_pats}/喂{stats.today_feeds}/扑{stats.today_catches}"
+            f"已陪伴 {days} 天 · 今日 摸{stats.today_pats} / 喂{stats.today_feeds} / 扑{stats.today_catches}"
         )
-        self._companion_summary_action = self._companion_menu.addAction(summary)
-        self._companion_summary_action.setEnabled(False)
-        self._companion_menu.addSeparator()
+        if self._companion_summary_action is not None:
+            self._companion_summary_action.setText(summary)
+        active_fx = normalize_interaction_fx(getattr(self._config(), "interaction_fx", "pink_hearts"))
+        for fx_id, act in self._fx_actions.items():
+            act.blockSignals(True)
+            act.setChecked(fx_id == active_fx)
+            act.blockSignals(False)
 
+    def _select_interaction_fx(self, fx_id: str) -> None:
+        resolved = normalize_interaction_fx(fx_id)
         if self.pet_manager is not None:
-            pets = list(self.pet_manager.windows.items())
+            self.pet_manager.set_interaction_fx(resolved)
         else:
-            pets = [(self.pet_window.pet_id, self.pet_window)]
-
-        for pid, win in pets:
-            current_acc = (
-                self.pet_manager.get_pet_accessory(pid)
-                if self.pet_manager is not None
-                else win.accessory_id
-            )
-            pet_sub = self._companion_menu.addMenu(f"{win.manifest.pet_name} 的饰品")
-            for spec in ACCESSORY_CATALOG:
-                prefix = f"{spec.emoji} " if spec.emoji else ""
-                unlocked = is_accessory_unlocked(spec.id, tier.level)
-                if unlocked:
-                    act = pet_sub.addAction(f"{prefix}{spec.label}")
-                    act.setCheckable(True)
-                    act.setChecked(current_acc == spec.id)
-                    act.triggered.connect(
-                        lambda _checked=False, p=pid, a=spec.id: self._select_pet_accessory(p, a)
-                    )
-                else:
-                    act = pet_sub.addAction(f"{prefix}{spec.label}（Lv.{spec.unlock_level} 解锁）")
-                    act.setEnabled(False)
-
-    def _select_pet_accessory(self, pet_id: str, accessory_id: str) -> None:
-        if self.pet_manager is not None:
-            self.pet_manager.set_pet_accessory(pet_id, accessory_id)
-        else:
-            self.pet_window.set_accessory(accessory_id, persist=True)
+            self.pet_window.config.interaction_fx = resolved
+            self.pet_window.save_config()
         self._sync_companion_menu()
 
     def _set_touch_interactive(self, enabled: bool) -> None:
@@ -988,7 +1083,12 @@ class TrayAndMenuController(QObject):
     def _sync_active_pet_actions(self) -> None:
         target = self._target_window()
         if self._active_header_action is not None:
-            self._active_header_action.setText(f"当前猫咪：{target.manifest.pet_name}")
+            st = target.pet_state
+            self._active_header_action.setText(
+                f"🐱 {target.manifest.pet_name}（心情 {st.mood} · 饱食 {st.hunger}）"
+            )
+        if self._feather_wand_single_action is not None:
+            self._feather_wand_single_action.setText(f"🪶 羽毛逗猫棒（{target.manifest.pet_name}）")
         if self._hide_active_action is not None:
             self._hide_active_action.setText(f"隐藏 {target.manifest.pet_name}")
         self._recall_action.setText(f"把{target.manifest.pet_name}召唤回桌面")
@@ -1525,28 +1625,31 @@ class TrayAndMenuController(QObject):
                 if box.clickedButton() == btn_page:
                     self._open_external_url(RELEASE_PAGE_URL)
 
-    def show_context_menu(self, global_pos: QPoint) -> None:
+    def _sync_before_menu_show(self) -> None:
         self._sync_tool_actions()
         self._sync_multi_pet_menu()
         self._sync_per_pet_size_menu()
         self._sync_companion_menu()
         self._sync_experience_actions()
         self._sync_feather_wand_actions()
-        self._sync_active_pet_actions()
-        self._sync_low_disturbance_action(bool(self._target_window().config.low_disturbance_mode))
+        self._sync_low_disturbance_action(bool(self._config().low_disturbance_mode))
         self._sync_auto_update_action()
+
+    def show_context_menu(self, global_pos: QPoint) -> None:
+        self._sync_before_menu_show()
+        self._sync_active_pet_actions()
         target = self._target_window()
         if sys.platform == "darwin":
             target.raise_()
             target.activateWindow()
-        self.menu.popup(global_pos)
+        self.pet_menu.popup(global_pos)
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if sys.platform == "darwin":
             return
         if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
             if self._open_manager_callback is not None:
-                self._open_manager_callback()
+                self._invoke_open_manager()
                 return
         if reason in (
             QSystemTrayIcon.ActivationReason.Trigger,
@@ -1583,8 +1686,8 @@ class TrayAndMenuController(QObject):
             )
 
     def _request_quit(self) -> None:
-        self.cleanup()
         self.quit_requested.emit()
+        self.cleanup()
         app = QApplication.instance()
         if app is not None:
             app.quit()

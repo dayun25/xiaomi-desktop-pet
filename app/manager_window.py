@@ -1684,6 +1684,7 @@ class PetCenterWindow(QMainWindow):
     ) -> None:
         super().__init__(parent)
         self.pet_manager = pet_manager
+        self._force_closing: bool = False
         self.setWindowTitle(f"{APP_CENTER_TITLE} · 多猫管理与生成流水线")
         self.resize(980, 740)
         self.setMinimumSize(860, 600)
@@ -1714,25 +1715,81 @@ class PetCenterWindow(QMainWindow):
 
         self.setCentralWidget(central)
 
+    def _bring_to_front(self) -> None:
+        if self.isMinimized():
+            self.setWindowState(
+                (self.windowState() & ~Qt.WindowState.WindowMinimized)
+                | Qt.WindowState.WindowActive
+            )
+            self.showNormal()
+        else:
+            self.show()
+        self.raise_()
+        self.activateWindow()
+        if sys.platform == "win32" and not _is_headless_qt():
+            try:
+                import ctypes
+                from ctypes import wintypes
+
+                hwnd = int(self.winId())
+                user32 = ctypes.WinDLL("user32", use_last_error=True)
+                user32.IsIconic.argtypes = [wintypes.HWND]
+                user32.IsIconic.restype = wintypes.BOOL
+                user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+                user32.ShowWindow.restype = wintypes.BOOL
+                user32.SetWindowPos.argtypes = [
+                    wintypes.HWND,
+                    wintypes.HWND,
+                    ctypes.c_int,
+                    ctypes.c_int,
+                    ctypes.c_int,
+                    ctypes.c_int,
+                    wintypes.UINT,
+                ]
+                user32.SetWindowPos.restype = wintypes.BOOL
+                user32.BringWindowToTop.argtypes = [wintypes.HWND]
+                user32.BringWindowToTop.restype = wintypes.BOOL
+                user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+                user32.SetForegroundWindow.restype = wintypes.BOOL
+
+                sw_restore = 9
+                hwnd_topmost = ctypes.c_void_p(-1)
+                hwnd_notopmost = ctypes.c_void_p(-2)
+                swp_flags = 0x0002 | 0x0001 | 0x0040  # NOMOVE | NOSIZE | SHOWWINDOW
+                if user32.IsIconic(hwnd):
+                    user32.ShowWindow(hwnd, sw_restore)
+                # Pulse TOPMOST -> NOTOPMOST using 64-bit HWND argtypes so Windows reliably
+                # surfaces the window above maximized apps when opened from the system tray.
+                user32.SetWindowPos(hwnd, hwnd_topmost, 0, 0, 0, 0, swp_flags)
+                user32.SetWindowPos(hwnd, hwnd_notopmost, 0, 0, 0, 0, swp_flags)
+                user32.BringWindowToTop(hwnd)
+                user32.SetForegroundWindow(hwnd)
+            except Exception:
+                pass
+
     def open_management_tab(self) -> None:
         self.management_page.rebuild_cards()
         self.tabs.setCurrentIndex(0)
-        self.show()
-        self.raise_()
-        self.activateWindow()
+        self._bring_to_front()
 
     def open_pipeline_tab(self, pet_id: str | None = None) -> None:
         self.pipeline_page.refresh_workspaces(prefer_pet_id=pet_id)
         self.tabs.setCurrentIndex(1)
-        self.show()
-        self.raise_()
-        self.activateWindow()
+        self._bring_to_front()
 
     def _open_pipeline_and_create(self) -> None:
         self.open_pipeline_tab()
         self.pipeline_page.open_new_workspace_dialog()
 
+    def force_close(self) -> None:
+        """Close the window unconditionally during application shutdown (never veto app.quit)."""
+        self._force_closing = True
+        self.close()
+
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
+        if self._force_closing:
+            event.accept()
+            return
         # Hide instead of quitting so desktop pets keep running in the background
         event.ignore()
         self.hide()

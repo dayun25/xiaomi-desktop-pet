@@ -101,6 +101,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
     private var duoManifest: DuoManifest? = null
     private var activeDuoOverlay: ActiveDuoOverlay? = null
     private var sharedBowlView: DuoOverlayView? = null
+    private var sharedBowlParams: WindowManager.LayoutParams? = null
     private val fadingOutDuoViews = LinkedHashSet<DuoOverlayView>()
     private var topZPetId: String? = null
     private var appConfig: AppPetConfig = AppPetConfig()
@@ -1167,6 +1168,8 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         try {
             windowManager.addView(bowlView, params)
             sharedBowlView = bowlView
+            sharedBowlParams = params
+            syncPassThroughOverlayAlphas()
         } catch (_: Exception) {
         }
     }
@@ -1174,10 +1177,12 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
     private fun hideSharedBowlOverlay() {
         val view = sharedBowlView ?: return
         sharedBowlView = null
+        sharedBowlParams = null
         try {
             windowManager.removeView(view)
         } catch (_: Exception) {
         }
+        syncPassThroughOverlayAlphas()
     }
 
     private fun startActiveDuoOverlay(cmd: SocialCommand.StartDuoEaster) {
@@ -1224,7 +1229,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             gravity = Gravity.TOP or Gravity.START
             x = leftX
             y = topY
-            alpha = resolveOverlayAlpha(appConfig.touchInteractive)
+            alpha = resolveOverlayAlpha(appConfig.touchInteractive, multiWindowOverlapSafe = false)
         }
 
         try {
@@ -1328,6 +1333,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             }
         }
         syncMotionLoop()
+        syncPassThroughOverlayAlphas()
     }
 
     private fun cleanupFadingOutDuoViews() {
@@ -1377,6 +1383,9 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 )
                 duo.view.updateHearts(if (appConfig.lowDisturbanceMode) emptyList() else duo.physics.hearts)
             }
+        }
+        if (!appConfig.touchInteractive) {
+            syncPassThroughOverlayAlphas()
         }
         syncMotionLoop()
     }
@@ -1665,7 +1674,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
 
     private fun resolveOverlayAlpha(
         interactive: Boolean,
-        multiWindowOverlapSafe: Boolean = controllers.size >= 2,
+        multiWindowOverlapSafe: Boolean = false,
     ): Float {
         if (interactive) return 1.0f
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -1682,10 +1691,54 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
     private fun applyTouchInteractiveToParams(
         params: WindowManager.LayoutParams,
         interactive: Boolean,
-        multiWindowOverlapSafe: Boolean = controllers.size >= 2,
+        multiWindowOverlapSafe: Boolean = false,
     ) {
         params.flags = resolveOverlayTouchFlags(interactive)
         params.alpha = resolveOverlayAlpha(interactive, multiWindowOverlapSafe)
+    }
+
+    /**
+     * Keep non-overlapping pass-through cats crisp (~78% opaque, right below Android 12+'s 80% touch ceiling),
+     * and only step down to overlap-safe alpha (~53%) during the brief moments two overlay windows actually intersect.
+     */
+    private fun syncPassThroughOverlayAlphas() {
+        if (appConfig.touchInteractive || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val visibleOverlays = ArrayList<Pair<View, WindowManager.LayoutParams>>(controllers.size + 1)
+        for (c in controllers.values) {
+            val view = c.petView
+            val params = c.petParams
+            if (c.overlayAttached && view != null && params != null && view.visibility == View.VISIBLE) {
+                visibleOverlays.add(view to params)
+            }
+        }
+        val bowlView = sharedBowlView
+        val bowlParams = sharedBowlParams
+        if (bowlView != null && bowlParams != null && bowlView.visibility == View.VISIBLE) {
+            visibleOverlays.add(bowlView to bowlParams)
+        }
+        if (visibleOverlays.isEmpty()) return
+        val singleAlpha = resolveOverlayAlpha(interactive = false, multiWindowOverlapSafe = false)
+        val overlapAlpha = resolveOverlayAlpha(interactive = false, multiWindowOverlapSafe = true)
+        for (i in visibleOverlays.indices) {
+            val (view, params) = visibleOverlays[i]
+            var hasOverlap = false
+            for (j in visibleOverlays.indices) {
+                if (i == j) continue
+                val other = visibleOverlays[j].second
+                if (rectsOverlap(params.x, params.y, params.width, params.height, other.x, other.y, other.width, other.height)) {
+                    hasOverlap = true
+                    break
+                }
+            }
+            val targetAlpha = if (hasOverlap) overlapAlpha else singleAlpha
+            if (abs(params.alpha - targetAlpha) > 0.005f) {
+                params.alpha = targetAlpha
+                try {
+                    windowManager.updateViewLayout(view, params)
+                } catch (_: Exception) {
+                }
+            }
+        }
     }
 
     private fun setTouchInteractive(enabled: Boolean) {
@@ -1703,7 +1756,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             val view = c.petView
             val params = c.petParams
             if (c.overlayAttached && view != null && params != null) {
-                applyTouchInteractiveToParams(params, enabled)
+                applyTouchInteractiveToParams(params, enabled, multiWindowOverlapSafe = false)
                 try {
                     windowManager.updateViewLayout(view, params)
                 } catch (_: Exception) {
@@ -1716,6 +1769,9 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 windowManager.updateViewLayout(duo.view, duo.params)
             } catch (_: Exception) {
             }
+        }
+        if (!enabled) {
+            syncPassThroughOverlayAlphas()
         }
         persistAppConfig()
         refreshNotification()
@@ -2441,7 +2497,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 gravity = Gravity.TOP or Gravity.START
                 x = initialPos.first
                 y = initialPos.second
-                alpha = resolveOverlayAlpha(appConfig.touchInteractive)
+                alpha = resolveOverlayAlpha(appConfig.touchInteractive, multiWindowOverlapSafe = false)
             }
 
             try {
@@ -2451,6 +2507,9 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 overlayAttached = true
                 topZPetId = petId
                 physics.setPosition(initialPos.first.toFloat(), initialPos.second.toFloat())
+                if (!appConfig.touchInteractive) {
+                    syncPassThroughOverlayAlphas()
+                }
             } catch (_: Exception) {
                 petView = null
                 petParams = null
@@ -4456,13 +4515,27 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             } else {
                 0.8f
             }
-            // Leave a 0.05 safety margin below systemMaxOpacity to avoid float-rounding rejection on Android 12+
-            // (e.g. HyperOS/MIUI). When 2+ cats can overlap, use 1 - sqrt(1 - safeMax) so combined opacity
-            // 1 - (1 - a)^2 stays strictly below systemMaxOpacity even when two cats fully overlap!
-            val safeSingle = (maxOp - 0.05f).coerceIn(0.1f, 0.75f)
+            // Keep non-overlapping cats near Android 12+'s 0.80 touch-through ceiling (0.78) so they stay crisp.
+            // Only when two overlay windows actually intersect do we drop to 1 - sqrt(1 - safeSingle) (~0.53)
+            // so their combined opacity 1 - (1 - a)^2 stays strictly below systemMaxOpacity.
+            val safeSingle = (maxOp - 0.02f).coerceIn(0.1f, 0.78f)
             if (!multiWindowOverlapSafe) return safeSingle
             val overlapSafe = (1.0 - kotlin.math.sqrt((1.0 - safeSingle).coerceAtLeast(0.05))).toFloat()
             return overlapSafe.coerceIn(0.1f, safeSingle)
+        }
+
+        internal fun rectsOverlap(
+            x1: Int,
+            y1: Int,
+            w1: Int,
+            h1: Int,
+            x2: Int,
+            y2: Int,
+            w2: Int,
+            h2: Int,
+        ): Boolean {
+            if (w1 <= 0 || h1 <= 0 || w2 <= 0 || h2 <= 0) return false
+            return x1 < x2 + w2 && x1 + w1 > x2 && y1 < y2 + h2 && y1 + h1 > y2
         }
 
         internal fun notificationVisibilityActionLabel(showing: Boolean): String =

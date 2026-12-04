@@ -333,8 +333,18 @@ def test_tray_controller_update_menu_and_background_check(tmp_path: Path) -> Non
 
     controller = TrayAndMenuController(win, update_checker=fake_checker)
     try:
-        # Menu actions exist with expected labels
-        action_texts = [a.text() for a in controller.menu.actions() if not a.isSeparator()]
+        # Menu actions exist with expected labels (including nested settings submenu)
+        def _collect_texts(menu) -> list[str]:
+            out: list[str] = []
+            for a in menu.actions():
+                if a.isSeparator():
+                    continue
+                out.append(a.text())
+                if a.menu() is not None:
+                    out.extend(_collect_texts(a.menu()))
+            return out
+
+        action_texts = _collect_texts(controller.menu)
         assert "检查更新" in action_texts
         assert "启动时自动检查更新" in action_texts
         assert controller._auto_update_action.isChecked() is True

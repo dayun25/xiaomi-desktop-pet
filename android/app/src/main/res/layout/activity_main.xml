@@ -761,7 +761,7 @@
                     android:background="@drawable/bg_chip_normal"
                     android:paddingHorizontal="10dp"
                     android:paddingVertical="3dp"
-                    android:text="当前版本 v1.4.5"
+                    android:text="当前版本 v1.4.6"
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp"
                     android:textStyle="bold" />

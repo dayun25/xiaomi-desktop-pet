@@ -219,16 +219,59 @@ def test_v140_click_through_sync_across_pet_and_duo_windows(
     mgr.social.stop()
     primary = mgr.primary_window()
     assert primary is not None
+    center = PetCenterWindow(mgr)
     tray = TrayAndMenuController(
         primary,
         pet_manager=mgr,
+        open_manager_callback=center.open_management_tab,
         autostart_getter=lambda: False,
         autostart_setter=lambda _v: True,
     )
-    center = PetCenterWindow(mgr)
     try:
         assert mgr.duo_window is not None
         assert tray._touch_interactive_action.isChecked() is True
+        assert tray._tray_touch_interactive_toggle_action is not None
+        assert tray._tray_touch_interactive_toggle_action.text() == "🐾 关闭互动"
+        assert tray._pet_touch_interactive_toggle_action is not None
+        assert tray._pet_touch_interactive_toggle_action.text() == "🐾 关闭互动"
+        # Tray menu must be global (no specific cat header or single-cat feed/pose items)
+        tray_top_texts = [a.text() for a in tray.menu.actions() if not a.isSeparator() and a.isVisible()]
+        assert not any("当前猫咪" in t for t in tray_top_texts)
+        assert not any("喂食" in t for t in tray_top_texts)
+        assert not any("切换姿势" in t for t in tray_top_texts)
+        assert not any("饰品" in t for t in tray_top_texts)
+        settings_visible_texts = [
+            a.text() for a in tray._settings_menu.actions() if not a.isSeparator() and a.isVisible()
+        ]
+        assert not any("互动" in t or "交互" in t for t in settings_visible_texts)
+        # Clicking "🐱 猫咪管理中心" opens & restores PetCenterWindow cleanly
+        center.hide()
+        assert center.isVisible() is False
+        tray._open_manager_action.trigger()
+        assert center.isVisible() is True
+        # Normal close hides without quitting; force_close accepts closeEvent so app.quit() is never vetoed
+        from PyQt6.QtGui import QCloseEvent
+
+        normal_ev = QCloseEvent()
+        center.closeEvent(normal_ev)
+        assert normal_ev.isAccepted() is False
+        assert center.isVisible() is False
+        center.open_management_tab()
+        assert center.isVisible() is True
+        center.force_close()
+        force_ev = QCloseEvent()
+        center.closeEvent(force_ev)
+        assert force_ev.isAccepted() is True
+        # Per-cat context menu focuses on the specific cat without global startup/update clutter
+        tray._active_window = mgr.windows["xiaohui"]
+        tray._sync_active_pet_actions()
+        pet_top_texts = [a.text() for a in tray.pet_menu.actions() if not a.isSeparator() and a.isVisible()]
+        assert any("小灰" in t for t in pet_top_texts)
+        assert any("喂食" in t for t in pet_top_texts)
+        assert any("切换姿势" in t for t in pet_top_texts)
+        assert not any("开机自动启动" in t for t in pet_top_texts)
+        assert not any("检查更新" in t for t in pet_top_texts)
+        assert not any("退出全部桌宠" in t for t in pet_top_texts)
         assert center.management_page.touch_interactive_btn.text() == "🐾 关闭互动"
         for win in mgr.windows.values():
             assert win.is_click_through is False
@@ -238,6 +281,8 @@ def test_v140_click_through_sync_across_pet_and_duo_windows(
         # Uncheck "允许点击交互" -> click-through enabled on all PetWindows + DuoSceneWindow
         tray._touch_interactive_action.setChecked(False)
         assert cfg.touch_interactive is False
+        assert tray._tray_touch_interactive_toggle_action.text() == "🐾 允许互动"
+        assert tray._pet_touch_interactive_toggle_action.text() == "🐾 允许互动"
         assert center.management_page.touch_interactive_btn.text() == "🐾 允许互动"
         assert UserConfig.load(paths.config_path).touch_interactive is False
         for win in mgr.windows.values():

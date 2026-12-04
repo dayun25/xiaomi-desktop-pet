@@ -180,14 +180,21 @@ def main(argv: list[str] | None = None) -> int:
 
     guard.recall_requested.connect(lambda: pet_manager.recall_all_pets(announce=True))
 
+    _shutdown_done = False
+
     def _on_about_to_quit() -> None:
+        nonlocal _shutdown_done
+        if _shutdown_done:
+            return
+        _shutdown_done = True
         pet_manager.stop_all_interactions()
         pet_manager.save_all()
-        center_window.hide()
+        center_window.force_close()
         controller.cleanup()
         pet_manager.cleanup()
         guard.close()
 
+    controller.quit_requested.connect(_on_about_to_quit)
     app.aboutToQuit.connect(_on_about_to_quit)
     pet_manager.show_initial_pets()
     if not _is_headless_platform():

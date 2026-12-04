@@ -631,14 +631,15 @@ class TrayAndMenuController(QObject):
 
         self._companion_menu = self.menu.addMenu("陪伴统计与饰品")
 
-        # 6. 低打扰模式 & 体验开关 (Block 07 & v1.4.0)
+        # 6. 互动与体验开关
         self.menu.addSeparator()
         self._low_disturbance_action = self.menu.addAction("低打扰模式")
         self._low_disturbance_action.setCheckable(True)
         self._low_disturbance_action.setChecked(bool(self.pet_window.config.low_disturbance_mode))
         self._low_disturbance_action.toggled.connect(self._set_low_disturbance_mode)
+        self._low_disturbance_action.setVisible(False)
 
-        self._touch_interactive_action = self.menu.addAction("允许点击交互")
+        self._touch_interactive_action = self.menu.addAction("🐾 允许互动")
         self._touch_interactive_action.setCheckable(True)
         self._touch_interactive_action.setChecked(bool(self._config().touch_interactive))
         self._touch_interactive_action.toggled.connect(self._set_touch_interactive)
@@ -694,7 +695,7 @@ class TrayAndMenuController(QObject):
             self._hide_active_action = display_menu.addAction("隐藏当前猫咪")
             self._hide_active_action.triggered.connect(self._hide_active_pet)
 
-        self._recall_action = display_menu.addAction("把小咪召回桌面")
+        self._recall_action = display_menu.addAction("把小咪召唤回桌面")
         self._recall_action.triggered.connect(self._recall_target)
 
         # 8. 检查更新
@@ -990,7 +991,7 @@ class TrayAndMenuController(QObject):
             self._active_header_action.setText(f"当前猫咪：{target.manifest.pet_name}")
         if self._hide_active_action is not None:
             self._hide_active_action.setText(f"隐藏 {target.manifest.pet_name}")
-        self._recall_action.setText(f"把{target.manifest.pet_name}召回桌面")
+        self._recall_action.setText(f"把{target.manifest.pet_name}召唤回桌面")
         self._mouse_chase_action.setText(
             "结束追鼠标" if target.is_in_mouse_game else "追鼠标"
         )

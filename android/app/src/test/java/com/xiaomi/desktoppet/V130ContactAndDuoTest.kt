@@ -399,4 +399,31 @@ class V130ContactAndDuoTest {
         assertNull(DuoManifestParser.parse("""{"version":1,"scenes":{}}""") { true })
         assertNull(DuoManifestParser.parse(validJson) { false })
     }
+
+    @Test
+    fun silhouetteContactAlignedXRemovesTransparentGapAndNotificationLabelsMatchUx() {
+        val anchorX = 500f
+        val width = 200f
+        val leftX = SocialCoordinator.computeContactAlignedX(
+            moverWidthPx = width,
+            anchorX = anchorX,
+            anchorWidthPx = width,
+            placeOnLeft = true,
+            overlapFrac = SocialCoordinator.PLAY_FIGHT_OVERLAP_FRAC,
+            minX = 0f,
+            maxX = 1080f,
+            moverBodyLeftRatio = 0.16f,
+            moverBodyRightRatio = 0.80f,
+            anchorBodyLeftRatio = 0.16f,
+            anchorBodyRightRatio = 0.80f,
+        )!!
+        val moverBodyRight = leftX + width * 0.80f
+        val anchorBodyLeft = anchorX + width * 0.16f
+        val expectedOverlap = (width * 0.64f) * SocialCoordinator.PLAY_FIGHT_OVERLAP_FRAC
+        assertEquals(expectedOverlap, moverBodyRight - anchorBodyLeft, 0.5f)
+        assertEquals("隐藏", com.xiaomi.desktoppet.overlay.PetOverlayService.notificationVisibilityActionLabel(true))
+        assertEquals("显示", com.xiaomi.desktoppet.overlay.PetOverlayService.notificationVisibilityActionLabel(false))
+        assertEquals("关闭互动", com.xiaomi.desktoppet.overlay.PetOverlayService.notificationInteractiveActionLabel(true))
+        assertEquals("开启互动", com.xiaomi.desktoppet.overlay.PetOverlayService.notificationInteractiveActionLabel(false))
+    }
 }

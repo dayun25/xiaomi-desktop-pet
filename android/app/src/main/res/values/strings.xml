@@ -3,8 +3,8 @@
     <string name="app_name">小咪桌宠</string>
     <string name="pet_subtitle">写实双猫悬浮桌宠 · 纯本地离线</string>
 
-    <string name="btn_summon_pet">召唤猫咪到桌面</string>
-    <string name="btn_hide_pet">收起全部猫咪</string>
+    <string name="btn_summon_pet">显示猫咪</string>
+    <string name="btn_hide_pet">隐藏猫咪</string>
 
     <string name="perm_section_title">权限与保活</string>
     <string name="perm_overlay_title">悬浮窗权限（必选）</string>
@@ -28,14 +28,14 @@
     <string name="section_companion_diary">📔 陪伴日记 &amp; 小饰品</string>
     <string name="btn_import_pet_zip">📦 导入宠物包 (.zip)</string>
     <string name="section_tools">陪伴小工具</string>
-    <string name="section_display">显示与打扰设置</string>
+    <string name="section_display">显示与防打扰设置</string>
     <string name="section_update">软件更新</string>
     <string name="section_guide">手势与双猫玩法</string>
 
-    <string name="guide_text">• 单击猫咪：摸头（眯眼蹭蹭 + 飘小心心）；躲藏时轻点探头、再点召回\n• 双击猫咪：随机触发真实照片彩蛋姿势\n• 按住拖动：拎起猫咪满屏逛，拖到左右屏边或屏幕顶部松手自动贴边/顶边/归角躲藏\n• 打字与操作页避让：弹出键盘时猫咪平滑滑到输入框上方左右两侧，收起键盘后在边缘多待一会儿再缓缓溜下来；选图/拍照/扫码/支付等操作页自动暂时隐藏，操作完再出现\n• 长按猫咪：弹出当前猫咪快捷菜单（投喂/切姿势/体型调整 0–200%/躲藏/低打扰/追指尖）\n• 双猫互动：小咪与小灰同屏可见时会自主触发 7 种互动与同框合体彩蛋</string>
+    <string name="guide_text">• 单击猫咪：摸头（眯眼蹭蹭 + 飘小心心）；躲藏时轻点探头、再点召唤\n• 双击猫咪：随机触发真实照片彩蛋姿势\n• 按住拖动：拎起猫咪满屏逛，拖到左右屏边或屏幕顶部松手自动贴边/顶边/归角躲藏\n• 打字与操作页避让：弹出键盘时猫咪平滑滑到输入框上方左右两侧，收起键盘后在边缘多待一会儿再缓缓溜下来；选图/拍照/扫码/支付等操作页自动暂时隐藏，操作完再出现\n• 长按猫咪：弹出当前猫咪快捷菜单（投喂/切姿势/体型调整 0–200%/躲藏与召唤/开启或关闭互动/追指尖）\n• 双猫互动：小咪与小灰同屏可见时会自主触发 7 种面对面互动与同框合体彩蛋</string>
 
     <string name="notif_channel_service">猫咪常驻陪伴</string>
-    <string name="notif_channel_service_desc">保持小咪与小灰在桌面稳定悬浮，状态栏常驻并提供交互开关与召回快捷按钮</string>
+    <string name="notif_channel_service_desc">保持小咪与小灰在桌面稳定悬浮，状态栏常驻并提供互动开关与召唤快捷按钮</string>
     <string name="notif_channel_reminder">猫咪陪伴提醒</string>
     <string name="notif_channel_reminder_desc">番茄钟专注/休息结束提醒与久坐喝水提醒</string>
 </resources>

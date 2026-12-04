@@ -1824,6 +1824,10 @@ class SocialCoordinator(
             overlapFrac = overlapFrac,
             minX = approacher.screenLeft,
             maxX = approacher.screenRight,
+            moverBodyLeftRatio = approacher.bodyLeftRatio,
+            moverBodyRightRatio = approacher.bodyRightRatio,
+            anchorBodyLeftRatio = anchorCat.bodyLeftRatio,
+            anchorBodyRightRatio = anchorCat.bodyRightRatio,
         )
     }
 
@@ -1877,17 +1881,17 @@ class SocialCoordinator(
 
         const val NUZZLE_MAX_DISTANCE_DP = 220f
         const val NUZZLE_GAP_HEAD_RATIO = 0.25f
-        const val NUZZLE_OVERLAP_FRAC = 0.12f
+        const val NUZZLE_OVERLAP_FRAC = 0.18f
         const val NUZZLE_DURATION_MS = 3_000L
         const val NUZZLE_APPROACH_TIMEOUT_MS = 10_000L
 
         const val GROUP_NAP_GAP_HEAD_RATIO = 0.45f
-        const val GROUP_NAP_OVERLAP_FRAC = 0.14f
+        const val GROUP_NAP_OVERLAP_FRAC = 0.18f
         const val GROUP_NAP_MIN_MS = 20_000L
         const val GROUP_NAP_MAX_MS = 35_000L
         const val GROUP_NAP_APPROACH_TIMEOUT_MS = 12_000L
 
-        const val FEED_SPECTATE_OVERLAP_FRAC = 0.04f
+        const val FEED_SPECTATE_OVERLAP_FRAC = 0.08f
 
         const val JEALOUSY_PAT_WINDOW_MS = 8_000L
         const val JEALOUSY_PAT_THRESHOLD = 3
@@ -1898,7 +1902,7 @@ class SocialCoordinator(
         const val PLAY_CHASE_MAX_MS = 6_000L
         const val PLAY_CHASE_SPEED_FACTOR = 1.4f
 
-        const val PLAY_FIGHT_OVERLAP_FRAC = 0.10f
+        const val PLAY_FIGHT_OVERLAP_FRAC = 0.18f
         const val PLAY_FIGHT_DURATION_MS = 3_600L
         const val PLAY_FIGHT_Z_SWAP_MS = 800L
         const val PLAY_FIGHT_APPROACH_TIMEOUT_MS = 10_000L
@@ -1935,12 +1939,22 @@ class SocialCoordinator(
             overlapFrac: Float,
             minX: Float,
             maxX: Float,
+            moverBodyLeftRatio: Float = 0f,
+            moverBodyRightRatio: Float = 1f,
+            anchorBodyLeftRatio: Float = 0f,
+            anchorBodyRightRatio: Float = 1f,
         ): Float? {
             if (moverWidthPx <= 0f || anchorWidthPx <= 0f) return null
             if ((maxX - minX) < moverWidthPx) return null
-            val overlap = minOf(moverWidthPx, anchorWidthPx) * overlapFrac.coerceIn(0f, 0.35f)
-            val leftCandidate = anchorX - moverWidthPx + overlap
-            val rightCandidate = anchorX + anchorWidthPx - overlap
+            val mLeftOff = moverWidthPx * moverBodyLeftRatio.coerceIn(0f, 0.45f)
+            val mRightOff = moverWidthPx * moverBodyRightRatio.coerceIn(0.55f, 1f)
+            val aLeft = anchorX + anchorWidthPx * anchorBodyLeftRatio.coerceIn(0f, 0.45f)
+            val aRight = anchorX + anchorWidthPx * anchorBodyRightRatio.coerceIn(0.55f, 1f)
+            val moverBodyW = (mRightOff - mLeftOff).coerceAtLeast(moverWidthPx * 0.35f)
+            val anchorBodyW = (aRight - aLeft).coerceAtLeast(anchorWidthPx * 0.35f)
+            val overlap = minOf(moverBodyW, anchorBodyW) * overlapFrac.coerceIn(0f, 0.45f)
+            val leftCandidate = (aLeft + overlap) - mRightOff
+            val rightCandidate = (aRight - overlap) - mLeftOff
 
             val leftFits = leftCandidate >= minX && (leftCandidate + moverWidthPx) <= maxX
             val rightFits = rightCandidate >= minX && (rightCandidate + moverWidthPx) <= maxX

@@ -36,6 +36,7 @@ class QuickMenuOverlay(
         fun onHideToCorner(petId: String)
         fun onRecallPet(petId: String)
         fun onToggleLowDisturbance()
+        fun onToggleTouchInteractive()
         fun onStartTouchChase(petId: String)
         fun onTriggerDuoInteraction()
         fun onSetPetVisible(petId: String, visible: Boolean)
@@ -79,7 +80,7 @@ class QuickMenuOverlay(
         }
 
         val statusSuffix = buildString {
-            if (snapshot.lowDisturbanceMode) append(" · 低打扰")
+            if (!snapshot.touchInteractive) append(" · 已关闭互动")
             if (pet.hideStage != HideStage.NONE) append(" · 躲藏中")
         }
 
@@ -207,16 +208,16 @@ class QuickMenuOverlay(
         }
         card.addView(seekBar)
 
-        // Edge hide & Low-Disturbance row (Blocks 06 & 07)
-        card.addView(sectionLabel("躲藏与低打扰"))
-        val dndLabel = if (snapshot.lowDisturbanceMode) "🔕 关闭低打扰" else "🔕 低打扰模式"
+        // Edge hide & interaction row
+        card.addView(sectionLabel("位置与互动"))
+        val interactiveLabel = if (snapshot.touchInteractive) "🐾 关闭互动（不挡手）" else "🐾 开启互动"
         card.addView(
             actionRow(
                 listOf(
                     "🧱 贴边" to { dismiss(); callbacks.onHideToEdge(targetId) },
                     "⬆️ 顶边" to { dismiss(); callbacks.onHideToTop(targetId) },
                     "🌙 角落" to { dismiss(); callbacks.onHideToCorner(targetId) },
-                    "📍 召回" to { dismiss(); callbacks.onRecallPet(targetId) },
+                    "📍 召唤" to { dismiss(); callbacks.onRecallPet(targetId) },
                 ),
                 primary = false,
             ),
@@ -224,7 +225,7 @@ class QuickMenuOverlay(
         card.addView(
             actionRow(
                 listOf(
-                    dndLabel to { dismiss(); callbacks.onToggleLowDisturbance() },
+                    interactiveLabel to { dismiss(); callbacks.onToggleTouchInteractive() },
                 ),
                 primary = false,
             ),
@@ -254,7 +255,7 @@ class QuickMenuOverlay(
                 listOf(
                     "⚙️ 主面板" to { dismiss(); callbacks.onOpenSettings() },
                     "🙈 隐藏${pet.petName}" to { dismiss(); callbacks.onSetPetVisible(targetId, false) },
-                    "🌙 收起全部" to { dismiss(); callbacks.onStopService() },
+                    "🙈 隐藏全部" to { dismiss(); callbacks.onStopService() },
                 ),
                 primary = false,
             ),

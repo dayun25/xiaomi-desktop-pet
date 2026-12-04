@@ -27,6 +27,7 @@ data class PetInstanceSnapshot(
 
 data class PetRuntimeSnapshot(
     val running: Boolean = false,
+    val allPetsHidden: Boolean = false,
     val primaryPetId: String = PetManifest.DEFAULT_PET_ID,
     val appConfig: AppPetConfig = AppPetConfig(),
     val pets: Map<String, PetInstanceSnapshot> = emptyMap(),

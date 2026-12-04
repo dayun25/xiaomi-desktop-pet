@@ -473,7 +473,7 @@ class PetCardWidget(QFrame):
         self.feed_btn.clicked.connect(lambda: self.feed_requested.emit(self.pet_id))
         action_row.addWidget(self.feed_btn)
 
-        self.recall_btn = QPushButton("📍 召回桌面")
+        self.recall_btn = QPushButton("📍 召唤回桌面")
         self.recall_btn.clicked.connect(lambda: self.recall_requested.emit(self.pet_id))
         action_row.addWidget(self.recall_btn)
 
@@ -633,7 +633,13 @@ class PetManagementPage(QWidget):
         self.low_disturbance_cb = QCheckBox("🌙 低打扰模式")
         self.low_disturbance_cb.setChecked(bool(self.pet_manager.config.low_disturbance_mode))
         self.low_disturbance_cb.toggled.connect(self.pet_manager.set_low_disturbance_mode)
+        self.low_disturbance_cb.setVisible(False)
         header_layout.addWidget(self.low_disturbance_cb)
+
+        self.touch_interactive_cb = QCheckBox("🐾 允许互动")
+        self.touch_interactive_cb.setChecked(bool(self.pet_manager.config.touch_interactive))
+        self.touch_interactive_cb.toggled.connect(self.pet_manager.set_touch_interactive)
+        header_layout.addWidget(self.touch_interactive_cb)
 
         show_all_btn = QPushButton("全部显示")
         show_all_btn.clicked.connect(self.pet_manager.show_all_pets)
@@ -643,7 +649,7 @@ class PetManagementPage(QWidget):
         hide_all_btn.clicked.connect(self.pet_manager.hide_all_pets)
         header_layout.addWidget(hide_all_btn)
 
-        recall_all_btn = QPushButton("召回桌面")
+        recall_all_btn = QPushButton("全部召唤")
         recall_all_btn.clicked.connect(lambda: self.pet_manager.recall_all_pets(announce=False))
         header_layout.addWidget(recall_all_btn)
 
@@ -760,9 +766,9 @@ class PetManagementPage(QWidget):
         visible_count = sum(
             1 for pid in self.pet_manager.windows if self.pet_manager.is_effectively_visible(pid)
         )
-        dnd_suffix = " · 🌙 低打扰模式已开启" if self.pet_manager.config.low_disturbance_mode else ""
+        inter_suffix = "" if self.pet_manager.config.touch_interactive else " · 仅画面陪伴（已关闭互动）"
         self.summary_label.setText(
-            f"共 {total} 只猫咪 · 当前桌面显示 {visible_count} 只{dnd_suffix}"
+            f"共 {total} 只猫咪 · 当前桌面显示 {visible_count} 只{inter_suffix}"
         )
 
     def rebuild_cards(self) -> None:

@@ -71,7 +71,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnTogglePet: TextView
     private lateinit var btnRecallAll: TextView
     private lateinit var btnDuoInteract: TextView
-    private lateinit var switchLowDisturbance: SwitchMaterial
 
     private lateinit var btnImportPetZip: TextView
     private lateinit var petCardsContainer: LinearLayout
@@ -262,7 +261,6 @@ class MainActivity : AppCompatActivity() {
         btnRecallAll = findViewById(R.id.btnRecallAll)
         btnDuoInteract = findViewById(R.id.btnDuoInteract)
         btnDuoInteract.visibility = if (discoveredManifests.size >= 2) View.VISIBLE else View.GONE
-        switchLowDisturbance = findViewById(R.id.switchLowDisturbance)
 
         btnImportPetZip = findViewById(R.id.btnImportPetZip)
         petCardsContainer = findViewById(R.id.petCardsContainer)
@@ -561,7 +559,7 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }
                         },
-                        "📍 召回" to {
+                        "📍 召唤" to {
                             requireRunningThen {
                                 PetOverlayService.sendCommand(this, PetOverlayService.ACTION_RECALL_PET) {
                                     putExtra(PetOverlayService.EXTRA_PET_ID, manifest.petId)
@@ -648,8 +646,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun bindClickHandlers() {
         btnTogglePet.setOnClickListener {
-            if (latestSnapshot.running) {
-                PetOverlayService.sendCommand(this, PetOverlayService.ACTION_STOP)
+            if (latestSnapshot.running && !latestSnapshot.allPetsHidden) {
+                PetOverlayService.sendCommand(this, PetOverlayService.ACTION_SET_ALL_HIDDEN) {
+                    putExtra(PetOverlayService.EXTRA_ENABLED, true)
+                }
+            } else if (latestSnapshot.running && latestSnapshot.allPetsHidden) {
+                PetOverlayService.sendCommand(this, PetOverlayService.ACTION_SET_ALL_HIDDEN) {
+                    putExtra(PetOverlayService.EXTRA_ENABLED, false)
+                }
             } else {
                 summonPets()
             }
@@ -678,24 +682,6 @@ class MainActivity : AppCompatActivity() {
                 )
             } catch (_: Exception) {
                 Toast.makeText(this, "无法打开文件选择器，请检查系统文件管理应用", Toast.LENGTH_LONG).show()
-            }
-        }
-
-        switchLowDisturbance.setOnCheckedChangeListener { _, isChecked ->
-            if (suppressCallbacks) return@setOnCheckedChangeListener
-            val current = repository.loadAppConfig(
-                discoveredManifests.map { it.petId },
-                discoveredManifests.associate { it.petId to it.defaultScalePercent },
-            )
-            val updated = current.copy(lowDisturbanceMode = isChecked).clamped()
-            repository.saveAppConfig(updated)
-            if (latestSnapshot.running) {
-                PetOverlayService.sendCommand(this, PetOverlayService.ACTION_SET_LOW_DISTURBANCE) {
-                    putExtra(PetOverlayService.EXTRA_ENABLED, isChecked)
-                }
-            } else {
-                latestSnapshot = latestSnapshot.copy(appConfig = updated)
-                renderSnapshot(latestSnapshot)
             }
         }
 
@@ -850,14 +836,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun launchTouchChaseFor(petId: String) {
-        if (latestSnapshot.lowDisturbanceMode) {
-            Toast.makeText(
-                this,
-                "当前处于低打扰模式，请先关闭低打扰再玩追指尖小游戏",
-                Toast.LENGTH_SHORT,
-            ).show()
-            return
-        }
         requireRunningThen {
             PetOverlayService.sendCommand(this, PetOverlayService.ACTION_START_TOUCH_CHASE) {
                 putExtra(PetOverlayService.EXTRA_PET_ID, petId)
@@ -868,7 +846,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun summonPets() {
         if (!Settings.canDrawOverlays(this)) {
-            Toast.makeText(this, "请先开启“悬浮窗权限”，再召唤猫咪哦~", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "请先开启“悬浮窗权限”，再显示猫咪哦~", Toast.LENGTH_SHORT).show()
             openOverlayPermissionSettings()
             return
         }
@@ -886,6 +864,10 @@ class MainActivity : AppCompatActivity() {
         }
         if (!latestSnapshot.running) {
             PetOverlayService.sendCommand(this, PetOverlayService.ACTION_START)
+        } else if (latestSnapshot.allPetsHidden) {
+            PetOverlayService.sendCommand(this, PetOverlayService.ACTION_SET_ALL_HIDDEN) {
+                putExtra(PetOverlayService.EXTRA_ENABLED, false)
+            }
         }
         block()
     }
@@ -893,24 +875,25 @@ class MainActivity : AppCompatActivity() {
     private fun renderSnapshot(snapshot: PetRuntimeSnapshot) {
         val catNames = discoveredManifests.joinToString(" & ") { it.petName }.ifEmpty { "小咪" }
         val activeCount = snapshot.pets.values.count { it.attached }
-        tvOverviewSummary.text = if (snapshot.running) {
+        val isShowingNow = snapshot.running && !snapshot.allPetsHidden
+        tvOverviewSummary.text = if (isShowingNow) {
             "$catNames · 屏幕上活跃 $activeCount/${discoveredManifests.size} 只"
+        } else if (snapshot.running && snapshot.allPetsHidden) {
+            "$catNames · 已暂时隐藏（点「显示猫咪」或状态栏「显示」随时回来）"
         } else {
             "已发现 $catNames（共 ${discoveredManifests.size} 只）· 可独立调节显示与体型"
         }
 
-        if (snapshot.running) {
+        if (isShowingNow) {
             tvRunningBadge.text = when {
-                !snapshot.touchInteractive && snapshot.lowDisturbanceMode -> "不可交互 · 低打扰"
-                !snapshot.touchInteractive -> "仅画面（不可交互）"
-                snapshot.lowDisturbanceMode -> "低打扰中"
+                !snapshot.touchInteractive -> "仅画面陪伴（已关闭互动）"
                 else -> "桌面陪伴中"
             }
             tvRunningBadge.background = ContextCompat.getDrawable(this, R.drawable.bg_badge_ok)
             tvRunningBadge.setTextColor(ContextCompat.getColor(this, R.color.status_ok))
             btnTogglePet.text = getString(R.string.btn_hide_pet)
         } else {
-            tvRunningBadge.text = "休息中"
+            tvRunningBadge.text = "已隐藏"
             tvRunningBadge.background = ContextCompat.getDrawable(this, R.drawable.bg_badge_warn)
             tvRunningBadge.setTextColor(ContextCompat.getColor(this, R.color.status_warn))
             btnTogglePet.text = getString(R.string.btn_summon_pet)
@@ -918,7 +901,6 @@ class MainActivity : AppCompatActivity() {
 
         suppressCallbacks = true
 
-        switchLowDisturbance.isChecked = snapshot.lowDisturbanceMode
         switchWater.isChecked = if (snapshot.running) snapshot.waterEnabled else snapshot.appConfig.waterReminderEnabled
         switchBubble.isChecked = snapshot.appConfig.bubbleEnabled
         switchAvoidKeyboard.isChecked = snapshot.appConfig.avoidKeyboard

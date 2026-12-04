@@ -149,7 +149,12 @@ class SocialAndHideDndTest {
         val approach = cmds.filterIsInstance<SocialCommand.WalkTo>().single()
         assertEquals("xiaohui", approach.petId)
         assertEquals("walk_right", approach.walkState)
-        assertTrue("Spectator stops outside fed cat body", approach.targetX + 200f * 0.82f < xiaomi.bodyLeftX)
+        val spectatorBodyRight = approach.targetX + 200f * 0.82f
+        val overlapPx = spectatorBodyRight - xiaomi.bodyLeftX
+        assertTrue(
+            "Spectator should sit closely beside fed cat with gentle overlap, got overlap=$overlapPx",
+            overlapPx in 0f..(xiaomi.bodyWidthPx * 0.25f),
+        )
 
         // Repeated feed while xiaohui is still approaching -> keeps current approach untouched!
         val repeatCmds = coordinator.onPetFed("xiaomi", listOf(xiaomi, xiaohuiFar.copy(x = 240f)), lowDisturbanceMode = false)
@@ -448,7 +453,12 @@ class SocialAndHideDndTest {
         assertTrue("Nap duration should be 20..35s", scene!!.napDurationMs in 20_000L..35_000L)
         val walk = cmds.filterIsInstance<SocialCommand.WalkTo>().single()
         assertEquals("xiaohui", walk.petId)
-        assertTrue("Partner stops outside sleeper body width", walk.targetX + 200f * 0.82f < sleeper.bodyLeftX)
+        val partnerBodyRight = walk.targetX + 200f * 0.82f
+        val napOverlapPx = partnerBodyRight - sleeper.bodyLeftX
+        assertTrue(
+            "Partner should snuggle gently against sleeper body, got overlap=$napOverlapPx",
+            napOverlapPx in 0f..(sleeper.bodyWidthPx * 0.30f),
+        )
 
         // Partner arrives -> curls up into sleep together
         nowMs = 12_000L

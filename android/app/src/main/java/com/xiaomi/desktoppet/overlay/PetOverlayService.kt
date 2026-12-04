@@ -117,7 +117,10 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
     private var activeSceneState: ForegroundSceneState = ForegroundSceneState()
     private var pendingSceneState: ForegroundSceneState? = null
     private var sceneAutoHidden: Boolean = false
+    private var allPetsHidden: Boolean = false
     private val imeProbeRect = Rect()
+
+    private fun isGloballyHidden(): Boolean = sceneAutoHidden || allPetsHidden
 
     private val keyboardDebounceRunnable = Runnable {
         val next = pendingKeyboardState ?: return@Runnable
@@ -241,9 +244,16 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         val knownIds = manifests.map { it.petId }
         val defaultPercents = manifests.associate { it.petId to it.defaultScalePercent }
         companionStats = repository.loadCompanionStats()
-        appConfig = repository.loadAppConfig(knownIds, defaultPercents)
-            .copy(companionStatsJson = companionStats.toJson())
+        val loadedCfg = repository.loadAppConfig(knownIds, defaultPercents)
+        appConfig = loadedCfg
+            .copy(
+                lowDisturbanceMode = false,
+                companionStatsJson = companionStats.toJson(),
+            )
             .clamped()
+        if (loadedCfg.lowDisturbanceMode) {
+            repository.saveAppConfig(appConfig)
+        }
         primaryPetId = if (manifests.any { it.petId == PetManifest.DEFAULT_PET_ID }) {
             PetManifest.DEFAULT_PET_ID
         } else {
@@ -325,9 +335,24 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         val targetPetId = intent?.getStringExtra(EXTRA_PET_ID)?.takeIf { it.isNotBlank() } ?: primaryPetId
 
         when (intent?.action) {
+            ACTION_START -> {
+                if (allPetsHidden) {
+                    setAllPetsHidden(false)
+                }
+            }
+
             ACTION_STOP -> {
                 stopSelf()
                 return START_NOT_STICKY
+            }
+
+            ACTION_SET_ALL_HIDDEN -> {
+                val hidden = intent.getBooleanExtra(EXTRA_ENABLED, !allPetsHidden)
+                setAllPetsHidden(hidden)
+            }
+
+            ACTION_TOGGLE_ALL_HIDDEN -> {
+                setAllPetsHidden(!allPetsHidden)
             }
 
             ACTION_FEED -> {
@@ -720,11 +745,12 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 c.setSceneAutoHidden(true)
             }
         } else {
-            soundPlayer?.lowDisturbance = appConfig.lowDisturbanceMode
+            val stillHidden = isGloballyHidden()
+            soundPlayer?.lowDisturbance = appConfig.lowDisturbanceMode || stillHidden
             for (c in controllers.values) {
-                c.setSceneAutoHidden(false)
+                c.setSceneAutoHidden(stillHidden)
             }
-            if (appConfig.avoidKeyboard && activeKeyboardState.visible) {
+            if (!stillHidden && appConfig.avoidKeyboard && activeKeyboardState.visible) {
                 applyKeyboardStateChange(activeKeyboardState)
             }
         }
@@ -908,6 +934,8 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 widthPx = w,
                 heightPx = h,
                 groundY = bounds.groundYFor(h.roundToInt()).toFloat(),
+                bodyLeftRatio = 0.16f,
+                bodyRightRatio = 0.80f,
                 isDragging = c.isDragging,
                 isHiddenAtEdge = c.hideStage != HideStage.NONE,
                 isInGame = touchChaseOverlay?.showingPetIds()?.contains(c.petId) == true,
@@ -924,7 +952,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
     }
 
     private fun runSocialTick() {
-        if (sceneAutoHidden) return
+        if (isGloballyHidden()) return
         val bounds = computeScreenBounds()
         val commands = socialCoordinator.tick(
             cats = buildSocialSnapshots(bounds),
@@ -1421,7 +1449,35 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         publishSnapshot()
     }
 
+    private fun setAllPetsHidden(hidden: Boolean) {
+        if (allPetsHidden == hidden) {
+            refreshNotification()
+            publishSnapshot()
+            return
+        }
+        allPetsHidden = hidden
+        val effectiveHidden = isGloballyHidden()
+        if (hidden) {
+            quickMenuOverlay?.dismiss()
+            touchChaseOverlay?.dismiss()
+            applySocialCommands(socialCoordinator.cancelAll(applyCooldown = false, endReason = "user_hide_all"))
+            endActiveDuoOverlay(immediate = true)
+        }
+        soundPlayer?.lowDisturbance = appConfig.lowDisturbanceMode || effectiveHidden
+        for (c in controllers.values) {
+            c.setSceneAutoHidden(effectiveHidden)
+        }
+        if (!effectiveHidden && appConfig.avoidKeyboard && activeKeyboardState.visible) {
+            applyKeyboardStateChange(activeKeyboardState)
+        }
+        refreshNotification()
+        publishSnapshot()
+    }
+
     private fun recallAllPets(announce: Boolean) {
+        if (allPetsHidden) {
+            setAllPetsHidden(false)
+        }
         applySocialCommands(socialCoordinator.cancelAll(applyCooldown = false))
         endActiveDuoOverlay()
         controllers.values.forEach { c ->
@@ -1431,6 +1487,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             }
         }
         persistAppConfig()
+        refreshNotification()
         publishSnapshot()
     }
 
@@ -1938,6 +1995,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         PetRuntimeBus.publish(
             PetRuntimeSnapshot(
                 running = serviceReady,
+                allPetsHidden = allPetsHidden,
                 primaryPetId = primaryPetId,
                 appConfig = appConfig,
                 pets = petSnapshots,
@@ -1972,6 +2030,9 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
     override fun onToggleLowDisturbance() =
         applyLowDisturbanceMode(!appConfig.lowDisturbanceMode, persist = true)
 
+    override fun onToggleTouchInteractive() =
+        setTouchInteractive(!appConfig.touchInteractive)
+
     override fun onStartTouchChase(petId: String) = launchTouchChase(petId)
 
     override fun onTriggerDuoInteraction() = triggerManualDuoInteraction()
@@ -1985,7 +2046,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         startActivity(intent)
     }
 
-    override fun onStopService() = stopSelf()
+    override fun onStopService() = setAllPetsHidden(true)
 
     // ---- Per-Cat Instance Controller ----
 
@@ -4065,6 +4126,15 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val toggleVisibilityIntent = PendingIntent.getService(
+            this,
+            103,
+            Intent(this, PetOverlayService::class.java).apply {
+                action = ACTION_TOGGLE_ALL_HIDDEN
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
         val toggleInteractiveIntent = PendingIntent.getService(
             this,
             101,
@@ -4097,8 +4167,8 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         } else {
             ""
         }
-        val dndSuffix = if (appConfig.lowDisturbanceMode) " · 🔕低打扰" else ""
-        val interactiveSuffix = if (appConfig.touchInteractive) "" else " · 不可交互"
+        val visibilityActionLabel = notificationVisibilityActionLabel(!allPetsHidden)
+        val interactiveSuffix = if (appConfig.touchInteractive) "" else " · 已关闭互动"
         val interactiveActionLabel = notificationInteractiveActionLabel(appConfig.touchInteractive)
 
         val activeNames = controllers.values
@@ -4106,10 +4176,15 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             .joinToString(" & ") { it.manifest.petName }
             .ifEmpty { "小咪" }
         val primaryState = controllers[primaryPetId]?.petState ?: PetState()
+        val contentTitle = if (allPetsHidden) {
+            "${activeNames}已隐藏（点「显示」随时回来）"
+        } else {
+            "${activeNames}正在桌面陪你$interactiveSuffix$pomoSuffix"
+        }
 
         return NotificationCompat.Builder(this, CHANNEL_SERVICE)
             .setSmallIcon(R.drawable.ic_pet_notification)
-            .setContentTitle("${activeNames}正在桌面陪你$interactiveSuffix$dndSuffix$pomoSuffix")
+            .setContentTitle(contentTitle)
             .setContentText("心情 ${primaryState.mood} | 饱食 ${primaryState.hunger} | 亲密 ${primaryState.affection}")
             .setOngoing(true)
             .setAutoCancel(false)
@@ -4117,8 +4192,9 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(openAppIntent)
             .setDeleteIntent(restoreNotificationIntent)
+            .addAction(0, visibilityActionLabel, toggleVisibilityIntent)
+            .addAction(0, "召唤", recallIntent)
             .addAction(0, interactiveActionLabel, toggleInteractiveIntent)
-            .addAction(0, "召回", recallIntent)
             .build()
             .apply {
                 flags = flags or Notification.FLAG_ONGOING_EVENT or Notification.FLAG_NO_CLEAR
@@ -4198,6 +4274,8 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         const val ACTION_SET_AVOID_KEYBOARD = "com.xiaomi.desktoppet.action.SET_AVOID_KEYBOARD"
         const val ACTION_SET_TOUCH_INTERACTIVE = "com.xiaomi.desktoppet.action.SET_TOUCH_INTERACTIVE"
         const val ACTION_TOGGLE_TOUCH_INTERACTIVE = "com.xiaomi.desktoppet.action.TOGGLE_TOUCH_INTERACTIVE"
+        const val ACTION_SET_ALL_HIDDEN = "com.xiaomi.desktoppet.action.SET_ALL_HIDDEN"
+        const val ACTION_TOGGLE_ALL_HIDDEN = "com.xiaomi.desktoppet.action.TOGGLE_ALL_HIDDEN"
         const val ACTION_RESTORE_NOTIFICATION = "com.xiaomi.desktoppet.action.RESTORE_NOTIFICATION"
         const val ACTION_RECALL_PET = "com.xiaomi.desktoppet.action.RECALL_PET"
         const val ACTION_RECALL_ALL = "com.xiaomi.desktoppet.action.RECALL_ALL"
@@ -4231,8 +4309,11 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             }
         }
 
+        internal fun notificationVisibilityActionLabel(showing: Boolean): String =
+            if (showing) "隐藏" else "显示"
+
         internal fun notificationInteractiveActionLabel(interactive: Boolean): String =
-            if (interactive) "关闭交互" else "开启交互"
+            if (interactive) "关闭互动" else "开启互动"
 
         fun sendCommand(context: Context, action: String, extras: (Intent.() -> Unit)? = null) {
             val intent = Intent(context, PetOverlayService::class.java).apply {

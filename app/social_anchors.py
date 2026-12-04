@@ -11,10 +11,10 @@ DUO_MIN_SCALE_RATIO: float = 0.85
 DUO_MAX_SCALE_RATIO: float = 1.15
 
 # Gentle overlap fractions of the smaller cat's visible body width for Plan 1 scenes.
-NUZZLE_OVERLAP_FRAC: float = 0.12
-PLAY_FIGHT_OVERLAP_FRAC: float = 0.10
-GROUP_NAP_OVERLAP_FRAC: float = 0.14
-FEED_SPECTATE_OVERLAP_FRAC: float = 0.04
+NUZZLE_OVERLAP_FRAC: float = 0.18
+PLAY_FIGHT_OVERLAP_FRAC: float = 0.18
+GROUP_NAP_OVERLAP_FRAC: float = 0.18
+FEED_SPECTATE_OVERLAP_FRAC: float = 0.08
 
 # Maximum allowed actual overlap fraction (of smaller body width) after screen-edge clamping
 # before rejecting a side as having insufficient room without heavy body stacking.

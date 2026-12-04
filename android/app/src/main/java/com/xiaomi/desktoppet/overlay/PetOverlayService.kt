@@ -43,7 +43,6 @@ import com.xiaomi.desktoppet.engine.CompanionTools
 import com.xiaomi.desktoppet.engine.DndCatInput
 import com.xiaomi.desktoppet.engine.DndSettleAction
 import com.xiaomi.desktoppet.engine.DualChaseMode
-import com.xiaomi.desktoppet.engine.DuoSplitScaleMesh
 import com.xiaomi.desktoppet.engine.EdgeHideController
 import com.xiaomi.desktoppet.engine.EdgeHideLayout
 import com.xiaomi.desktoppet.engine.ForegroundSceneMode
@@ -448,7 +447,8 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             }
 
             ACTION_TRIGGER_DUO_INTERACTION -> {
-                triggerManualDuoInteraction()
+                val preferredScene = intent.getStringExtra(EXTRA_DUO_SCENE_KEY)
+                triggerManualDuoInteraction(preferredScene)
             }
 
             ACTION_START_TOUCH_CHASE -> {
@@ -468,6 +468,12 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 val accessoryId = intent.getStringExtra(EXTRA_ACCESSORY_ID)
                     ?: PetInstanceConfig.DEFAULT_ACCESSORY_ID
                 setPetAccessory(targetPetId, accessoryId)
+            }
+
+            ACTION_SET_INTERACTION_FX -> {
+                val fxId = intent.getStringExtra(EXTRA_INTERACTION_FX)
+                    ?: CompanionStatsEngine.DEFAULT_INTERACTION_FX
+                setInteractionFx(fxId)
             }
         }
         return START_STICKY
@@ -648,6 +654,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.END
+            alpha = 0f
             @Suppress("DEPRECATION")
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         }
@@ -1025,7 +1032,13 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                     val c = controllers[cmd.petId] ?: continue
                     if (!c.overlayAttached) continue
                     val params = c.petParams ?: continue
-                    c.physics.spawnHearts(params.width, params.height, density, count = cmd.count)
+                    c.physics.spawnHearts(
+                        params.width,
+                        params.height,
+                        density,
+                        count = cmd.count,
+                        fxStyle = appConfig.interactionFx,
+                    )
                     c.petView?.updateHearts(c.physics.hearts)
                     syncMotionLoop()
                 }
@@ -1121,7 +1134,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
 
         val bounds = computeScreenBounds()
         val aspect = bmp.height.toFloat() / bmp.width.toFloat()
-        val bowlW = (54f * avgScale.coerceAtLeast(0.35f) * density)
+        val bowlW = (44f * avgScale.coerceAtLeast(0.35f) * density)
             .roundToInt()
             .coerceIn((24f * density).roundToInt(), bounds.width)
         val bowlH = (bowlW * aspect)
@@ -1149,6 +1162,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             gravity = Gravity.TOP or Gravity.START
             x = leftX
             y = topY
+            alpha = resolveOverlayAlpha(interactive = false, multiWindowOverlapSafe = true)
         }
         try {
             windowManager.addView(bowlView, params)
@@ -1182,19 +1196,12 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         val aspect = manifest.canvasHeight.toFloat().coerceAtLeast(1f) /
             manifest.canvasWidth.toFloat().coerceAtLeast(1f)
         val minDimPx = (48f * density).roundToInt().coerceAtMost(bounds.width)
-        val baseW = (BASE_DUO_DP * cmd.avgScale * spec.displayScale * density)
-            .coerceIn(minDimPx.toFloat(), bounds.width.toFloat())
-        val baseH = (baseW * aspect)
-            .coerceIn(minDimPx.coerceAtMost(bounds.height).toFloat(), bounds.height.toFloat())
-        val mesh = DuoSplitScaleMesh.compute(
-            baseWidthPx = baseW,
-            baseHeightPx = baseH,
-            leftScalePct = cmd.leftScalePercent,
-            rightScalePct = cmd.rightScalePercent,
-            centerPlateauHalf = if (cmd.sceneKey == "duo_meal") 0.11f else 0f,
-        )
-        val duoW = mesh.winWidthPx.coerceIn(minDimPx, bounds.width)
-        val duoH = mesh.winHeightPx.coerceIn(minDimPx.coerceAtMost(bounds.height), bounds.height)
+        val duoW = (BASE_DUO_DP * cmd.avgScale * spec.displayScale * density)
+            .roundToInt()
+            .coerceIn(minDimPx, bounds.width)
+        val duoH = (duoW * aspect)
+            .roundToInt()
+            .coerceIn(minDimPx.coerceAtMost(bounds.height), bounds.height)
         val leftX = (cmd.centerX - duoW * 0.5f)
             .roundToInt()
             .coerceIn(bounds.left, maxOf(bounds.left, bounds.right - duoW))
@@ -1206,7 +1213,6 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             interruptActiveDuoEaster("touch")
         }.apply {
             alpha = 0f
-            setSplitScaleMesh(mesh)
         }
         val params = WindowManager.LayoutParams(
             duoW,
@@ -1237,7 +1243,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             params = params,
             endsAtMs = SystemClock.elapsedRealtime() + durationMs,
         )
-        duo.physics.spawnHearts(duoW, duoH, density, count = 4)
+        duo.physics.spawnHearts(duoW, duoH, density, count = 4, fxStyle = appConfig.interactionFx)
         activeDuoOverlay = duo
         renderActiveDuoFrame(duo)
 
@@ -1420,7 +1426,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         publishSnapshot()
     }
 
-    private fun triggerManualDuoInteraction() {
+    private fun triggerManualDuoInteraction(preferredSceneKey: String? = null) {
         if (appConfig.lowDisturbanceMode) {
             Toast.makeText(this, "当前处于低打扰模式，请先关闭低打扰再互动哦~", Toast.LENGTH_SHORT).show()
             return
@@ -1437,6 +1443,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             bounds = bounds,
             density = density,
             nowMs = SystemClock.elapsedRealtime(),
+            preferredSceneKey = preferredSceneKey,
         )
         applySocialCommands(commands)
     }
@@ -1656,22 +1663,29 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         publishSnapshot()
     }
 
-    private fun resolveOverlayAlpha(interactive: Boolean): Float {
+    private fun resolveOverlayAlpha(
+        interactive: Boolean,
+        multiWindowOverlapSafe: Boolean = controllers.size >= 2,
+    ): Float {
         if (interactive) return 1.0f
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val inputManager = getSystemService(InputManager::class.java)
             val maxOpacity = inputManager?.maximumObscuringOpacityForTouch
-            if (maxOpacity != null && maxOpacity.isFinite()) {
-                return maxOpacity.coerceIn(0.1f, 1.0f)
-            }
-            return 0.8f
+            return computeSafePassThroughAlpha(
+                systemMaxOpacity = maxOpacity,
+                multiWindowOverlapSafe = multiWindowOverlapSafe,
+            )
         }
         return 1.0f
     }
 
-    private fun applyTouchInteractiveToParams(params: WindowManager.LayoutParams, interactive: Boolean) {
+    private fun applyTouchInteractiveToParams(
+        params: WindowManager.LayoutParams,
+        interactive: Boolean,
+        multiWindowOverlapSafe: Boolean = controllers.size >= 2,
+    ) {
         params.flags = resolveOverlayTouchFlags(interactive)
-        params.alpha = resolveOverlayAlpha(interactive)
+        params.alpha = resolveOverlayAlpha(interactive, multiWindowOverlapSafe)
     }
 
     private fun setTouchInteractive(enabled: Boolean) {
@@ -1697,7 +1711,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             }
         }
         activeDuoOverlay?.let { duo ->
-            applyTouchInteractiveToParams(duo.params, enabled)
+            applyTouchInteractiveToParams(duo.params, enabled, multiWindowOverlapSafe = false)
             try {
                 windowManager.updateViewLayout(duo.view, duo.params)
             } catch (_: Exception) {
@@ -1728,6 +1742,22 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         val c = controllers[petId] ?: return
         c.setAccessory(cleanId)
         persistAppConfig()
+        publishSnapshot()
+    }
+
+    private fun setInteractionFx(fxId: String) {
+        val cleanFx = CompanionStatsEngine.normalizeInteractionFx(fxId)
+        appConfig = appConfig.copy(interactionFx = cleanFx).clamped()
+        persistAppConfig()
+        if (!appConfig.lowDisturbanceMode && !isGloballyHidden()) {
+            for (c in controllers.values) {
+                val params = c.petParams ?: continue
+                if (!c.overlayAttached) continue
+                c.physics.spawnHearts(params.width, params.height, density, count = 2, fxStyle = cleanFx)
+                c.petView?.updateHearts(c.physics.hearts)
+            }
+            syncMotionLoop()
+        }
         publishSnapshot()
     }
 
@@ -3893,7 +3923,13 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             recordCompanionInteraction(InteractionKind.PAT)
             val params = petParams
             if (params != null && !appConfig.lowDisturbanceMode) {
-                physics.spawnHearts(params.width, params.height, density, count = 3)
+                physics.spawnHearts(
+                    params.width,
+                    params.height,
+                    density,
+                    count = 3,
+                    fxStyle = appConfig.interactionFx,
+                )
             }
             setState(
                 stateName = "patpat",
@@ -3920,7 +3956,13 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             recordCompanionInteraction(InteractionKind.FEED)
             val params = petParams
             if (params != null && !appConfig.lowDisturbanceMode) {
-                physics.spawnHearts(params.width, params.height, density, count = 2)
+                physics.spawnHearts(
+                    params.width,
+                    params.height,
+                    density,
+                    count = 2,
+                    fxStyle = appConfig.interactionFx,
+                )
             }
             setState(
                 stateName = "feed",
@@ -4379,6 +4421,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         const val ACTION_RELOAD_PETS = "com.xiaomi.desktoppet.action.RELOAD_PETS"
         const val ACTION_SET_SOUND_FX = "com.xiaomi.desktoppet.action.SET_SOUND_FX"
         const val ACTION_SET_ACCESSORY = "com.xiaomi.desktoppet.action.SET_ACCESSORY"
+        const val ACTION_SET_INTERACTION_FX = "com.xiaomi.desktoppet.action.SET_INTERACTION_FX"
 
         const val EXTRA_PET_ID = "pet_id"
         const val EXTRA_SNACK_TYPE = "snack_type"
@@ -4388,16 +4431,38 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         const val EXTRA_ENABLED = "enabled"
         const val EXTRA_HIDE_ANCHOR = "hide_anchor"
         const val EXTRA_ACCESSORY_ID = "accessory_id"
+        const val EXTRA_INTERACTION_FX = "interaction_fx"
+        const val EXTRA_DUO_SCENE_KEY = "duo_scene_key"
 
         internal fun resolveOverlayTouchFlags(interactive: Boolean): Int {
-            val base = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
             return if (interactive) {
-                base
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
             } else {
-                base or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                // Omit FLAG_NOT_TOUCH_MODAL when non-touchable for clean click-through on Android 12+ OEMs.
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
             }
+        }
+
+        internal fun computeSafePassThroughAlpha(
+            systemMaxOpacity: Float?,
+            multiWindowOverlapSafe: Boolean,
+        ): Float {
+            val maxOp = if (systemMaxOpacity != null && systemMaxOpacity.isFinite()) {
+                systemMaxOpacity.coerceIn(0.1f, 1.0f)
+            } else {
+                0.8f
+            }
+            // Leave a 0.05 safety margin below systemMaxOpacity to avoid float-rounding rejection on Android 12+
+            // (e.g. HyperOS/MIUI). When 2+ cats can overlap, use 1 - sqrt(1 - safeMax) so combined opacity
+            // 1 - (1 - a)^2 stays strictly below systemMaxOpacity even when two cats fully overlap!
+            val safeSingle = (maxOp - 0.05f).coerceIn(0.1f, 0.75f)
+            if (!multiWindowOverlapSafe) return safeSingle
+            val overlapSafe = (1.0 - kotlin.math.sqrt((1.0 - safeSingle).coerceAtLeast(0.05))).toFloat()
+            return overlapSafe.coerceIn(0.1f, safeSingle)
         }
 
         internal fun notificationVisibilityActionLabel(showing: Boolean): String =

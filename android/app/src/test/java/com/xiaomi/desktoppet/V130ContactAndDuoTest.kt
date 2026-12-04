@@ -1,7 +1,6 @@
 package com.xiaomi.desktoppet
 
 import com.xiaomi.desktoppet.engine.CatSocialSnapshot
-import com.xiaomi.desktoppet.engine.DuoSplitScaleMesh
 import com.xiaomi.desktoppet.engine.ScreenBounds
 import com.xiaomi.desktoppet.engine.SocialCommand
 import com.xiaomi.desktoppet.engine.SocialCoordinator
@@ -61,11 +60,11 @@ class V130ContactAndDuoTest {
     fun canTriggerDuoEasterEnforcesStrictRatioBoundsAndAverageScale() {
         assertTrue(SocialCoordinator.canTriggerDuoEaster(100, 100))
         assertTrue(SocialCoordinator.canTriggerDuoEaster(70, 60))
-        assertTrue(SocialCoordinator.canTriggerDuoEaster(65, 100))
-        assertTrue(SocialCoordinator.canTriggerDuoEaster(155, 100))
+        assertTrue(SocialCoordinator.canTriggerDuoEaster(75, 100))
+        assertTrue(SocialCoordinator.canTriggerDuoEaster(135, 100))
 
-        assertFalse(SocialCoordinator.canTriggerDuoEaster(64, 100))
-        assertFalse(SocialCoordinator.canTriggerDuoEaster(156, 100))
+        assertFalse(SocialCoordinator.canTriggerDuoEaster(74, 100))
+        assertFalse(SocialCoordinator.canTriggerDuoEaster(136, 100))
         assertFalse(SocialCoordinator.canTriggerDuoEaster(60, 160))
         assertFalse(SocialCoordinator.canTriggerDuoEaster(0, 100))
         assertFalse(SocialCoordinator.canTriggerDuoEaster(100, 0))
@@ -430,29 +429,8 @@ class V130ContactAndDuoTest {
     }
 
     @Test
-    fun splitScaleMeshAndExtremeRatioFallbackCommandsWorkCleanly() {
-        assertEquals(70 to 60, DuoSplitScaleMesh.resolveDuoLeftRightScales("xiaomi", 70, "xiaohui", 60))
-        assertEquals(70 to 60, DuoSplitScaleMesh.resolveDuoLeftRightScales("xiaohui", 60, "xiaomi", 70))
-
-        val idMesh = DuoSplitScaleMesh.compute(300f, 200f, 80, 80)
-        assertTrue(idMesh.isIdentity)
-        assertEquals(300, idMesh.winWidthPx)
-        assertEquals(200, idMesh.winHeightPx)
-
-        val asym = DuoSplitScaleMesh.compute(300f, 200f, 100, 65)
-        assertFalse(asym.isIdentity)
-        assertTrue(asym.relLeft > 1.15f)
-        assertTrue(asym.relRight < 0.85f)
-        assertEquals(300, asym.winWidthPx)
-        assertTrue(asym.winHeightPx > 200)
-        val count = asym.meshCols + 1
-        assertEquals(count * 4, asym.verts.size)
-        val leftTopY = asym.verts[1]
-        val rightTopY = asym.verts[(count - 1) * 2 + 1]
-        assertTrue(leftTopY >= 0f)
-        assertTrue(rightTopY > leftTopY)
-
-        // Extreme ratio (160% vs 50%) blocks duo_meal and emits ShowSharedBowl
+    fun extremeRatioFallbackEmitsSharedBowlAndHideCommands() {
+        // Extreme ratio (160% vs 50%) blocks duo_meal and emits ShowSharedBowl / HideSharedBowl
         val coord = SocialCoordinator(
             nowMs = { 1_000L },
             rng = Random(7),
@@ -471,5 +449,16 @@ class V130ContactAndDuoTest {
         assertTrue(watchCmds.any { it is SocialCommand.ShowSharedBowl })
         val cancelCmds = coord.cancelAll()
         assertTrue(cancelCmds.any { it is SocialCommand.HideSharedBowl })
+
+        // Verify Android 12+ safe pass-through alpha keeps combined opacity < system max (0.80f)
+        val singleAlpha = com.xiaomi.desktoppet.overlay.PetOverlayService.computeSafePassThroughAlpha(0.8f, false)
+        val dualAlpha = com.xiaomi.desktoppet.overlay.PetOverlayService.computeSafePassThroughAlpha(0.8f, true)
+        assertTrue(singleAlpha < 0.8f)
+        val combinedDualOpacity = 1.0 - (1.0 - dualAlpha) * (1.0 - dualAlpha)
+        assertTrue("Combined dual opacity $combinedDualOpacity must be < 0.80", combinedDualOpacity < 0.80)
+        // Verify interaction FX catalog has all 4 styles unlocked
+        assertEquals(4, com.xiaomi.desktoppet.engine.CompanionStatsEngine.INTERACTION_FX_CATALOG.size)
+        assertEquals("sakura_petals", com.xiaomi.desktoppet.engine.CompanionStatsEngine.normalizeInteractionFx("sakura_petals"))
+        assertEquals("pink_hearts", com.xiaomi.desktoppet.engine.CompanionStatsEngine.normalizeInteractionFx("unknown"))
     }
 }

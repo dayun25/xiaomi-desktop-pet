@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -38,7 +39,12 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from app.accessories import ACCESSORY_CATALOG, is_accessory_unlocked
+from app.accessories import (
+    ACCESSORY_CATALOG,
+    INTERACTION_FX_CATALOG,
+    is_accessory_unlocked,
+    normalize_interaction_fx,
+)
 from app.config import APP_CENTER_TITLE, SCALE_PCT_MAX, SCALE_PCT_MIN, _is_frozen
 from app.pet_manager import (
     IMAGE_EXTS,
@@ -195,6 +201,43 @@ QPushButton#DangerBtn {
 }
 QPushButton#DangerBtn:hover {
     background-color: #FCECEF;
+}
+QPushButton#DuoBtn {
+    background-color: #FFF2F5;
+    color: #7A2E43;
+    border: 1px solid #EFB8C6;
+}
+QPushButton#DuoBtn:hover {
+    background-color: #FFE4EC;
+}
+QPushButton#ActiveGreenBtn {
+    background-color: #E8F4EE;
+    color: #256A49;
+    border: 1px solid #A8D4BC;
+}
+QPushButton#ActiveGreenBtn:hover {
+    background-color: #DAF0E4;
+}
+QPushButton#FxPill {
+    background-color: #F7F1E8;
+    color: #3A2E26;
+    border: 1px solid #DFD3C3;
+    border-radius: 14px;
+    padding: 4px 12px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QPushButton#FxPill:hover {
+    background-color: #EFE6D9;
+}
+QPushButton#FxPillSelected {
+    background-color: #C7743A;
+    color: #FFFDF9;
+    border: 1px solid #C7743A;
+    border-radius: 14px;
+    padding: 4px 12px;
+    font-size: 12px;
+    font-weight: 600;
 }
 QLineEdit, QComboBox, QTextEdit, QPlainTextEdit {
     background-color: #FFFDF9;
@@ -365,6 +408,7 @@ class PetCardWidget(QFrame):
     scale_pct_change_requested = pyqtSignal(str, int)
     accessory_change_requested = pyqtSignal(str, str)
     feed_requested = pyqtSignal(str)
+    easter_requested = pyqtSignal(str)
     recall_requested = pyqtSignal(str)
     edge_hide_requested = pyqtSignal(str)
     mouse_chase_requested = pyqtSignal(str)
@@ -411,10 +455,6 @@ class PetCardWidget(QFrame):
         name_lbl.setStyleSheet("font-size: 16px; font-weight: 700; color: #241C16;")
         title_row.addWidget(name_lbl)
 
-        id_lbl = QLabel(f"ID: {pet_id}")
-        id_lbl.setObjectName("BadgeId")
-        title_row.addWidget(id_lbl)
-
         self.status_badge = QLabel()
         title_row.addWidget(self.status_badge)
         title_row.addStretch(1)
@@ -427,11 +467,11 @@ class PetCardWidget(QFrame):
         self._total_frames = total_frames
         info_col.addWidget(self.stats_label)
 
-        # Size adjustment row (Block 05: 0%..200%, step 1%)
+        # Size adjustment row (0%..200%, step 1%)
         size_row = QHBoxLayout()
         size_row.setSpacing(8)
 
-        size_lbl = QLabel("体型调整:")
+        size_lbl = QLabel("体型:")
         size_lbl.setObjectName("MutedText")
         size_row.addWidget(size_lbl)
 
@@ -439,7 +479,7 @@ class PetCardWidget(QFrame):
         self.size_slider.setRange(SCALE_PCT_MIN, SCALE_PCT_MAX)
         self.size_slider.setSingleStep(1)
         self.size_slider.setPageStep(10)
-        self.size_slider.setFixedWidth(150)
+        self.size_slider.setFixedWidth(160)
         self.size_slider.setValue(window.scale_pct)
         self.size_slider.valueChanged.connect(self._on_size_slider_changed)
         size_row.addWidget(self.size_slider)
@@ -453,39 +493,41 @@ class PetCardWidget(QFrame):
         self.size_spin.valueChanged.connect(self._on_size_spin_changed)
         size_row.addWidget(self.size_spin)
 
-        acc_lbl = QLabel("佩戴饰品:")
-        acc_lbl.setObjectName("MutedText")
-        size_row.addWidget(acc_lbl)
-
+        # Kept hidden for legacy test/API compatibility; face stickers replaced by floating FX.
         self.accessory_combo = QComboBox()
-        self.accessory_combo.setMinimumWidth(148)
+        self.accessory_combo.setVisible(False)
         self.accessory_combo.currentIndexChanged.connect(self._on_accessory_combo_changed)
-        size_row.addWidget(self.accessory_combo)
 
         size_row.addStretch(1)
         info_col.addLayout(size_row)
 
-        # Quick controls row
+        # Quick controls row (clean consumer-facing buttons)
         action_row = QHBoxLayout()
         action_row.setSpacing(8)
 
-        self.feed_btn = QPushButton("🐟 喂小鱼干")
+        self.feed_btn = QPushButton("🐟 喂食")
         self.feed_btn.clicked.connect(lambda: self.feed_requested.emit(self.pet_id))
         action_row.addWidget(self.feed_btn)
 
-        self.recall_btn = QPushButton("📍 召唤回桌面")
-        self.recall_btn.clicked.connect(lambda: self.recall_requested.emit(self.pet_id))
-        action_row.addWidget(self.recall_btn)
-
-        self.edge_hide_btn = QPushButton("🫣 贴边躲藏")
-        self.edge_hide_btn.clicked.connect(lambda: self.edge_hide_requested.emit(self.pet_id))
-        action_row.addWidget(self.edge_hide_btn)
+        self.easter_btn = QPushButton("✨ 彩蛋")
+        self.easter_btn.clicked.connect(lambda: self.easter_requested.emit(self.pet_id))
+        action_row.addWidget(self.easter_btn)
 
         self.mouse_chase_btn = QPushButton("🐾 追鼠标")
         self.mouse_chase_btn.clicked.connect(lambda: self.mouse_chase_requested.emit(self.pet_id))
         action_row.addWidget(self.mouse_chase_btn)
 
-        self.pipeline_btn = QPushButton("🛠️ 流水线")
+        self.edge_hide_btn = QPushButton("🫣 贴边")
+        self.edge_hide_btn.clicked.connect(lambda: self.edge_hide_requested.emit(self.pet_id))
+        action_row.addWidget(self.edge_hide_btn)
+
+        self.recall_btn = QPushButton("📍 召唤")
+        self.recall_btn.clicked.connect(lambda: self.recall_requested.emit(self.pet_id))
+        action_row.addWidget(self.recall_btn)
+
+        self.pipeline_btn = QPushButton("🛠️")
+        self.pipeline_btn.setToolTip("在素材流水线中查看")
+        self.pipeline_btn.setFixedWidth(36)
         self.pipeline_btn.clicked.connect(lambda: self.open_pipeline_requested.emit(self.pet_id))
         action_row.addWidget(self.pipeline_btn)
         action_row.addStretch(1)
@@ -592,8 +634,7 @@ class PetCardWidget(QFrame):
         st = self.pet_window.pet_state
         pose_label = self.pet_window.current_spec.label
         self.stats_label.setText(
-            f"当前动作：{pose_label} · 体型 {pct}% · 饱食 {st.hunger} · 心情 {st.mood} · 亲密 {st.affection} "
-            f"· 共 {self._total_states} 状态 / {self._total_frames} 帧"
+            f"动作：{pose_label} · 心情 {st.mood} · 饱食 {st.hunger} · 亲密 {st.affection}"
         )
 
 
@@ -613,77 +654,112 @@ class PetManagementPage(QWidget):
         layout.setContentsMargins(6, 10, 6, 6)
         layout.setSpacing(12)
 
-        # Header card
+        # Header card (clean two-tier hierarchy matching Android hero card)
         header = QFrame()
         header.setObjectName("Card")
-        header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(16, 12, 16, 12)
-        header_layout.setSpacing(10)
+        header_v = QVBoxLayout(header)
+        header_v.setContentsMargins(16, 12, 16, 12)
+        header_v.setSpacing(10)
 
+        top_row = QHBoxLayout()
+        top_row.setSpacing(8)
         title_col = QVBoxLayout()
         title_col.setSpacing(2)
-        title = QLabel("已有猫咪管理")
+        title = QLabel("猫咪管理中心")
         title.setObjectName("PageTitle")
         title_col.addWidget(title)
         self.summary_label = QLabel("正在加载猫咪列表...")
         self.summary_label.setObjectName("MutedText")
         title_col.addWidget(self.summary_label)
-        header_layout.addLayout(title_col, 1)
+        top_row.addLayout(title_col, 1)
+
+        reload_btn = QPushButton("刷新")
+        reload_btn.clicked.connect(self._on_reload_clicked)
+        top_row.addWidget(reload_btn)
+
+        add_btn = QPushButton("+ 生成新猫咪")
+        add_btn.setObjectName("PrimaryBtn")
+        add_btn.clicked.connect(self.open_new_pet_in_pipeline.emit)
+        top_row.addWidget(add_btn)
+        header_v.addLayout(top_row)
+
+        # Unified control bar: Show/Hide toggle · Recall All · Touch Interactive · Duo Interaction menu
+        ctrl_row = QHBoxLayout()
+        ctrl_row.setSpacing(8)
 
         self.low_disturbance_cb = QCheckBox("🌙 低打扰模式")
         self.low_disturbance_cb.setChecked(bool(self.pet_manager.config.low_disturbance_mode))
         self.low_disturbance_cb.toggled.connect(self.pet_manager.set_low_disturbance_mode)
         self.low_disturbance_cb.setVisible(False)
-        header_layout.addWidget(self.low_disturbance_cb)
+
+        self.toggle_all_vis_btn = QPushButton("隐藏全部")
+        self.toggle_all_vis_btn.setObjectName("PrimaryBtn")
+        self.toggle_all_vis_btn.clicked.connect(self._on_toggle_all_visibility)
+        ctrl_row.addWidget(self.toggle_all_vis_btn)
+
+        recall_all_btn = QPushButton("📍 全部召唤")
+        recall_all_btn.clicked.connect(lambda: self.pet_manager.recall_all_pets(announce=False))
+        ctrl_row.addWidget(recall_all_btn)
 
         self.touch_interactive_cb = QCheckBox("🐾 允许互动")
         self.touch_interactive_cb.setChecked(bool(self.pet_manager.config.touch_interactive))
         self.touch_interactive_cb.toggled.connect(self.pet_manager.set_touch_interactive)
-        header_layout.addWidget(self.touch_interactive_cb)
+        self.touch_interactive_cb.setVisible(False)
 
-        show_all_btn = QPushButton("全部显示")
-        show_all_btn.clicked.connect(self.pet_manager.show_all_pets)
-        header_layout.addWidget(show_all_btn)
+        self.touch_interactive_btn = QPushButton("🐾 允许互动")
+        self.touch_interactive_btn.clicked.connect(self._on_toggle_touch_interactive)
+        ctrl_row.addWidget(self.touch_interactive_btn)
 
-        hide_all_btn = QPushButton("全部隐藏")
-        hide_all_btn.clicked.connect(self.pet_manager.hide_all_pets)
-        header_layout.addWidget(hide_all_btn)
-
-        recall_all_btn = QPushButton("全部召唤")
-        recall_all_btn.clicked.connect(lambda: self.pet_manager.recall_all_pets(announce=False))
-        header_layout.addWidget(recall_all_btn)
-
-        reload_btn = QPushButton("刷新列表")
-        reload_btn.clicked.connect(self._on_reload_clicked)
-        header_layout.addWidget(reload_btn)
-
-        add_btn = QPushButton("+ 生成新猫咪")
-        add_btn.setObjectName("PrimaryBtn")
-        add_btn.clicked.connect(self.open_new_pet_in_pipeline.emit)
-        header_layout.addWidget(add_btn)
+        self.duo_btn = QPushButton("💕 双猫互动 ▾")
+        self.duo_btn.setObjectName("DuoBtn")
+        duo_menu = QMenu(self.duo_btn)
+        duo_menu.addAction("🎲 随机双猫互动", lambda: self.pet_manager.trigger_duo_interaction(None))
+        duo_menu.addSeparator()
+        duo_menu.addAction("💕 互相舔毛", lambda: self.pet_manager.trigger_duo_interaction("duo_groom"))
+        duo_menu.addAction("🐾 抱团打闹", lambda: self.pet_manager.trigger_duo_interaction("duo_wrestle"))
+        duo_menu.addAction("🥣 并排干饭", lambda: self.pet_manager.trigger_duo_interaction("duo_meal"))
+        self.duo_btn.setMenu(duo_menu)
+        ctrl_row.addWidget(self.duo_btn)
+        ctrl_row.addStretch(1)
+        header_v.addLayout(ctrl_row)
 
         layout.addWidget(header)
 
-        # Companion stats summary card (v1.4.0)
+        # Redesigned Companion Diary & Interaction FX Card (Lv.5 all unlocked, zero face stickers)
         self.companion_card = QFrame()
         self.companion_card.setObjectName("Card")
         comp_layout = QHBoxLayout(self.companion_card)
-        comp_layout.setContentsMargins(16, 10, 16, 10)
+        comp_layout.setContentsMargins(16, 12, 16, 12)
         comp_layout.setSpacing(12)
 
         comp_col = QVBoxLayout()
-        comp_col.setSpacing(2)
+        comp_col.setSpacing(3)
+        title_line = QHBoxLayout()
+        title_line.setSpacing(8)
         self.companion_title_label = QLabel()
         self.companion_title_label.setObjectName("SectionTitle")
-        comp_col.addWidget(self.companion_title_label)
+        title_line.addWidget(self.companion_title_label)
+        self.companion_badge = QLabel("灵魂猫搭子 · 全开放")
+        self.companion_badge.setObjectName("BadgeVisible")
+        title_line.addWidget(self.companion_badge)
+        title_line.addStretch(1)
+        comp_col.addLayout(title_line)
+
         self.companion_detail_label = QLabel()
         self.companion_detail_label.setObjectName("MutedText")
         comp_col.addWidget(self.companion_detail_label)
         comp_layout.addLayout(comp_col, 1)
 
-        self.companion_badge = QLabel()
-        self.companion_badge.setObjectName("BadgeId")
-        comp_layout.addWidget(self.companion_badge, 0, Qt.AlignmentFlag.AlignVCenter)
+        fx_row = QHBoxLayout()
+        fx_row.setSpacing(6)
+        self._fx_buttons: dict[str, QPushButton] = {}
+        for spec in INTERACTION_FX_CATALOG:
+            btn = QPushButton(f"{spec.emoji} {spec.label}")
+            btn.setObjectName("FxPill")
+            btn.clicked.connect(lambda _checked=False, fx_id=spec.id: self.pet_manager.set_interaction_fx(fx_id))
+            fx_row.addWidget(btn)
+            self._fx_buttons[spec.id] = btn
+        comp_layout.addLayout(fx_row)
         layout.addWidget(self.companion_card)
 
         # Scrollable cards list
@@ -707,8 +783,11 @@ class PetManagementPage(QWidget):
         self.pet_manager.pet_state_changed.connect(lambda pid, _st: self._on_pet_updated(pid))
         self.pet_manager.companion_stats_changed.connect(self._refresh_companion_stats)
         self.pet_manager.accessory_changed.connect(lambda pid, _acc: self._on_pet_updated(pid))
+        self.pet_manager.interaction_fx_changed.connect(lambda _fx: self._refresh_fx_buttons())
+        self.pet_manager.touch_interactive_changed.connect(lambda _en: self._update_summary())
 
         self._refresh_companion_stats()
+        self._refresh_fx_buttons()
         self.rebuild_cards()
 
     def _on_reload_clicked(self) -> None:
@@ -741,23 +820,39 @@ class PetManagementPage(QWidget):
             level = self.pet_manager.companion_stats.affinity_tier().level
             card.refresh(visible=self.pet_manager.is_pet_visible(pet_id), affinity_level=level)
 
+    def _on_toggle_all_visibility(self) -> None:
+        any_visible = any(
+            self.pet_manager.is_effectively_visible(pid) for pid in self.pet_manager.windows
+        )
+        if any_visible:
+            self.pet_manager.hide_all_pets()
+        else:
+            self.pet_manager.show_all_pets()
+
+    def _on_toggle_touch_interactive(self) -> None:
+        next_val = not bool(self.pet_manager.config.touch_interactive)
+        self.pet_manager.set_touch_interactive(next_val)
+
+    def _refresh_fx_buttons(self) -> None:
+        active_fx = normalize_interaction_fx(self.pet_manager.config.interaction_fx)
+        for fx_id, btn in self._fx_buttons.items():
+            btn.setObjectName("FxPillSelected" if fx_id == active_fx else "FxPill")
+            st = btn.style()
+            if st is not None:
+                st.unpolish(btn)
+                st.polish(btn)
+
     def _refresh_companion_stats(self) -> None:
         stats = self.pet_manager.companion_stats
         days = stats.companion_days()
         tier = stats.affinity_tier()
-        score = stats.affinity_score()
-        next_tier = stats.next_affinity_tier()
-        progress_str = (
-            f"好感分 {score} / {next_tier.min_score}（下一等级 Lv.{next_tier.level} {next_tier.title}）"
-            if next_tier is not None
-            else f"好感分 {score}（已满级）"
-        )
-        self.companion_title_label.setText(f"已陪伴 {days} 天 · Lv.{tier.level} {tier.title}")
+        self.companion_title_label.setText(f"陪伴日记 · 已陪伴 {days} 天")
         self.companion_detail_label.setText(
             f"今日互动：摸头 {stats.today_pats} · 喂食 {stats.today_feeds} · 扑抓 {stats.today_catches}  |  "
             f"累计：摸头 {stats.total_pats} · 喂食 {stats.total_feeds} · 扑抓 {stats.total_catches}"
         )
-        self.companion_badge.setText(progress_str)
+        self.companion_badge.setText("灵魂猫搭子 · 全开放")
+        self._refresh_fx_buttons()
         for pid, card in self._cards.items():
             card.refresh(visible=self.pet_manager.is_pet_visible(pid), affinity_level=tier.level)
 
@@ -766,10 +861,24 @@ class PetManagementPage(QWidget):
         visible_count = sum(
             1 for pid in self.pet_manager.windows if self.pet_manager.is_effectively_visible(pid)
         )
-        inter_suffix = "" if self.pet_manager.config.touch_interactive else " · 仅画面陪伴（已关闭互动）"
+        interactive = bool(self.pet_manager.config.touch_interactive)
+        inter_suffix = " · 已开启互动" if interactive else " · 仅画面陪伴"
         self.summary_label.setText(
-            f"共 {total} 只猫咪 · 当前桌面显示 {visible_count} 只{inter_suffix}"
+            f"共 {total} 只猫咪 · 屏幕上活跃 {visible_count}/{total} 只{inter_suffix}"
         )
+        self.toggle_all_vis_btn.setText("隐藏全部" if visible_count > 0 else "显示全部")
+        self.toggle_all_vis_btn.setObjectName("PrimaryBtn" if visible_count > 0 else "")
+        self.touch_interactive_cb.blockSignals(True)
+        self.touch_interactive_cb.setChecked(interactive)
+        self.touch_interactive_cb.blockSignals(False)
+        self.touch_interactive_btn.setText("🐾 允许互动" if interactive else "🐾 关闭互动")
+        self.touch_interactive_btn.setObjectName("ActiveGreenBtn" if interactive else "")
+        self.duo_btn.setVisible(visible_count >= 2)
+        for widget in (self.toggle_all_vis_btn, self.touch_interactive_btn):
+            st = widget.style()
+            if st is not None:
+                st.unpolish(widget)
+                st.polish(widget)
 
     def rebuild_cards(self) -> None:
         self._cards.clear()
@@ -794,6 +903,7 @@ class PetManagementPage(QWidget):
             card.scale_pct_change_requested.connect(self.pet_manager.set_pet_scale_pct)
             card.accessory_change_requested.connect(self.pet_manager.set_pet_accessory)
             card.feed_requested.connect(self._feed_pet)
+            card.easter_requested.connect(self._trigger_easter_pet)
             card.recall_requested.connect(
                 lambda p: self.pet_manager.recall_pet(p, announce=True)
             )
@@ -819,6 +929,13 @@ class PetManagementPage(QWidget):
             if not self.pet_manager.is_pet_visible(pet_id):
                 self.pet_manager.set_pet_visible(pet_id, True)
             win.feed("fish")
+
+    def _trigger_easter_pet(self, pet_id: str) -> None:
+        win = self.pet_manager.get_window(pet_id)
+        if win is not None:
+            if not self.pet_manager.is_pet_visible(pet_id):
+                self.pet_manager.set_pet_visible(pet_id, True)
+            win.trigger_easter_egg()
 
     def _start_mouse_chase(self, pet_id: str) -> None:
         ok, err = self.pet_manager.start_mouse_chase(pet_id)

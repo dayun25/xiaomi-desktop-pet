@@ -3168,7 +3168,13 @@ class SocialCoordinator(QObject):
     # Manual Trigger: Dual-Cat Interaction / Duo Easter Egg
     # ------------------------------------------------------------------
 
-    def trigger_manual_duo_interaction(self, pet_id: str, now: float | None = None) -> bool:
+    def trigger_manual_duo_interaction(
+        self,
+        pet_id: str,
+        now: float | None = None,
+        *,
+        preferred_duo_key: str | None = None,
+    ) -> bool:
         """Manually trigger the best dual-cat interaction: Plan 2 Duo Easter or Plan 1 overlap."""
         t = self._resolve_now(now)
         if not self.enabled or self.low_disturbance_mode:
@@ -3227,7 +3233,10 @@ class SocialCoordinator(QObject):
                 key for key in ("duo_groom", "duo_wrestle", "duo_meal") if duo_manifest.has_scene(key)
             ]
             if preferred_keys:
-                duo_key = self._rng.choice(preferred_keys)
+                if preferred_duo_key and preferred_duo_key in preferred_keys:
+                    duo_key = preferred_duo_key
+                else:
+                    duo_key = self._rng.choice(preferred_keys)
                 kind_map = {
                     "duo_groom": "nuzzle",
                     "duo_wrestle": "play_fight",
@@ -3258,7 +3267,11 @@ class SocialCoordinator(QObject):
                     return True
 
         # Plan 1 fallback: contact-aligned nuzzle or play_fight works for ANY 1%-200% scale combo!
-        kind = self._rng.choice(("nuzzle", "play_fight"))
+        fallback_kind_map = {
+            "duo_groom": "nuzzle",
+            "duo_wrestle": "play_fight",
+        }
+        kind = fallback_kind_map.get(preferred_duo_key or "", self._rng.choice(("nuzzle", "play_fight")))
         overlap = NUZZLE_OVERLAP_FRAC if kind == "nuzzle" else PLAY_FIGHT_OVERLAP_FRAC
         approach_x = self._compute_contact_approach_x(partner_win, primary_win, overlap_frac=overlap)
         if approach_x is None:

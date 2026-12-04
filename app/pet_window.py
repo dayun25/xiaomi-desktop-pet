@@ -180,7 +180,9 @@ class _HeartParticle:
     size: float
     age: float = 0.0
     lifetime: float = 1.15
-    kind: str = "heart"  # "heart" | "spark"
+    kind: str = "pink_hearts"  # "pink_hearts" | "gold_stars" | "sakura_petals" | "rainbow_hearts" | "spark"
+    color_idx: int = 0
+    angle_deg: float = 0.0
 
 
 @dataclass
@@ -2037,21 +2039,24 @@ class PetWindow(QWidget):
             self.bubble.hide()
 
     def spawn_hearts(self, count: int = 3) -> None:
-        """Spawn rising pink heart particles above XiaoMi's head (suppressed in DND)."""
+        """Spawn rising interaction FX particles around the cat (respects selected FX style)."""
         if self._low_disturbance or self._scale_pct <= 0:
             return
+        fx_style = getattr(self.config, "interaction_fx", "pink_hearts") or "pink_hearts"
         center_x = self.width() * 0.5
         start_y = self.height() * 0.34
-        for _ in range(max(1, count)):
+        for idx in range(max(1, count)):
             self._hearts.append(
                 _HeartParticle(
-                    x=center_x + self._fx_rng.uniform(-self.width() * 0.16, self.width() * 0.16),
-                    y=start_y + self._fx_rng.uniform(-6.0, 6.0),
-                    vx=self._fx_rng.uniform(-14.0, 14.0),
-                    vy=self._fx_rng.uniform(-42.0, -28.0),
-                    size=self._fx_rng.uniform(8.0, 12.0),
-                    lifetime=self._fx_rng.uniform(0.95, 1.3),
-                    kind="heart",
+                    x=center_x + self._fx_rng.uniform(-self.width() * 0.18, self.width() * 0.18),
+                    y=start_y + self._fx_rng.uniform(-8.0, 6.0),
+                    vx=self._fx_rng.uniform(-16.0, 16.0),
+                    vy=self._fx_rng.uniform(-44.0, -26.0),
+                    size=self._fx_rng.uniform(8.5, 13.0),
+                    lifetime=self._fx_rng.uniform(0.95, 1.35),
+                    kind=fx_style,
+                    color_idx=self._fx_rng.randint(0, 5) if fx_style == "rainbow_hearts" else idx,
+                    angle_deg=self._fx_rng.uniform(-35.0, 35.0),
                 )
             )
         self._sync_motion_timer()
@@ -2830,17 +2835,8 @@ class PetWindow(QWidget):
                 else:
                     painter.drawPixmap(draw_x, draw_y, pixmap)
 
-                if self._accessory_id and self._accessory_id != "none":
-                    facing_right = not (
-                        self._current_state_name.endswith("_left") or flip_cat
-                    )
-                    paint_accessory(
-                        painter,
-                        self._accessory_id,
-                        QRectF(float(draw_x), float(draw_y), float(draw_w), float(draw_h)),
-                        state_name=self._current_state_name,
-                        facing_right=facing_right,
-                    )
+                # Face-overlapping vector sticker accessories are intentionally retired in v1.4.4
+                # in favor of non-occluding floating interaction FX particles.
 
             if self.mouse_chase.is_active:
                 self.mouse_chase.paint_overlay(painter)
@@ -2848,10 +2844,52 @@ class PetWindow(QWidget):
         for particle in self._hearts:
             progress = particle.age / max(0.05, particle.lifetime)
             alpha = max(0, min(255, round((1.0 - progress) * 235)))
-            if particle.kind == "spark":
+            if particle.kind in ("spark", "gold_stars"):
                 self._draw_spark(painter, particle.x, particle.y, particle.size, alpha)
+            elif particle.kind == "sakura_petals":
+                self._draw_petal(
+                    painter,
+                    particle.x,
+                    particle.y,
+                    particle.size,
+                    alpha,
+                    particle.angle_deg + progress * 48.0,
+                )
+            elif particle.kind == "rainbow_hearts":
+                rainbow = (
+                    (248, 128, 146),
+                    (255, 168, 102),
+                    (247, 206, 86),
+                    (118, 206, 152),
+                    (114, 182, 245),
+                    (184, 142, 238),
+                )
+                rgb = rainbow[particle.color_idx % len(rainbow)]
+                self._draw_heart(painter, particle.x, particle.y, particle.size, alpha, rgb=rgb)
             else:
                 self._draw_heart(painter, particle.x, particle.y, particle.size, alpha)
+
+    @staticmethod
+    def _draw_petal(
+        painter: QPainter,
+        cx: float,
+        cy: float,
+        size: float,
+        alpha: int,
+        angle_deg: float,
+    ) -> None:
+        r = size * 0.56
+        painter.save()
+        painter.translate(cx, cy)
+        painter.rotate(angle_deg)
+        path = QPainterPath()
+        path.moveTo(0.0, -r)
+        path.cubicTo(r * 0.85, -r * 0.55, r * 0.80, r * 0.65, 0.0, r)
+        path.cubicTo(-r * 0.80, r * 0.65, -r * 0.85, -r * 0.55, 0.0, -r)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(255, 183, 197, alpha))
+        painter.drawPath(path)
+        painter.restore()
 
     @staticmethod
     def _draw_spark(painter: QPainter, cx: float, cy: float, size: float, alpha: int) -> None:
@@ -2872,14 +2910,22 @@ class PetWindow(QWidget):
         painter.drawPath(path)
 
     @staticmethod
-    def _draw_heart(painter: QPainter, cx: float, cy: float, size: float, alpha: int) -> None:
+    def _draw_heart(
+        painter: QPainter,
+        cx: float,
+        cy: float,
+        size: float,
+        alpha: int,
+        *,
+        rgb: tuple[int, int, int] = (248, 128, 146),
+    ) -> None:
         s = size * 0.5
         path = QPainterPath()
         path.moveTo(cx, cy + s * 0.75)
         path.cubicTo(cx - s * 1.4, cy - s * 0.1, cx - s * 0.9, cy - s * 1.15, cx, cy - s * 0.35)
         path.cubicTo(cx + s * 0.9, cy - s * 1.15, cx + s * 1.4, cy - s * 0.1, cx, cy + s * 0.75)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(248, 128, 146, alpha))
+        painter.setBrush(QColor(rgb[0], rgb[1], rgb[2], alpha))
         painter.drawPath(path)
 
     def closeEvent(self, event) -> None:  # noqa: N802

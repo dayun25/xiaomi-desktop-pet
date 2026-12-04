@@ -64,33 +64,31 @@
                             android:layout_height="wrap_content"
                             android:layout_marginStart="8dp"
                             android:background="@drawable/bg_badge_warn"
-                            android:paddingHorizontal="8dp"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:paddingHorizontal="9dp"
                             android:paddingVertical="2dp"
-                            android:text="休息中"
+                            android:singleLine="true"
+                            android:text="已隐藏"
                             android:textColor="@color/status_warn"
                             android:textSize="11sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 
                     <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="3dp"
-                        android:text="@string/pet_subtitle"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="12.5sp" />
-
-                    <TextView
                         android:id="@+id/tvOverviewSummary"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
-                        android:text="已发现 2 只猫咪 · 可独立控制显示与体型"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="小咪 &amp; 小灰 · 纯本地离线"
                         android:textColor="@color/text_secondary"
                         android:textSize="12sp" />
                 </LinearLayout>
             </LinearLayout>
 
+            <!-- Row 1: Unified 3-button control bar (48dp height, 1:1 synced with status bar) -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -101,14 +99,15 @@
                     android:id="@+id/btnTogglePet"
                     android:layout_width="0dp"
                     android:layout_height="48dp"
-                    android:layout_weight="2"
+                    android:layout_weight="1"
                     android:background="@drawable/bg_pill_button"
                     android:clickable="true"
                     android:focusable="true"
                     android:gravity="center"
+                    android:singleLine="true"
                     android:text="@string/btn_summon_pet"
                     android:textColor="@color/text_on_primary"
-                    android:textSize="15sp"
+                    android:textSize="13.5sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -121,62 +120,100 @@
                     android:clickable="true"
                     android:focusable="true"
                     android:gravity="center"
-                    android:text="📍 全部召唤"
+                    android:singleLine="true"
+                    android:text="📍 召唤"
                     android:textColor="@color/text_primary"
                     android:textSize="13sp"
                     android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnTouchInteractive"
+                    android:layout_width="0dp"
+                    android:layout_height="48dp"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_pill_active_green"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:singleLine="true"
+                    android:text="🐾 允许互动"
+                    android:textColor="@color/status_ok"
+                    android:textSize="12.5sp"
+                    android:textStyle="bold" />
             </LinearLayout>
 
+            <!-- Row 2: Dedicated Duo Interaction Row + Direct Scene Picks -->
             <TextView
                 android:id="@+id/btnDuoInteract"
                 android:layout_width="match_parent"
-                android:layout_height="42dp"
+                android:layout_height="44dp"
                 android:layout_marginTop="10dp"
                 android:background="@drawable/bg_pill_button_secondary"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
+                android:singleLine="true"
                 android:text="💕 双猫互动"
                 android:textColor="@color/text_primary"
-                android:textSize="13.5sp"
+                android:textSize="14sp"
                 android:textStyle="bold"
                 android:visibility="gone" />
 
-            <!-- Global Interaction Switch (replaces redundant low-disturbance toggle) -->
             <LinearLayout
+                android:id="@+id/rowDuoQuickPicks"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal"
+                android:visibility="gone">
 
-                <LinearLayout
+                <TextView
+                    android:id="@+id/btnDuoGroom"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    android:layout_height="36dp"
                     android:layout_weight="1"
-                    android:orientation="vertical">
+                    android:background="@drawable/bg_chip_normal"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:singleLine="true"
+                    android:text="💕 互相舔毛"
+                    android:textColor="@color/text_primary"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
 
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="🐾 允许互动"
-                        android:textColor="@color/text_primary"
-                        android:textSize="14sp"
-                        android:textStyle="bold" />
+                <TextView
+                    android:id="@+id/btnDuoWrestle"
+                    android:layout_width="0dp"
+                    android:layout_height="36dp"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_chip_normal"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:singleLine="true"
+                    android:text="🐾 抱团打闹"
+                    android:textColor="@color/text_primary"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
 
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:text="关闭后猫咪仅作画面陪伴，点按不误触也不挡手（可在状态栏随时切换）"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="12sp" />
-                </LinearLayout>
-
-                <com.google.android.material.switchmaterial.SwitchMaterial
-                    android:id="@+id/switchTouchInteractive"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content" />
+                <TextView
+                    android:id="@+id/btnDuoMeal"
+                    android:layout_width="0dp"
+                    android:layout_height="36dp"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_chip_normal"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:singleLine="true"
+                    android:text="🥣 并排干饭"
+                    android:textColor="@color/text_primary"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
             </LinearLayout>
         </LinearLayout>
 
@@ -230,13 +267,33 @@
             android:orientation="vertical"
             android:padding="16dp">
 
-            <TextView
-                android:layout_width="wrap_content"
+            <LinearLayout
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/section_companion_diary"
-                android:textColor="@color/text_primary"
-                android:textSize="15sp"
-                android:textStyle="bold" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/section_companion_diary"
+                    android:textColor="@color/text_primary"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_badge_ok"
+                    android:paddingHorizontal="9dp"
+                    android:paddingVertical="2dp"
+                    android:singleLine="true"
+                    android:text="灵魂猫搭子 · 全开放"
+                    android:textColor="@color/status_ok"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
 
             <TextView
                 android:id="@+id/tvCompanionSummary"
@@ -246,7 +303,7 @@
                 android:background="@drawable/bg_chip_normal"
                 android:paddingHorizontal="12dp"
                 android:paddingVertical="9dp"
-                android:text="已陪伴 1 天 · Lv.1 初次见面 · 今日 摸头 0 / 喂食 0 / 扑抓 0"
+                android:text="已陪伴 1 天 · 今日 摸头 0 / 喂食 0 / 扑抓 0"
                 android:textColor="@color/text_primary"
                 android:textSize="13sp"
                 android:textStyle="bold" />
@@ -256,7 +313,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:text="亲密分 0 · 距 Lv.2 熟络伙伴 还差 15 分，多摸头/喂食/逗猫可解锁小饰品~"
+                android:text="互动时在猫咪周围飘起专属光效（绝不挡脸，双猫通用）"
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
 
@@ -534,7 +591,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
-                        android:text="每 45 分钟温柔提醒喝口温水（低打扰下仍独立运行）"
+                        android:text="每 45 分钟温柔提醒喝口温水"
                         android:textColor="@color/text_secondary"
                         android:textSize="12sp" />
                 </LinearLayout>
@@ -704,7 +761,7 @@
                     android:background="@drawable/bg_chip_normal"
                     android:paddingHorizontal="10dp"
                     android:paddingVertical="3dp"
-                    android:text="当前版本 v1.4.3"
+                    android:text="当前版本 v1.4.4"
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp"
                     android:textStyle="bold" />

@@ -25,6 +25,12 @@ data class AffinityTier(
     val minScore: Int,
 )
 
+data class InteractionFxSpec(
+    val id: String,
+    val label: String,
+    val emoji: String,
+)
+
 data class AccessorySpec(
     val id: String,
     val label: String,
@@ -40,6 +46,22 @@ object CompanionStatsEngine {
         AffinityTier(level = 4, title = "贴心小棉袄", minScore = 120),
         AffinityTier(level = 5, title = "灵魂猫搭子", minScore = 260),
     )
+
+    const val DEFAULT_INTERACTION_FX = "pink_hearts"
+
+    val INTERACTION_FX_CATALOG: List<InteractionFxSpec> = listOf(
+        InteractionFxSpec(id = "pink_hearts", label = "粉红爱心", emoji = "💗"),
+        InteractionFxSpec(id = "gold_stars", label = "暖金星光", emoji = "✨"),
+        InteractionFxSpec(id = "sakura_petals", label = "樱花花瓣", emoji = "🌸"),
+        InteractionFxSpec(id = "rainbow_hearts", label = "彩虹爱心", emoji = "🌈"),
+    )
+
+    private val fxById: Map<String, InteractionFxSpec> = INTERACTION_FX_CATALOG.associateBy { it.id }
+
+    fun normalizeInteractionFx(raw: String?): String {
+        val key = raw?.trim().orEmpty()
+        return if (key in fxById) key else DEFAULT_INTERACTION_FX
+    }
 
     val ACCESSORY_CATALOG: List<AccessorySpec> = listOf(
         AccessorySpec(id = "none", label = "无", emoji = "", unlockLevel = 1),

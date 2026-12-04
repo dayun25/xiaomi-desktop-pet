@@ -3,8 +3,8 @@
     <string name="app_name">小咪桌宠</string>
     <string name="pet_subtitle">写实双猫悬浮桌宠 · 纯本地离线</string>
 
-    <string name="btn_summon_pet">显示猫咪</string>
-    <string name="btn_hide_pet">隐藏猫咪</string>
+    <string name="btn_summon_pet">显示</string>
+    <string name="btn_hide_pet">隐藏</string>
 
     <string name="perm_section_title">权限与保活</string>
     <string name="perm_overlay_title">悬浮窗权限（必选）</string>
@@ -25,7 +25,7 @@
     <string name="badge_ready">已就绪</string>
 
     <string name="section_cats">猫咪管理中心</string>
-    <string name="section_companion_diary">📔 陪伴日记 &amp; 小饰品</string>
+    <string name="section_companion_diary">陪伴日记 &amp; 互动特效</string>
     <string name="btn_import_pet_zip">📦 导入宠物包 (.zip)</string>
     <string name="section_tools">陪伴小工具</string>
     <string name="section_display">显示与防打扰设置</string>

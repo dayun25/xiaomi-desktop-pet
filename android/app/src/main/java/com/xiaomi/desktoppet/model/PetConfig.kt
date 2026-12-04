@@ -75,6 +75,7 @@ data class AppPetConfig(
     val touchInteractive: Boolean = true,
     val bubbleEnabled: Boolean = false,
     val soundFxEnabled: Boolean = false,
+    val interactionFx: String = CompanionStatsEngine.DEFAULT_INTERACTION_FX,
     val dualChaseMode: String = DEFAULT_DUAL_CHASE_MODE,
     val companionStatsJson: String = "",
     val waterIntervalMin: Int = 45,
@@ -98,6 +99,7 @@ data class AppPetConfig(
             cleaned[PetManifest.DEFAULT_PET_ID] = PetInstanceConfig(petId = PetManifest.DEFAULT_PET_ID)
         }
         return copy(
+            interactionFx = CompanionStatsEngine.normalizeInteractionFx(interactionFx),
             dualChaseMode = normalizeDualChaseMode(dualChaseMode),
             companionStatsJson = companionStatsJson.trim(),
             waterIntervalMin = waterIntervalMin.coerceIn(1, 480),

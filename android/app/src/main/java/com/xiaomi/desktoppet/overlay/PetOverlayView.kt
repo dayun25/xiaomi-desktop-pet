@@ -244,25 +244,47 @@ class PetOverlayView(
                     canvas.rotate(totalRotation, pivotX, pivotY)
                 }
                 canvas.drawBitmap(bmp, srcRect, dstRect, bitmapPaint)
-                if (accessoryId != "none") {
-                    accessoryRenderer.draw(canvas, accessoryId, dstRect, currentPoseName, isFacingRight)
-                }
                 canvas.restore()
             } else {
                 canvas.drawBitmap(bmp, srcRect, dstRect, bitmapPaint)
-                if (accessoryId != "none") {
-                    accessoryRenderer.draw(canvas, accessoryId, dstRect, currentPoseName, isFacingRight)
-                }
             }
         }
 
         for (p in hearts) {
-            if (p.isSpark) {
-                drawSpark(canvas, p.x, p.y, p.sizePx, p.alpha)
-            } else {
-                drawHeart(canvas, p.x, p.y, p.sizePx, p.alpha)
+            when {
+                p.isSpark || p.fxStyle == "gold_stars" -> drawSpark(canvas, p.x, p.y, p.sizePx, p.alpha)
+                p.fxStyle == "sakura_petals" -> {
+                    val progress = (p.age / p.lifetime.coerceAtLeast(0.05f)).coerceIn(0f, 1f)
+                    drawPetal(canvas, p.x, p.y, p.sizePx, p.alpha, p.angleDeg + progress * 48f)
+                }
+                p.fxStyle == "rainbow_hearts" -> {
+                    val rgb = RAINBOW_COLORS[p.colorIndex % RAINBOW_COLORS.size]
+                    drawHeart(canvas, p.x, p.y, p.sizePx, p.alpha, rgb)
+                }
+                else -> drawHeart(canvas, p.x, p.y, p.sizePx, p.alpha)
             }
         }
+    }
+
+    private fun drawPetal(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        size: Float,
+        alpha: Int,
+        angleDeg: Float,
+    ) {
+        val r = size * 0.56f
+        canvas.save()
+        canvas.translate(cx, cy)
+        canvas.rotate(angleDeg)
+        heartPath.reset()
+        heartPath.moveTo(0f, -r)
+        heartPath.cubicTo(r * 0.85f, -r * 0.55f, r * 0.80f, r * 0.65f, 0f, r)
+        heartPath.cubicTo(-r * 0.80f, r * 0.65f, -r * 0.85f, -r * 0.55f, 0f, -r)
+        heartPaint.color = Color.argb(alpha, 255, 183, 197)
+        canvas.drawPath(heartPath, heartPaint)
+        canvas.restore()
     }
 
     private fun drawSpark(canvas: Canvas, cx: Float, cy: Float, size: Float, alpha: Int) {
@@ -282,7 +304,14 @@ class PetOverlayView(
         canvas.drawPath(heartPath, heartPaint)
     }
 
-    private fun drawHeart(canvas: Canvas, cx: Float, cy: Float, size: Float, alpha: Int) {
+    private fun drawHeart(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        size: Float,
+        alpha: Int,
+        rgb: Triple<Int, Int, Int> = DEFAULT_HEART_RGB,
+    ) {
         val s = size * 0.5f
         heartPath.reset()
         heartPath.moveTo(cx, cy + s * 0.75f)
@@ -302,7 +331,7 @@ class PetOverlayView(
             cx,
             cy + s * 0.75f,
         )
-        heartPaint.color = Color.argb(alpha, 248, 128, 146)
+        heartPaint.color = Color.argb(alpha, rgb.first, rgb.second, rgb.third)
         canvas.drawPath(heartPath, heartPaint)
     }
 
@@ -387,5 +416,14 @@ class PetOverlayView(
 
     companion object {
         private const val DOUBLE_TAP_WINDOW_MS = 230L
+        private val DEFAULT_HEART_RGB = Triple(248, 128, 146)
+        private val RAINBOW_COLORS = arrayOf(
+            Triple(248, 128, 146),
+            Triple(255, 168, 102),
+            Triple(247, 206, 86),
+            Triple(118, 206, 152),
+            Triple(114, 182, 245),
+            Triple(184, 142, 238),
+        )
     }
 }

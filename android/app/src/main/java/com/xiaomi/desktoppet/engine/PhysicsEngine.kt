@@ -29,6 +29,9 @@ data class HeartParticle(
     var age: Float = 0f,
     val lifetime: Float = 1.15f,
     val isSpark: Boolean = false,
+    val fxStyle: String = CompanionStatsEngine.DEFAULT_INTERACTION_FX,
+    val colorIndex: Int = 0,
+    val angleDeg: Float = 0f,
 ) {
     val alpha: Int
         get() {
@@ -71,21 +74,31 @@ class PhysicsEngine(
         _hearts.clear()
     }
 
-    fun spawnHearts(petWidthPx: Int, petHeightPx: Int, density: Float, count: Int = 3) {
+    fun spawnHearts(
+        petWidthPx: Int,
+        petHeightPx: Int,
+        density: Float,
+        count: Int = 3,
+        fxStyle: String = CompanionStatsEngine.DEFAULT_INTERACTION_FX,
+    ) {
+        val style = CompanionStatsEngine.normalizeInteractionFx(fxStyle)
         val centerX = petWidthPx * 0.5f
         val startY = petHeightPx * 0.34f
-        val spreadX = petWidthPx * 0.16f
-        val spreadY = 6f * density
-        repeat(count.coerceAtLeast(1)) {
+        val spreadX = petWidthPx * 0.18f
+        val spreadY = 7f * density
+        repeat(count.coerceAtLeast(1)) { idx ->
             _hearts.add(
                 HeartParticle(
                     x = centerX + randomRange(-spreadX, spreadX),
                     y = startY + randomRange(-spreadY, spreadY),
-                    vx = randomRange(-14f, 14f) * density,
-                    vy = randomRange(-42f, -28f) * density,
-                    sizePx = randomRange(8f, 12f) * density,
-                    lifetime = randomRange(0.95f, 1.30f),
-                    isSpark = false,
+                    vx = randomRange(-16f, 16f) * density,
+                    vy = randomRange(-44f, -26f) * density,
+                    sizePx = randomRange(8.5f, 13f) * density,
+                    lifetime = randomRange(0.95f, 1.35f),
+                    isSpark = style == "gold_stars",
+                    fxStyle = style,
+                    colorIndex = if (style == "rainbow_hearts") rng.nextInt(6) else idx,
+                    angleDeg = randomRange(-35f, 35f),
                 ),
             )
         }

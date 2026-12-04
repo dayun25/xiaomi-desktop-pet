@@ -14,7 +14,12 @@ from typing import Any
 from PyQt6.QtCore import QObject, QPoint, QTimer, pyqtSignal
 from PyQt6.QtGui import QCursor
 
-from app.accessories import CompanionStats, get_accessory_spec, is_accessory_unlocked
+from app.accessories import (
+    CompanionStats,
+    get_accessory_spec,
+    is_accessory_unlocked,
+    normalize_interaction_fx,
+)
 from app.config import AppPaths, UserConfig, scale_to_pct
 from app.context_awareness import (
     FullscreenDndStatus,
@@ -34,11 +39,7 @@ from app.models import ManifestError, ManifestLoader, PetManifest, PetState
 from app.mouse_chase import DualMouseChaseCoordinator
 from app.pet_window import PetWindow
 from app.social import SocialCoordinator
-from app.social_anchors import (
-    can_trigger_duo_easter,
-    duo_average_scale,
-    resolve_duo_left_right_scales,
-)
+from app.social_anchors import can_trigger_duo_easter, duo_average_scale
 from app.sound_fx import SoundFxPlayer
 
 logger = logging.getLogger("xiaomi_pet")
@@ -335,6 +336,7 @@ class PetManager(QObject):
     touch_interactive_changed = pyqtSignal(bool)
     feather_wand_changed = pyqtSignal(bool)
     accessory_changed = pyqtSignal(str, str)
+    interaction_fx_changed = pyqtSignal(str)
     sound_fx_changed = pyqtSignal(bool)
     window_perch_changed = pyqtSignal(bool)
     auto_hide_fullscreen_changed = pyqtSignal(bool)
@@ -633,6 +635,26 @@ class PetManager(QObject):
         self.save_config()
         self.sound_fx_changed.emit(flag)
 
+    def set_interaction_fx(self, fx_id: str) -> str:
+        """Select floating interaction FX style (all 4 unlocked by default)."""
+        resolved = normalize_interaction_fx(fx_id)
+        self.config.interaction_fx = resolved
+        self.save_config()
+        self.interaction_fx_changed.emit(resolved)
+        for win in self.windows.values():
+            if win.isVisible():
+                win.spawn_hearts(count=2)
+        return resolved
+
+    def trigger_duo_interaction(self, preferred_duo_key: str | None = None) -> bool:
+        """Trigger a manual dual-cat interaction (random or specific duo scene key)."""
+        primary_id = self.primary_pet_id or next(iter(self.windows.keys()), "")
+        if not primary_id:
+            return False
+        return self.social.trigger_manual_duo_interaction(
+            primary_id, preferred_duo_key=preferred_duo_key
+        )
+
     def get_pet_accessory(self, pet_id: str) -> str:
         win = self.windows.get(pet_id)
         if win is not None:
@@ -865,9 +887,6 @@ class PetManager(QObject):
         center_x = 0.5 * (0.5 * (a_left + a_right) + 0.5 * (b_left + b_right))
         ground_y = round(max(a_bottom, b_bottom))
         avg_scale = duo_average_scale(scale_pct_a, scale_pct_b)
-        left_scale_pct, right_scale_pct = resolve_duo_left_right_scales(
-            primary_id, scale_pct_a, partner_id, scale_pct_b
-        )
         avail = win_a._current_screen_geometry()
 
         fade_ms = max(0, int(fade_duration_ms))
@@ -879,8 +898,6 @@ class PetManager(QObject):
             avail_rect=avail,
             duration_sec=duration_sec,
             initial_opacity=0.0 if fade_ms > 0 else 1.0,
-            left_scale_pct=left_scale_pct,
-            right_scale_pct=right_scale_pct,
         )
         if not ok:
             return False
@@ -932,7 +949,7 @@ class PetManager(QObject):
         bowl_path = self.duo_manifest.shared_bowl
         if bowl_path is None or not bowl_path.is_file():
             return False
-        width_px = max(28, round(82.0 * max(0.35, float(avg_scale))))
+        width_px = max(28, round(68.0 * max(0.35, float(avg_scale))))
         return self.duo_window.show_prop(
             bowl_path,
             center_x=center_x,

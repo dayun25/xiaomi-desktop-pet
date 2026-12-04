@@ -219,8 +219,6 @@ sealed interface SocialCommand {
         val groundY: Float,
         val avgScale: Float,
         val durationSec: Float,
-        val leftScalePercent: Int = 70,
-        val rightScalePercent: Int = 70,
     ) : SocialCommand
 
     data class EndDuoEaster(
@@ -659,6 +657,7 @@ class SocialCoordinator(
         bounds: ScreenBounds,
         density: Float,
         nowMs: Long = this.nowMs(),
+        preferredSceneKey: String? = null,
     ): List<SocialCommand> {
         val active = snapshots.filter { it.isOnScreenActive }
         if (active.size < 2) return emptyList()
@@ -686,13 +685,21 @@ class SocialCoordinator(
         ) {
             val preferred = listOf("duo_groom", "duo_wrestle", "duo_meal").filter { it in availableDuoScenes }
             val pool = if (preferred.isNotEmpty()) preferred else availableDuoScenes.toList().sorted()
-            val chosenScene = pool[rng.nextInt(pool.size)]
+            val chosenScene = if (!preferredSceneKey.isNullOrBlank() && preferredSceneKey in availableDuoScenes) {
+                preferredSceneKey
+            } else {
+                pool[rng.nextInt(pool.size)]
+            }
             commands.addAll(startDuoEaster(chosenScene, catA, catB, nowMs))
             return commands
         }
 
         val hasPlayFight = "play_fight" in catA.availableStates || "play_fight" in catB.availableStates
-        val preferPlayFight = hasPlayFight && rng.nextBoolean()
+        val preferPlayFight = when (preferredSceneKey) {
+            "duo_wrestle" -> hasPlayFight
+            "duo_groom" -> false
+            else -> hasPlayFight && rng.nextBoolean()
+        }
         val plan1Commands = if (preferPlayFight) {
             startPlayFight(catA, catB, nowMs, allowDuoEaster = false)
                 .ifEmpty { startNuzzle(catA, catB, nowMs, allowDuoEaster = false) }
@@ -1724,12 +1731,6 @@ class SocialCoordinator(
         durationMs: Long = DUO_EASTER_DURATION_MS,
     ): List<SocialCommand> {
         val avgScale = duoAverageScale(primary.scalePercent, partner.scalePercent)
-        val (leftScalePct, rightScalePct) = DuoSplitScaleMesh.resolveDuoLeftRightScales(
-            primaryId = primary.petId,
-            scalePctPrimary = primary.scalePercent,
-            partnerId = partner.petId,
-            scalePctPartner = partner.scalePercent,
-        )
         val minX = maxOf(primary.screenLeft, partner.screenLeft)
         val maxX = minOf(primary.screenRight, partner.screenRight).coerceAtLeast(minX)
         val centerX = ((primary.bodyCenterX + partner.bodyCenterX) * 0.5f).coerceIn(minX, maxX)
@@ -1757,8 +1758,6 @@ class SocialCoordinator(
                 groundY = floorY,
                 avgScale = avgScale,
                 durationSec = durationSec,
-                leftScalePercent = leftScalePct,
-                rightScalePercent = rightScalePct,
             ),
         )
     }
@@ -1953,8 +1952,8 @@ class SocialCoordinator(
 
         const val DUO_EASTER_DURATION_MS = 4_500L
         const val DEFAULT_DUO_EASTER_PROBABILITY = 1.0f
-        const val DEFAULT_DUO_MIN_SCALE_RATIO = 0.65f
-        const val DEFAULT_DUO_MAX_SCALE_RATIO = 1.55f
+        const val DEFAULT_DUO_MIN_SCALE_RATIO = 0.75f
+        const val DEFAULT_DUO_MAX_SCALE_RATIO = 1.35f
 
         const val PEEK_PLAY_HOLD_MS = 1_800L
         const val PEEK_PLAY_APPROACH_TIMEOUT_MS = 12_000L

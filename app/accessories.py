@@ -39,6 +39,42 @@ class AccessorySpec:
     unlock_level: int
 
 
+@dataclass(frozen=True)
+class InteractionFxSpec:
+    """Unlocked floating interaction particle style (all unlocked by default at Lv.5)."""
+
+    id: str
+    label: str
+    emoji: str
+
+
+DEFAULT_INTERACTION_FX: str = "pink_hearts"
+
+INTERACTION_FX_CATALOG: tuple[InteractionFxSpec, ...] = (
+    InteractionFxSpec(id="pink_hearts", label="粉红爱心", emoji="💗"),
+    InteractionFxSpec(id="gold_stars", label="暖金星光", emoji="✨"),
+    InteractionFxSpec(id="sakura_petals", label="樱花花瓣", emoji="🌸"),
+    InteractionFxSpec(id="rainbow_hearts", label="彩虹爱心", emoji="🌈"),
+)
+
+_INTERACTION_FX_BY_ID: dict[str, InteractionFxSpec] = {
+    spec.id: spec for spec in INTERACTION_FX_CATALOG
+}
+
+
+def normalize_interaction_fx(fx_id: Any) -> str:
+    """Resolve an interaction FX ID to a valid catalog entry (default pink_hearts)."""
+    if isinstance(fx_id, str):
+        key = fx_id.strip()
+        if key in _INTERACTION_FX_BY_ID:
+            return key
+    return DEFAULT_INTERACTION_FX
+
+
+def get_interaction_fx_spec(fx_id: Any) -> InteractionFxSpec:
+    return _INTERACTION_FX_BY_ID[normalize_interaction_fx(fx_id)]
+
+
 ACCESSORY_CATALOG: tuple[AccessorySpec, ...] = (
     AccessorySpec(id="none", label="无", emoji="", unlock_level=1),
     AccessorySpec(id="bow", label="小领结", emoji="🎀", unlock_level=1),

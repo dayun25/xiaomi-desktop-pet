@@ -3,6 +3,7 @@ package com.xiaomi.desktoppet.data
 import android.content.Context
 import android.content.SharedPreferences
 import com.xiaomi.desktoppet.engine.CompanionStats
+import com.xiaomi.desktoppet.engine.CompanionStatsEngine
 import com.xiaomi.desktoppet.engine.DualChaseMode
 import com.xiaomi.desktoppet.engine.InteractionKind
 import com.xiaomi.desktoppet.model.AppPetConfig
@@ -244,6 +245,9 @@ class PetPreferencesRepository(
             touchInteractive = safeGetBoolean(KEY_TOUCH_INTERACTIVE, true),
             bubbleEnabled = safeGetBoolean(KEY_BUBBLE_ENABLED, false),
             soundFxEnabled = safeGetBoolean(KEY_SOUND_FX_ENABLED, false),
+            interactionFx = CompanionStatsEngine.normalizeInteractionFx(
+                safeGetString(KEY_INTERACTION_FX, CompanionStatsEngine.DEFAULT_INTERACTION_FX),
+            ),
             dualChaseMode = AppPetConfig.normalizeDualChaseMode(
                 safeGetString(KEY_DUAL_CHASE_MODE, AppPetConfig.DEFAULT_DUAL_CHASE_MODE),
             ),
@@ -290,6 +294,7 @@ class PetPreferencesRepository(
             putBoolean(KEY_TOUCH_INTERACTIVE, safe.touchInteractive)
             putBoolean(KEY_BUBBLE_ENABLED, safe.bubbleEnabled)
             putBoolean(KEY_SOUND_FX_ENABLED, safe.soundFxEnabled)
+            putString(KEY_INTERACTION_FX, safe.interactionFx)
             putString(KEY_DUAL_CHASE_MODE, safe.dualChaseMode)
             if (safe.companionStatsJson.isNotEmpty()) {
                 putString(KEY_COMPANION_STATS_JSON, safe.companionStatsJson)
@@ -475,6 +480,7 @@ class PetPreferencesRepository(
         const val KEY_SCALE = "scale"
         const val KEY_BUBBLE_ENABLED = "bubble_enabled"
         const val KEY_SOUND_FX_ENABLED = "sound_fx_enabled"
+        const val KEY_INTERACTION_FX = "interaction_fx"
         const val KEY_DUAL_CHASE_MODE = "dual_chase_mode"
         const val KEY_COMPANION_STATS_JSON = "companion_stats_json"
         const val KEY_HAS_LAST_POS = "has_last_pos"

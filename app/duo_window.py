@@ -11,28 +11,12 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from PyQt6.QtCore import QEasingCurve, QPointF, QPropertyAnimation, QRect, QRectF, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import (
-    QColor,
-    QImage,
-    QMouseEvent,
-    QPainter,
-    QPainterPath,
-    QPaintEvent,
-    QPixmap,
-    QPolygonF,
-    QShowEvent,
-    QTransform,
-)
+from PyQt6.QtCore import QEasingCurve, QPropertyAnimation, QRect, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QMouseEvent, QPainter, QPainterPath, QPaintEvent, QPixmap, QShowEvent
 from PyQt6.QtWidgets import QWidget
 
 from app.pet_window import _configure_macos_window
-from app.social_anchors import (
-    DUO_MAX_SCALE_RATIO,
-    DUO_MIN_SCALE_RATIO,
-    SplitScaleMeshSpec,
-    compute_split_scale_mesh,
-)
+from app.social_anchors import DUO_MAX_SCALE_RATIO, DUO_MIN_SCALE_RATIO
 
 FX_INTERVAL_MS = 33
 DEFAULT_DUO_CANVAS_SIZE: tuple[int, int] = (420, 256)
@@ -222,7 +206,6 @@ class DuoSceneWindow(QWidget):
         self._fading_out: bool = False
         self._active_spec: DuoSceneSpec | None = None
         self._active_scale: float = 1.0
-        self._active_mesh: SplitScaleMeshSpec | None = None
         self._prop_active: bool = False
         self._prop_pixmap_path: Path | None = None
         self._frame_index: int = 0
@@ -230,7 +213,7 @@ class DuoSceneWindow(QWidget):
         self._fade_token: int = 0
 
         self._raw_pixmaps: dict[Path, QPixmap] = {}
-        self._scaled_cache: dict[tuple[Any, ...], QPixmap] = {}
+        self._scaled_cache: dict[tuple[str, int, int, int, float], QPixmap] = {}
         self._hearts: list[_DuoHeartParticle] = []
         self._fx_rng = random.Random()
 
@@ -393,78 +376,13 @@ class DuoSceneWindow(QWidget):
         if sys.platform == "darwin":
             QTimer.singleShot(0, self._sync_macos_window)
 
-    @staticmethod
-    def _warp_pixmap_with_mesh(raw: QPixmap, mesh: SplitScaleMeshSpec, dpr: float) -> QPixmap:
-        """Render bottom-anchored split-scale column quads onto a crisp HiDPI QPixmap."""
-        target_w = max(1, round(mesh.win_w * dpr))
-        target_h = max(1, round(mesh.win_h * dpr))
-        img = QImage(target_w, target_h, QImage.Format.Format_ARGB32_Premultiplied)
-        img.fill(Qt.GlobalColor.transparent)
-        rw = float(raw.width())
-        rh = float(raw.height())
-        if rw <= 0.0 or rh <= 0.0:
-            pm = QPixmap.fromImage(img)
-            pm.setDevicePixelRatio(dpr)
-            return pm
-
-        painter = QPainter(img)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-
-        cols = mesh.columns
-        for i in range(len(cols) - 1):
-            c0 = cols[i]
-            c1 = cols[i + 1]
-            sx0 = c0.u * rw
-            sx1 = c1.u * rw
-            if sx1 - sx0 <= 1e-4 or c1.x - c0.x <= 1e-4:
-                continue
-            src_poly = QPolygonF(
-                [
-                    QPointF(sx0, 0.0),
-                    QPointF(sx1, 0.0),
-                    QPointF(sx1, rh),
-                    QPointF(sx0, rh),
-                ]
-            )
-            # 0.35px overlap on interior right edge prevents subpixel seam hairlines.
-            pad_r = 0.35 if i < len(cols) - 2 else 0.0
-            dx0 = c0.x * dpr
-            dx1 = c1.x * dpr + pad_r
-            dst_poly = QPolygonF(
-                [
-                    QPointF(dx0, c0.y_top * dpr),
-                    QPointF(dx1, c1.y_top * dpr),
-                    QPointF(dx1, c1.y_bot * dpr),
-                    QPointF(dx0, c0.y_bot * dpr),
-                ]
-            )
-            tx = QTransform()
-            if not QTransform.quadToQuad(src_poly, dst_poly, tx):
-                continue
-            clip_path = QPainterPath()
-            clip_path.addPolygon(dst_poly)
-            painter.save()
-            painter.setClipPath(clip_path)
-            painter.setTransform(tx, False)
-            painter.drawPixmap(QRectF(0.0, 0.0, rw, rh), raw, QRectF(0.0, 0.0, rw, rh))
-            painter.restore()
-
-        painter.end()
-        pm = QPixmap.fromImage(img)
-        pm.setDevicePixelRatio(dpr)
-        return pm
-
     def _load_pixmap(self, spec: DuoSceneSpec, frame_index: int) -> QPixmap:
         idx = frame_index % len(spec.frames)
         frame_path = spec.frames[idx]
         win_w = max(1, self.width())
         win_h = max(1, self.height())
         dpr = max(1.0, float(self.devicePixelRatioF()))
-        mesh = self._active_mesh
-        rel_l = round(mesh.rel_left, 3) if mesh is not None else 1.0
-        rel_r = round(mesh.rel_right, 3) if mesh is not None else 1.0
-        cache_key = (spec.name, idx, win_w, win_h, round(dpr, 2), rel_l, rel_r)
+        cache_key = (spec.name, idx, win_w, win_h, round(dpr, 2))
         cached = self._scaled_cache.get(cache_key)
         if cached is not None:
             return cached
@@ -476,18 +394,15 @@ class DuoSceneWindow(QWidget):
         if raw.isNull():
             return raw
 
-        if mesh is not None and not mesh.is_identity:
-            scaled = self._warp_pixmap_with_mesh(raw, mesh, dpr)
-        else:
-            target_w = max(1, round(win_w * dpr))
-            target_h = max(1, round(win_h * dpr))
-            scaled = raw.scaled(
-                target_w,
-                target_h,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            scaled.setDevicePixelRatio(dpr)
+        target_w = max(1, round(win_w * dpr))
+        target_h = max(1, round(win_h * dpr))
+        scaled = raw.scaled(
+            target_w,
+            target_h,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        scaled.setDevicePixelRatio(dpr)
         if len(self._scaled_cache) >= 64:
             self._scaled_cache.clear()
         self._scaled_cache[cache_key] = scaled
@@ -520,8 +435,6 @@ class DuoSceneWindow(QWidget):
         avail_rect: QRect,
         duration_sec: float = DEFAULT_DUO_DURATION_SEC,
         initial_opacity: float = 1.0,
-        left_scale_pct: int | None = None,
-        right_scale_pct: int | None = None,
     ) -> bool:
         """Start playing a combined duo scene centered at `center_x` on `ground_y`."""
         spec = self.manifest.get_scene(scene_key)
@@ -530,17 +443,8 @@ class DuoSceneWindow(QWidget):
 
         canvas_w, canvas_h = self.manifest.canvas_size
         effective_scale = float(scale) * spec.display_scale
-        base_w = max(32.0, canvas_w * effective_scale)
-        base_h = max(32.0, canvas_h * effective_scale)
-        mesh = compute_split_scale_mesh(
-            base_w,
-            base_h,
-            left_scale_pct,
-            right_scale_pct,
-            center_plateau_half=0.11 if scene_key == "duo_meal" else 0.0,
-        )
-        win_w = mesh.win_w
-        win_h = mesh.win_h
+        win_w = max(32, round(canvas_w * effective_scale))
+        win_h = max(32, round(canvas_h * effective_scale))
 
         self._cancel_fade_animation()
         self._anim_timer.stop()
@@ -557,7 +461,6 @@ class DuoSceneWindow(QWidget):
         self._fading_out = False
         self._active_spec = spec
         self._active_scale = float(scale)
-        self._active_mesh = mesh
         self._frame_index = 0
 
         self.setFixedSize(win_w, win_h)
@@ -606,7 +509,6 @@ class DuoSceneWindow(QWidget):
         def _cleanup() -> None:
             self._fading_out = False
             self._active_spec = None
-            self._active_mesh = None
             if on_finished is not None:
                 on_finished()
 
@@ -689,7 +591,6 @@ class DuoSceneWindow(QWidget):
         self._active = False
         self._fading_out = False
         self._active_spec = None
-        self._active_mesh = None
         self._prop_active = False
         self._prop_pixmap_path = None
         self._cancel_fade_animation()

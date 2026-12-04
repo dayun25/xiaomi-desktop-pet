@@ -70,7 +70,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvOverviewSummary: TextView
     private lateinit var btnTogglePet: TextView
     private lateinit var btnRecallAll: TextView
+    private lateinit var btnTouchInteractive: TextView
     private lateinit var btnDuoInteract: TextView
+    private lateinit var rowDuoQuickPicks: LinearLayout
+    private lateinit var btnDuoGroom: TextView
+    private lateinit var btnDuoWrestle: TextView
+    private lateinit var btnDuoMeal: TextView
 
     private lateinit var btnImportPetZip: TextView
     private lateinit var petCardsContainer: LinearLayout
@@ -90,7 +95,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var switchWater: SwitchMaterial
     private lateinit var switchBubble: SwitchMaterial
     private lateinit var switchAvoidKeyboard: SwitchMaterial
-    private lateinit var switchTouchInteractive: SwitchMaterial
     private lateinit var switchSoundFx: SwitchMaterial
     private lateinit var cardSoftwareUpdate: LinearLayout
     private lateinit var tvAppVersion: TextView
@@ -259,8 +263,15 @@ class MainActivity : AppCompatActivity() {
         tvOverviewSummary = findViewById(R.id.tvOverviewSummary)
         btnTogglePet = findViewById(R.id.btnTogglePet)
         btnRecallAll = findViewById(R.id.btnRecallAll)
+        btnTouchInteractive = findViewById(R.id.btnTouchInteractive)
         btnDuoInteract = findViewById(R.id.btnDuoInteract)
-        btnDuoInteract.visibility = if (discoveredManifests.size >= 2) View.VISIBLE else View.GONE
+        rowDuoQuickPicks = findViewById(R.id.rowDuoQuickPicks)
+        btnDuoGroom = findViewById(R.id.btnDuoGroom)
+        btnDuoWrestle = findViewById(R.id.btnDuoWrestle)
+        btnDuoMeal = findViewById(R.id.btnDuoMeal)
+        val hasDuo = discoveredManifests.size >= 2
+        btnDuoInteract.visibility = if (hasDuo) View.VISIBLE else View.GONE
+        rowDuoQuickPicks.visibility = if (hasDuo) View.VISIBLE else View.GONE
 
         btnImportPetZip = findViewById(R.id.btnImportPetZip)
         petCardsContainer = findViewById(R.id.petCardsContainer)
@@ -280,7 +291,6 @@ class MainActivity : AppCompatActivity() {
         switchWater = findViewById(R.id.switchWater)
         switchBubble = findViewById(R.id.switchBubble)
         switchAvoidKeyboard = findViewById(R.id.switchAvoidKeyboard)
-        switchTouchInteractive = findViewById(R.id.switchTouchInteractive)
         switchSoundFx = findViewById(R.id.switchSoundFx)
         cardSoftwareUpdate = findViewById(R.id.cardSoftwareUpdate)
         tvAppVersion = findViewById(R.id.tvAppVersion)
@@ -497,11 +507,11 @@ class MainActivity : AppCompatActivity() {
                 }
             })
 
-            // Action row 1: Feed & Touch Chase
+            // Action row 1: Feed & Touch Chase (short single-line labels, no wrapping!)
             card.addView(
                 createActionRow(
                     listOf(
-                        "🐟 喂小鱼干" to {
+                        "🐟 小鱼干" to {
                             requireRunningThen {
                                 PetOverlayService.sendCommand(this, PetOverlayService.ACTION_FEED) {
                                     putExtra(PetOverlayService.EXTRA_PET_ID, manifest.petId)
@@ -509,7 +519,7 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }
                         },
-                        "🍡 喂猫条" to {
+                        "🍡 猫条" to {
                             requireRunningThen {
                                 PetOverlayService.sendCommand(this, PetOverlayService.ACTION_FEED) {
                                     putExtra(PetOverlayService.EXTRA_PET_ID, manifest.petId)
@@ -517,7 +527,7 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }
                         },
-                        "🥒 黄瓜粒" to {
+                        "🥒 黄瓜" to {
                             requireRunningThen {
                                 PetOverlayService.sendCommand(this, PetOverlayService.ACTION_FEED) {
                                     putExtra(PetOverlayService.EXTRA_PET_ID, manifest.petId)
@@ -534,10 +544,17 @@ class MainActivity : AppCompatActivity() {
                 ),
             )
 
-            // Action row 2: Edge hide, Top hide, Corner hide, Recall
+            // Action row 2: Easter Egg, Edge hide, Top hide, Recall (all unlocked by default!)
             card.addView(
                 createActionRow(
                     listOf(
+                        "✨ 彩蛋" to {
+                            requireRunningThen {
+                                PetOverlayService.sendCommand(this, PetOverlayService.ACTION_TRIGGER_EASTER) {
+                                    putExtra(PetOverlayService.EXTRA_PET_ID, manifest.petId)
+                                }
+                            }
+                        },
                         "🧱 贴边" to {
                             requireRunningThen {
                                 PetOverlayService.sendCommand(this, PetOverlayService.ACTION_HIDE_EDGE) {
@@ -548,13 +565,6 @@ class MainActivity : AppCompatActivity() {
                         "⬆️ 顶边" to {
                             requireRunningThen {
                                 PetOverlayService.sendCommand(this, PetOverlayService.ACTION_HIDE_TOP) {
-                                    putExtra(PetOverlayService.EXTRA_PET_ID, manifest.petId)
-                                }
-                            }
-                        },
-                        "🌙 角落" to {
-                            requireRunningThen {
-                                PetOverlayService.sendCommand(this, PetOverlayService.ACTION_HIDE_CORNER) {
                                     putExtra(PetOverlayService.EXTRA_PET_ID, manifest.petId)
                                 }
                             }
@@ -627,9 +637,12 @@ class MainActivity : AppCompatActivity() {
             val btn = TextView(this@MainActivity).apply {
                 text = label
                 gravity = Gravity.CENTER
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                isSingleLine = true
+                maxLines = 1
+                minHeight = dp(40)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                 setTypeface(null, Typeface.BOLD)
-                setPadding(dp(6), dp(9), dp(6), dp(9))
+                setPadding(dp(4), dp(8), dp(4), dp(8))
                 background = ContextCompat.getDrawable(
                     this@MainActivity,
                     if (primary) R.drawable.bg_pill_button_secondary else R.drawable.bg_chip_normal,
@@ -637,7 +650,7 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
                 setOnClickListener { onClick() }
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (idx > 0) marginStart = dp(8)
+                    if (idx > 0) marginStart = dp(6)
                 }
             }
             addView(btn)
@@ -668,6 +681,48 @@ class MainActivity : AppCompatActivity() {
         btnDuoInteract.setOnClickListener {
             requireRunningThen {
                 PetOverlayService.sendCommand(this, PetOverlayService.ACTION_TRIGGER_DUO_INTERACTION)
+            }
+        }
+
+        btnDuoGroom.setOnClickListener {
+            requireRunningThen {
+                PetOverlayService.sendCommand(this, PetOverlayService.ACTION_TRIGGER_DUO_INTERACTION) {
+                    putExtra(PetOverlayService.EXTRA_DUO_SCENE_KEY, "duo_groom")
+                }
+            }
+        }
+
+        btnDuoWrestle.setOnClickListener {
+            requireRunningThen {
+                PetOverlayService.sendCommand(this, PetOverlayService.ACTION_TRIGGER_DUO_INTERACTION) {
+                    putExtra(PetOverlayService.EXTRA_DUO_SCENE_KEY, "duo_wrestle")
+                }
+            }
+        }
+
+        btnDuoMeal.setOnClickListener {
+            requireRunningThen {
+                PetOverlayService.sendCommand(this, PetOverlayService.ACTION_TRIGGER_DUO_INTERACTION) {
+                    putExtra(PetOverlayService.EXTRA_DUO_SCENE_KEY, "duo_meal")
+                }
+            }
+        }
+
+        btnTouchInteractive.setOnClickListener {
+            val current = repository.loadAppConfig(
+                discoveredManifests.map { it.petId },
+                discoveredManifests.associate { it.petId to it.defaultScalePercent },
+            )
+            val nextEnabled = !current.touchInteractive
+            val updated = current.copy(touchInteractive = nextEnabled).clamped()
+            repository.saveAppConfig(updated)
+            if (latestSnapshot.running) {
+                PetOverlayService.sendCommand(this, PetOverlayService.ACTION_SET_TOUCH_INTERACTIVE) {
+                    putExtra(PetOverlayService.EXTRA_ENABLED, nextEnabled)
+                }
+            } else {
+                latestSnapshot = latestSnapshot.copy(appConfig = updated)
+                renderSnapshot(latestSnapshot)
             }
         }
 
@@ -739,24 +794,6 @@ class MainActivity : AppCompatActivity() {
             repository.saveAppConfig(updated)
             if (latestSnapshot.running) {
                 PetOverlayService.sendCommand(this, PetOverlayService.ACTION_SET_AVOID_KEYBOARD) {
-                    putExtra(PetOverlayService.EXTRA_ENABLED, isChecked)
-                }
-            } else {
-                latestSnapshot = latestSnapshot.copy(appConfig = updated)
-                renderSnapshot(latestSnapshot)
-            }
-        }
-
-        switchTouchInteractive.setOnCheckedChangeListener { _, isChecked ->
-            if (suppressCallbacks) return@setOnCheckedChangeListener
-            val current = repository.loadAppConfig(
-                discoveredManifests.map { it.petId },
-                discoveredManifests.associate { it.petId to it.defaultScalePercent },
-            )
-            val updated = current.copy(touchInteractive = isChecked).clamped()
-            repository.saveAppConfig(updated)
-            if (latestSnapshot.running) {
-                PetOverlayService.sendCommand(this, PetOverlayService.ACTION_SET_TOUCH_INTERACTIVE) {
                     putExtra(PetOverlayService.EXTRA_ENABLED, isChecked)
                 }
             } else {
@@ -876,21 +913,27 @@ class MainActivity : AppCompatActivity() {
         val catNames = discoveredManifests.joinToString(" & ") { it.petName }.ifEmpty { "小咪" }
         val activeCount = snapshot.pets.values.count { it.attached }
         val isShowingNow = snapshot.running && !snapshot.allPetsHidden
+        val touchInteractive = snapshot.appConfig.touchInteractive
         tvOverviewSummary.text = if (isShowingNow) {
-            "$catNames · 屏幕上活跃 $activeCount/${discoveredManifests.size} 只"
+            "$catNames · 活跃 $activeCount/${discoveredManifests.size} 只 · 纯本地离线"
         } else if (snapshot.running && snapshot.allPetsHidden) {
-            "$catNames · 已暂时隐藏（点「显示猫咪」或状态栏「显示」随时回来）"
+            "$catNames · 已隐藏（点「显示」或状态栏随时回来）"
         } else {
-            "已发现 $catNames（共 ${discoveredManifests.size} 只）· 可独立调节显示与体型"
+            "$catNames · 共 ${discoveredManifests.size} 只 · 纯本地离线"
         }
 
         if (isShowingNow) {
-            tvRunningBadge.text = when {
-                !snapshot.touchInteractive -> "仅画面陪伴（已关闭互动）"
-                else -> "桌面陪伴中"
-            }
-            tvRunningBadge.background = ContextCompat.getDrawable(this, R.drawable.bg_badge_ok)
-            tvRunningBadge.setTextColor(ContextCompat.getColor(this, R.color.status_ok))
+            tvRunningBadge.text = if (touchInteractive) "陪伴中" else "仅画面"
+            tvRunningBadge.background = ContextCompat.getDrawable(
+                this,
+                if (touchInteractive) R.drawable.bg_badge_ok else R.drawable.bg_chip_normal,
+            )
+            tvRunningBadge.setTextColor(
+                ContextCompat.getColor(
+                    this,
+                    if (touchInteractive) R.color.status_ok else R.color.text_secondary,
+                ),
+            )
             btnTogglePet.text = getString(R.string.btn_hide_pet)
         } else {
             tvRunningBadge.text = "已隐藏"
@@ -899,12 +942,26 @@ class MainActivity : AppCompatActivity() {
             btnTogglePet.text = getString(R.string.btn_summon_pet)
         }
 
+        btnTouchInteractive.text = if (touchInteractive) "🐾 允许互动" else "🐾 关闭互动"
+        btnTouchInteractive.background = ContextCompat.getDrawable(
+            this,
+            if (touchInteractive) R.drawable.bg_pill_active_green else R.drawable.bg_chip_normal,
+        )
+        btnTouchInteractive.setTextColor(
+            ContextCompat.getColor(
+                this,
+                if (touchInteractive) R.color.status_ok else R.color.text_secondary,
+            ),
+        )
+        val hasDuo = discoveredManifests.size >= 2
+        btnDuoInteract.visibility = if (hasDuo) View.VISIBLE else View.GONE
+        rowDuoQuickPicks.visibility = if (hasDuo) View.VISIBLE else View.GONE
+
         suppressCallbacks = true
 
         switchWater.isChecked = if (snapshot.running) snapshot.waterEnabled else snapshot.appConfig.waterReminderEnabled
         switchBubble.isChecked = snapshot.appConfig.bubbleEnabled
         switchAvoidKeyboard.isChecked = snapshot.appConfig.avoidKeyboard
-        switchTouchInteractive.isChecked = snapshot.appConfig.touchInteractive
         switchSoundFx.isChecked = snapshot.appConfig.soundFxEnabled
         switchAutoCheckUpdates.isChecked = repository.loadAppConfig().autoCheckUpdates
 
@@ -949,89 +1006,41 @@ class MainActivity : AppCompatActivity() {
         } else {
             repository.loadCompanionStats()
         }
-        val tier = stats.affinityTier()
-        val nextTier = stats.nextAffinityTier()
-        val score = stats.affinityScore()
 
         tvCompanionSummary.text =
-            "已陪伴 ${stats.companionDays()} 天 · Lv.${tier.level} ${tier.title} · 今日 摸头 ${stats.todayPats} / 喂食 ${stats.todayFeeds} / 扑抓 ${stats.todayCatches}"
-        tvCompanionProgress.text = if (nextTier != null) {
-            val remaining = (nextTier.minScore - score).coerceAtLeast(1)
-            "亲密分 $score · 距 Lv.${nextTier.level} ${nextTier.title} 还差 $remaining 分（摸头/喂食/扑抓累积）"
-        } else {
-            "亲密分 $score · 已解锁全部小饰品，感谢一路温暖陪伴 ✨"
-        }
+            "已陪伴 ${stats.companionDays()} 天 · 今日 摸头 ${stats.todayPats} / 喂食 ${stats.todayFeeds} / 扑抓 ${stats.todayCatches}"
+        tvCompanionProgress.text =
+            "累计互动：摸头 ${stats.totalPats} · 喂食 ${stats.totalFeeds} · 扑抓 ${stats.totalCatches}（互动特效默认全开放，绝不挡脸）"
 
+        val selectedFx = CompanionStatsEngine.normalizeInteractionFx(snapshot.appConfig.interactionFx)
         accessoryRowsContainer.removeAllViews()
-        val enabledManifests = discoveredManifests.filter { manifest ->
-            val instCfg = snapshot.pet(manifest.petId)?.instanceConfig
-                ?: snapshot.appConfig.petConfig(manifest.petId, manifest.defaultScalePercent)
-            instCfg.isEffectivelyVisible
-        }
-        if (enabledManifests.isEmpty()) {
-            val emptyHint = TextView(this).apply {
-                text = "开启任意猫咪显示后即可为它挑选小饰品~"
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
-                setPadding(0, dp(4), 0, dp(2))
-            }
-            accessoryRowsContainer.addView(emptyHint)
-            return
-        }
 
-        enabledManifests.forEachIndexed { rowIdx, manifest ->
-            val instCfg = snapshot.pet(manifest.petId)?.instanceConfig
-                ?: snapshot.appConfig.petConfig(manifest.petId, manifest.defaultScalePercent)
-            val selectedId = instCfg.accessoryId
-
-            val rowBlock = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
+        // Clean 2x2 non-clipping grid for the 4 floating interaction FX styles
+        val fxItems = CompanionStatsEngine.INTERACTION_FX_CATALOG
+        for (rowStart in fxItems.indices step 2) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                 ).apply {
-                    if (rowIdx > 0) topMargin = dp(10)
+                    if (rowStart > 0) topMargin = dp(8)
                 }
             }
-            val tvPetLabel = TextView(this).apply {
-                text = "${manifest.petName}的小饰品"
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
-            }
-            rowBlock.addView(tvPetLabel)
-
-            val scroll = HorizontalScrollView(this).apply {
-                isHorizontalScrollBarEnabled = false
-                overScrollMode = View.OVER_SCROLL_NEVER
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply { topMargin = dp(6) }
-            }
-            val chipRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-            }
-
-            CompanionStatsEngine.ACCESSORY_CATALOG.forEachIndexed { idx, spec ->
-                val unlocked = CompanionStatsEngine.isAccessoryUnlocked(spec.id, tier.level)
-                val selected = spec.id == selectedId
-                val displayText = buildString {
-                    if (spec.emoji.isNotEmpty()) {
-                        append(spec.emoji)
-                        append(' ')
-                    }
-                    append(spec.label)
-                    if (!unlocked) {
-                        append(" 🔒Lv.")
-                        append(spec.unlockLevel)
-                    }
-                }
-                val chip = TextView(this).apply {
-                    text = displayText
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                    setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
-                    setPadding(dp(11), dp(6), dp(11), dp(6))
+            for (offset in 0..1) {
+                val idx = rowStart + offset
+                if (idx >= fxItems.size) break
+                val spec = fxItems[idx]
+                val selected = spec.id == selectedFx
+                val cardBtn = TextView(this).apply {
+                    text = "${spec.emoji} ${spec.label}"
+                    gravity = Gravity.CENTER
+                    isSingleLine = true
+                    maxLines = 1
+                    minHeight = dp(42)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    setTypeface(null, Typeface.BOLD)
+                    setPadding(dp(8), dp(9), dp(8), dp(9))
                     background = ContextCompat.getDrawable(
                         this@MainActivity,
                         if (selected) R.drawable.bg_chip_selected else R.drawable.bg_chip_normal,
@@ -1042,47 +1051,32 @@ class MainActivity : AppCompatActivity() {
                             if (selected) R.color.text_on_primary else R.color.text_primary,
                         ),
                     )
-                    alpha = if (unlocked) 1.0f else 0.58f
                     layoutParams = LinearLayout.LayoutParams(
+                        0,
                         LinearLayout.LayoutParams.WRAP_CONTENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        1f,
                     ).apply {
-                        if (idx > 0) marginStart = dp(8)
+                        if (offset > 0) marginStart = dp(8)
                     }
-                    setOnClickListener {
-                        if (!unlocked) {
-                            Toast.makeText(
-                                this@MainActivity,
-                                "达到 Lv.${spec.unlockLevel} 解锁「${spec.label}」（当前 Lv.${tier.level}）",
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                            return@setOnClickListener
-                        }
-                        onPetAccessorySelected(manifest.petId, spec.id)
-                    }
+                    setOnClickListener { onInteractionFxSelected(spec.id) }
                 }
-                chipRow.addView(chip)
+                row.addView(cardBtn)
             }
-
-            scroll.addView(chipRow)
-            rowBlock.addView(scroll)
-            accessoryRowsContainer.addView(rowBlock)
+            accessoryRowsContainer.addView(row)
         }
     }
 
-    private fun onPetAccessorySelected(petId: String, accessoryId: String) {
-        val cleanId = PetInstanceConfig.normalizeAccessoryId(accessoryId)
+    private fun onInteractionFxSelected(fxId: String) {
+        val cleanFx = CompanionStatsEngine.normalizeInteractionFx(fxId)
         val current = repository.loadAppConfig(
             discoveredManifests.map { it.petId },
             discoveredManifests.associate { it.petId to it.defaultScalePercent },
         )
-        val petCfg = current.petConfig(petId).copy(accessoryId = cleanId)
-        val updated = current.withPet(petCfg)
+        val updated = current.copy(interactionFx = cleanFx).clamped()
         repository.saveAppConfig(updated)
         if (latestSnapshot.running) {
-            PetOverlayService.sendCommand(this, PetOverlayService.ACTION_SET_ACCESSORY) {
-                putExtra(PetOverlayService.EXTRA_PET_ID, petId)
-                putExtra(PetOverlayService.EXTRA_ACCESSORY_ID, cleanId)
+            PetOverlayService.sendCommand(this, PetOverlayService.ACTION_SET_INTERACTION_FX) {
+                putExtra(PetOverlayService.EXTRA_INTERACTION_FX, cleanFx)
             }
         } else {
             latestSnapshot = buildPersistedSnapshot()
@@ -1302,9 +1296,9 @@ class MainActivity : AppCompatActivity() {
                 @Suppress("DEPRECATION")
                 packageManager.getPackageInfo(packageName, 0)
             }
-            info.versionName?.takeIf { it.isNotBlank() } ?: "1.4.3"
+            info.versionName?.takeIf { it.isNotBlank() } ?: "1.4.4"
         } catch (_: Exception) {
-            "1.4.3"
+            "1.4.4"
         }
     }
 

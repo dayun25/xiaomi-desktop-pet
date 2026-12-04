@@ -11,7 +11,12 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from app.accessories import CompanionStats, get_accessory_spec
+from app.accessories import (
+    DEFAULT_INTERACTION_FX,
+    CompanionStats,
+    get_accessory_spec,
+    normalize_interaction_fx,
+)
 
 APP_NAME = "小咪"
 APP_CENTER_TITLE = "猫咪中心"
@@ -226,6 +231,7 @@ class UserConfig:
     window_perch_enabled: bool = True
     auto_hide_fullscreen: bool = True
     sound_fx_enabled: bool = False
+    interaction_fx: str = DEFAULT_INTERACTION_FX
     companion_stats: dict[str, Any] = field(
         default_factory=lambda: CompanionStats().to_dict()
     )
@@ -263,6 +269,7 @@ class UserConfig:
         self.sound_fx_enabled = (
             self.sound_fx_enabled if isinstance(self.sound_fx_enabled, bool) else False
         )
+        self.interaction_fx = normalize_interaction_fx(self.interaction_fx)
         self.companion_stats = CompanionStats.from_dict(self.companion_stats).to_dict()
         self.pets = _parse_pets_map(self.pets)
 
@@ -414,6 +421,7 @@ class UserConfig:
                 if isinstance(data.get("sound_fx_enabled"), bool)
                 else False
             ),
+            interaction_fx=normalize_interaction_fx(data.get("interaction_fx")),
             companion_stats=CompanionStats.from_dict(data.get("companion_stats")).to_dict(),
             pets=_parse_pets_map(data.get("pets")),
         )

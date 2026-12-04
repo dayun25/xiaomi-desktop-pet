@@ -20,6 +20,7 @@ data class DuoManifest(
     val minScaleRatio: Float = DEFAULT_MIN_SCALE_RATIO,
     val maxScaleRatio: Float = DEFAULT_MAX_SCALE_RATIO,
     val scenes: Map<String, DuoSceneSpec>,
+    val sharedBowlPath: String? = null,
 ) {
     val availableSceneKeys: Set<String> get() = scenes.keys
 
@@ -31,8 +32,8 @@ data class DuoManifest(
         const val DEFAULT_MANIFEST_PATH = "duo/manifest.json"
         const val DEFAULT_CANVAS_WIDTH = 384
         const val DEFAULT_CANVAS_HEIGHT = 256
-        const val DEFAULT_MIN_SCALE_RATIO = 0.75f
-        const val DEFAULT_MAX_SCALE_RATIO = 1.35f
+        const val DEFAULT_MIN_SCALE_RATIO = 0.65f
+        const val DEFAULT_MAX_SCALE_RATIO = 1.55f
     }
 }
 
@@ -107,6 +108,9 @@ object DuoManifestParser {
 
         if (parsedScenes.isEmpty()) return null
 
+        val rawBowl = resolveDuoAssetPath(root.optString("shared_bowl", ""))
+        val sharedBowlPath = if (rawBowl != null && assetExists(rawBowl)) rawBowl else null
+
         return DuoManifest(
             version = version,
             canvasWidth = canvasW.coerceAtLeast(32),
@@ -114,6 +118,7 @@ object DuoManifestParser {
             minScaleRatio = minRatio,
             maxScaleRatio = maxRatio,
             scenes = parsedScenes,
+            sharedBowlPath = sharedBowlPath,
         )
     }
 

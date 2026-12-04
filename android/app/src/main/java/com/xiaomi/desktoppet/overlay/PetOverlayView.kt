@@ -257,8 +257,29 @@ class PetOverlayView(
         }
 
         for (p in hearts) {
-            drawHeart(canvas, p.x, p.y, p.sizePx, p.alpha)
+            if (p.isSpark) {
+                drawSpark(canvas, p.x, p.y, p.sizePx, p.alpha)
+            } else {
+                drawHeart(canvas, p.x, p.y, p.sizePx, p.alpha)
+            }
         }
+    }
+
+    private fun drawSpark(canvas: Canvas, cx: Float, cy: Float, size: Float, alpha: Int) {
+        val r = size * 0.58f
+        val inner = r * 0.30f
+        heartPath.reset()
+        heartPath.moveTo(cx, cy - r)
+        heartPath.lineTo(cx + inner, cy - inner)
+        heartPath.lineTo(cx + r, cy)
+        heartPath.lineTo(cx + inner, cy + inner)
+        heartPath.lineTo(cx, cy + r)
+        heartPath.lineTo(cx - inner, cy + inner)
+        heartPath.lineTo(cx - r, cy)
+        heartPath.lineTo(cx - inner, cy - inner)
+        heartPath.close()
+        heartPaint.color = Color.argb(alpha, 255, 198, 72)
+        canvas.drawPath(heartPath, heartPaint)
     }
 
     private fun drawHeart(canvas: Canvas, cx: Float, cy: Float, size: Float, alpha: Int) {

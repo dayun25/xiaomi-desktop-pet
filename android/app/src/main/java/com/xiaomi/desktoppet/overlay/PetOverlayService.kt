@@ -43,6 +43,7 @@ import com.xiaomi.desktoppet.engine.CompanionTools
 import com.xiaomi.desktoppet.engine.DndCatInput
 import com.xiaomi.desktoppet.engine.DndSettleAction
 import com.xiaomi.desktoppet.engine.DualChaseMode
+import com.xiaomi.desktoppet.engine.DuoSplitScaleMesh
 import com.xiaomi.desktoppet.engine.EdgeHideController
 import com.xiaomi.desktoppet.engine.EdgeHideLayout
 import com.xiaomi.desktoppet.engine.ForegroundSceneMode
@@ -100,6 +101,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
     private var companionStats: CompanionStats = CompanionStats()
     private var duoManifest: DuoManifest? = null
     private var activeDuoOverlay: ActiveDuoOverlay? = null
+    private var sharedBowlView: DuoOverlayView? = null
     private val fadingOutDuoViews = LinkedHashSet<DuoOverlayView>()
     private var topZPetId: String? = null
     private var appConfig: AppPetConfig = AppPetConfig()
@@ -493,6 +495,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         detachImeProbe()
         mainHandler.removeCallbacksAndMessages(null)
         endActiveDuoOverlay(immediate = true)
+        hideSharedBowlOverlay()
         cleanupFadingOutDuoViews()
         socialCoordinator.cancelAll(applyCooldown = false)
 
@@ -741,6 +744,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             soundPlayer?.lowDisturbance = true
             applySocialCommands(socialCoordinator.cancelAll(applyCooldown = false, endReason = "scene_hide"))
             endActiveDuoOverlay(immediate = true)
+            hideSharedBowlOverlay()
             for (c in controllers.values) {
                 c.setSceneAutoHidden(true)
             }
@@ -1061,6 +1065,30 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 is SocialCommand.EndDuoEaster -> {
                     endActiveDuoOverlay()
                 }
+
+                is SocialCommand.SpawnSparks -> {
+                    if (appConfig.lowDisturbanceMode) continue
+                    val c = controllers[cmd.petId] ?: continue
+                    if (!c.overlayAttached) continue
+                    val params = c.petParams ?: continue
+                    c.physics.spawnSparks(
+                        params.width,
+                        params.height,
+                        density,
+                        facingLeft = c.flipHorizontal,
+                        count = cmd.count,
+                    )
+                    c.petView?.updateHearts(c.physics.hearts)
+                    syncMotionLoop()
+                }
+
+                is SocialCommand.ShowSharedBowl -> {
+                    showSharedBowlOverlay(cmd.centerX, cmd.groundY, cmd.avgScale)
+                }
+
+                is SocialCommand.HideSharedBowl -> {
+                    hideSharedBowlOverlay()
+                }
             }
         }
         publishSnapshot()
@@ -1084,8 +1112,63 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         }
     }
 
+    private fun showSharedBowlOverlay(centerX: Float, groundY: Float, avgScale: Float) {
+        hideSharedBowlOverlay()
+        if (appConfig.lowDisturbanceMode || isGloballyHidden() || activeDuoOverlay != null) return
+        val bowlPath = duoManifest?.sharedBowlPath ?: return
+        val bmp = spriteCache.loadFrame(bowlPath) ?: return
+        if (bmp.width <= 0 || bmp.height <= 0) return
+
+        val bounds = computeScreenBounds()
+        val aspect = bmp.height.toFloat() / bmp.width.toFloat()
+        val bowlW = (54f * avgScale.coerceAtLeast(0.35f) * density)
+            .roundToInt()
+            .coerceIn((24f * density).roundToInt(), bounds.width)
+        val bowlH = (bowlW * aspect)
+            .roundToInt()
+            .coerceIn(18, bounds.height)
+        val leftX = (centerX - bowlW * 0.5f)
+            .roundToInt()
+            .coerceIn(bounds.left, maxOf(bounds.left, bounds.right - bowlW))
+        val topY = (groundY - bowlH)
+            .roundToInt()
+            .coerceIn(bounds.top, bounds.groundYFor(bowlH))
+
+        val bowlView = DuoOverlayView(this) {}.apply {
+            updateFrame(bitmap = bmp)
+        }
+        val params = WindowManager.LayoutParams(
+            bowlW,
+            bowlH,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = leftX
+            y = topY
+        }
+        try {
+            windowManager.addView(bowlView, params)
+            sharedBowlView = bowlView
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun hideSharedBowlOverlay() {
+        val view = sharedBowlView ?: return
+        sharedBowlView = null
+        try {
+            windowManager.removeView(view)
+        } catch (_: Exception) {
+        }
+    }
+
     private fun startActiveDuoOverlay(cmd: SocialCommand.StartDuoEaster) {
         endActiveDuoOverlay(immediate = true)
+        hideSharedBowlOverlay()
         if (appConfig.lowDisturbanceMode) return
         val manifest = duoManifest ?: return
         val spec = manifest.scene(cmd.sceneKey) ?: return
@@ -1099,12 +1182,19 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         val aspect = manifest.canvasHeight.toFloat().coerceAtLeast(1f) /
             manifest.canvasWidth.toFloat().coerceAtLeast(1f)
         val minDimPx = (48f * density).roundToInt().coerceAtMost(bounds.width)
-        val duoW = (BASE_DUO_DP * cmd.avgScale * spec.displayScale * density)
-            .roundToInt()
-            .coerceIn(minDimPx, bounds.width)
-        val duoH = (duoW * aspect)
-            .roundToInt()
-            .coerceIn(minDimPx.coerceAtMost(bounds.height), bounds.height)
+        val baseW = (BASE_DUO_DP * cmd.avgScale * spec.displayScale * density)
+            .coerceIn(minDimPx.toFloat(), bounds.width.toFloat())
+        val baseH = (baseW * aspect)
+            .coerceIn(minDimPx.coerceAtMost(bounds.height).toFloat(), bounds.height.toFloat())
+        val mesh = DuoSplitScaleMesh.compute(
+            baseWidthPx = baseW,
+            baseHeightPx = baseH,
+            leftScalePct = cmd.leftScalePercent,
+            rightScalePct = cmd.rightScalePercent,
+            centerPlateauHalf = if (cmd.sceneKey == "duo_meal") 0.11f else 0f,
+        )
+        val duoW = mesh.winWidthPx.coerceIn(minDimPx, bounds.width)
+        val duoH = mesh.winHeightPx.coerceIn(minDimPx.coerceAtMost(bounds.height), bounds.height)
         val leftX = (cmd.centerX - duoW * 0.5f)
             .roundToInt()
             .coerceIn(bounds.left, maxOf(bounds.left, bounds.right - duoW))
@@ -1116,6 +1206,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
             interruptActiveDuoEaster("touch")
         }.apply {
             alpha = 0f
+            setSplitScaleMesh(mesh)
         }
         val params = WindowManager.LayoutParams(
             duoW,

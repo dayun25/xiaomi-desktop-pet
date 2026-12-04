@@ -1,6 +1,7 @@
 package com.xiaomi.desktoppet
 
 import com.xiaomi.desktoppet.engine.CatSocialSnapshot
+import com.xiaomi.desktoppet.engine.DuoSplitScaleMesh
 import com.xiaomi.desktoppet.engine.ScreenBounds
 import com.xiaomi.desktoppet.engine.SocialCommand
 import com.xiaomi.desktoppet.engine.SocialCoordinator
@@ -60,11 +61,11 @@ class V130ContactAndDuoTest {
     fun canTriggerDuoEasterEnforcesStrictRatioBoundsAndAverageScale() {
         assertTrue(SocialCoordinator.canTriggerDuoEaster(100, 100))
         assertTrue(SocialCoordinator.canTriggerDuoEaster(70, 60))
-        assertTrue(SocialCoordinator.canTriggerDuoEaster(75, 100))
-        assertTrue(SocialCoordinator.canTriggerDuoEaster(135, 100))
+        assertTrue(SocialCoordinator.canTriggerDuoEaster(65, 100))
+        assertTrue(SocialCoordinator.canTriggerDuoEaster(155, 100))
 
-        assertFalse(SocialCoordinator.canTriggerDuoEaster(74, 100))
-        assertFalse(SocialCoordinator.canTriggerDuoEaster(136, 100))
+        assertFalse(SocialCoordinator.canTriggerDuoEaster(64, 100))
+        assertFalse(SocialCoordinator.canTriggerDuoEaster(156, 100))
         assertFalse(SocialCoordinator.canTriggerDuoEaster(60, 160))
         assertFalse(SocialCoordinator.canTriggerDuoEaster(0, 100))
         assertFalse(SocialCoordinator.canTriggerDuoEaster(100, 0))
@@ -426,5 +427,49 @@ class V130ContactAndDuoTest {
         assertEquals("显示", com.xiaomi.desktoppet.overlay.PetOverlayService.notificationVisibilityActionLabel(false))
         assertEquals("关闭互动", com.xiaomi.desktoppet.overlay.PetOverlayService.notificationInteractiveActionLabel(true))
         assertEquals("开启互动", com.xiaomi.desktoppet.overlay.PetOverlayService.notificationInteractiveActionLabel(false))
+    }
+
+    @Test
+    fun splitScaleMeshAndExtremeRatioFallbackCommandsWorkCleanly() {
+        assertEquals(70 to 60, DuoSplitScaleMesh.resolveDuoLeftRightScales("xiaomi", 70, "xiaohui", 60))
+        assertEquals(70 to 60, DuoSplitScaleMesh.resolveDuoLeftRightScales("xiaohui", 60, "xiaomi", 70))
+
+        val idMesh = DuoSplitScaleMesh.compute(300f, 200f, 80, 80)
+        assertTrue(idMesh.isIdentity)
+        assertEquals(300, idMesh.winWidthPx)
+        assertEquals(200, idMesh.winHeightPx)
+
+        val asym = DuoSplitScaleMesh.compute(300f, 200f, 100, 65)
+        assertFalse(asym.isIdentity)
+        assertTrue(asym.relLeft > 1.15f)
+        assertTrue(asym.relRight < 0.85f)
+        assertEquals(300, asym.winWidthPx)
+        assertTrue(asym.winHeightPx > 200)
+        val count = asym.meshCols + 1
+        assertEquals(count * 4, asym.verts.size)
+        val leftTopY = asym.verts[1]
+        val rightTopY = asym.verts[(count - 1) * 2 + 1]
+        assertTrue(leftTopY >= 0f)
+        assertTrue(rightTopY > leftTopY)
+
+        // Extreme ratio (160% vs 50%) blocks duo_meal and emits ShowSharedBowl
+        val coord = SocialCoordinator(
+            nowMs = { 1_000L },
+            rng = Random(7),
+            availableDuoScenes = setOf("duo_groom", "duo_wrestle", "duo_meal"),
+        )
+        val giant = cat(id = "xiaomi", scalePercent = 160, state = "feed", x = 300f, widthPx = 280f)
+        val tiny = cat(id = "xiaohui", scalePercent = 50, state = "stand", x = 540f, widthPx = 100f)
+        val cmds = coord.onPetFed("xiaomi", listOf(giant, tiny), lowDisturbanceMode = false)
+        val watchCmds = if (cmds.any { it is SocialCommand.ShowSharedBowl }) {
+            cmds
+        } else {
+            val walkTo = cmds.filterIsInstance<SocialCommand.WalkTo>().first()
+            coord.tick(listOf(giant, tiny.copy(x = walkTo.targetX)), lowDisturbanceMode = false)
+        }
+        assertTrue(watchCmds.none { it is SocialCommand.StartDuoEaster })
+        assertTrue(watchCmds.any { it is SocialCommand.ShowSharedBowl })
+        val cancelCmds = coord.cancelAll()
+        assertTrue(cancelCmds.any { it is SocialCommand.HideSharedBowl })
     }
 }

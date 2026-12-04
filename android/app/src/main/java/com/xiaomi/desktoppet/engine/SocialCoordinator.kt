@@ -219,11 +219,26 @@ sealed interface SocialCommand {
         val groundY: Float,
         val avgScale: Float,
         val durationSec: Float,
+        val leftScalePercent: Int = 70,
+        val rightScalePercent: Int = 70,
     ) : SocialCommand
 
     data class EndDuoEaster(
         val reason: String,
     ) : SocialCommand
+
+    data class SpawnSparks(
+        val petId: String,
+        val count: Int = 3,
+    ) : SocialCommand
+
+    data class ShowSharedBowl(
+        val centerX: Float,
+        val groundY: Float,
+        val avgScale: Float,
+    ) : SocialCommand
+
+    data object HideSharedBowl : SocialCommand
 }
 
 class SocialCoordinator(
@@ -301,6 +316,7 @@ class SocialCoordinator(
                 SocialCommand.CancelSocial(scene.followerId, resumeAutonomous = true),
             )
             is SocialScene.FeedingSpectate -> listOf(
+                SocialCommand.HideSharedBowl,
                 SocialCommand.SetFacingFlip(scene.fedPetId, false),
                 SocialCommand.SetFacingFlip(scene.spectatorId, false),
                 SocialCommand.CancelSocial(scene.spectatorId, resumeAutonomous = true),
@@ -907,6 +923,15 @@ class SocialCoordinator(
         }
         val spectatorCenterX = stopX + spectator.widthPx * 0.5f
         val flipTowardFeeder = shouldFlipToFace(spectatorCenterX, fed.bodyCenterX)
+        val specBodyLeft = stopX + spectator.widthPx * spectator.bodyLeftRatio
+        val specBodyRight = stopX + spectator.widthPx * spectator.bodyRightRatio
+        val bowlCenterX = if (spectatorCenterX <= fed.bodyCenterX) {
+            (specBodyRight + fed.bodyLeftX) * 0.5f
+        } else {
+            (fed.bodyRightX + specBodyLeft) * 0.5f
+        }
+        val floorY = maxOf(fed.groundY + fed.heightPx, spectator.groundY + spectator.heightPx)
+        val avgScale = duoAverageScale(fed.scalePercent, spectator.scalePercent)
         activeScene = SocialScene.FeedingSpectate(
             fedPetId = fed.petId,
             spectatorId = spectator.petId,
@@ -918,6 +943,7 @@ class SocialCoordinator(
         )
         return listOf(
             SocialCommand.SetFacingFlip(spectator.petId, flipTowardFeeder),
+            SocialCommand.ShowSharedBowl(bowlCenterX, floorY, avgScale),
             SocialCommand.StopAndPose(
                 petId = spectator.petId,
                 poseState = watchPose,
@@ -963,6 +989,7 @@ class SocialCoordinator(
                 if (now >= scene.watchEndMs) {
                     activeScene = null
                     listOf(
+                        SocialCommand.HideSharedBowl,
                         SocialCommand.SetFacingFlip(spectator.petId, false),
                         SocialCommand.CancelSocial(spectator.petId, resumeAutonomous = true),
                     )
@@ -1064,10 +1091,15 @@ class SocialCoordinator(
             startedAtMs = now,
             nuzzleEndMs = now + NUZZLE_DURATION_MS,
         )
+        val frontPetId = if (approacher.scalePercent <= partner.scalePercent) {
+            approacher.petId
+        } else {
+            partner.petId
+        }
         return listOf(
             SocialCommand.SetFacingFlip(approacher.petId, approacherFlip),
             SocialCommand.SetFacingFlip(partner.petId, partnerFlip),
-            SocialCommand.BringToFront(approacher.petId),
+            SocialCommand.BringToFront(frontPetId),
             SocialCommand.StopAndPose(approacher.petId, approacherPose, durationSec = durationSec),
             SocialCommand.StopAndPose(partner.petId, partnerPose, durationSec = durationSec),
             SocialCommand.SpawnHearts(approacher.petId, count = 3),
@@ -1610,6 +1642,7 @@ class SocialCoordinator(
             SocialCommand.SetFacingFlip(approacher.petId, approacherFlip),
             SocialCommand.SetFacingFlip(partner.petId, partnerFlip),
             SocialCommand.BringToFront(approacher.petId),
+            SocialCommand.SpawnSparks(approacher.petId, count = 3),
             SocialCommand.StopAndPose(approacher.petId, approacherPose, durationSec = durationSec),
             SocialCommand.StopAndPose(partner.petId, partnerPose, durationSec = durationSec),
         )
@@ -1670,7 +1703,10 @@ class SocialCoordinator(
                         lastFrontSwapMs = now,
                         approacherInFront = nextApproacherInFront,
                     )
-                    listOf(SocialCommand.BringToFront(frontId))
+                    listOf(
+                        SocialCommand.BringToFront(frontId),
+                        SocialCommand.SpawnSparks(frontId, count = 3),
+                    )
                 } else {
                     emptyList()
                 }
@@ -1688,6 +1724,12 @@ class SocialCoordinator(
         durationMs: Long = DUO_EASTER_DURATION_MS,
     ): List<SocialCommand> {
         val avgScale = duoAverageScale(primary.scalePercent, partner.scalePercent)
+        val (leftScalePct, rightScalePct) = DuoSplitScaleMesh.resolveDuoLeftRightScales(
+            primaryId = primary.petId,
+            scalePctPrimary = primary.scalePercent,
+            partnerId = partner.petId,
+            scalePctPartner = partner.scalePercent,
+        )
         val minX = maxOf(primary.screenLeft, partner.screenLeft)
         val maxX = minOf(primary.screenRight, partner.screenRight).coerceAtLeast(minX)
         val centerX = ((primary.bodyCenterX + partner.bodyCenterX) * 0.5f).coerceIn(minX, maxX)
@@ -1715,6 +1757,8 @@ class SocialCoordinator(
                 groundY = floorY,
                 avgScale = avgScale,
                 durationSec = durationSec,
+                leftScalePercent = leftScalePct,
+                rightScalePercent = rightScalePct,
             ),
         )
     }
@@ -1909,8 +1953,8 @@ class SocialCoordinator(
 
         const val DUO_EASTER_DURATION_MS = 4_500L
         const val DEFAULT_DUO_EASTER_PROBABILITY = 1.0f
-        const val DEFAULT_DUO_MIN_SCALE_RATIO = 0.75f
-        const val DEFAULT_DUO_MAX_SCALE_RATIO = 1.35f
+        const val DEFAULT_DUO_MIN_SCALE_RATIO = 0.65f
+        const val DEFAULT_DUO_MAX_SCALE_RATIO = 1.55f
 
         const val PEEK_PLAY_HOLD_MS = 1_800L
         const val PEEK_PLAY_APPROACH_TIMEOUT_MS = 12_000L

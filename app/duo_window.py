@@ -11,12 +11,28 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from PyQt6.QtCore import QEasingCurve, QPropertyAnimation, QRect, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QMouseEvent, QPainter, QPainterPath, QPaintEvent, QPixmap, QShowEvent
+from PyQt6.QtCore import QEasingCurve, QPointF, QPropertyAnimation, QRect, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import (
+    QColor,
+    QImage,
+    QMouseEvent,
+    QPainter,
+    QPainterPath,
+    QPaintEvent,
+    QPixmap,
+    QPolygonF,
+    QShowEvent,
+    QTransform,
+)
 from PyQt6.QtWidgets import QWidget
 
 from app.pet_window import _configure_macos_window
-from app.social_anchors import DUO_MAX_SCALE_RATIO, DUO_MIN_SCALE_RATIO
+from app.social_anchors import (
+    DUO_MAX_SCALE_RATIO,
+    DUO_MIN_SCALE_RATIO,
+    SplitScaleMeshSpec,
+    compute_split_scale_mesh,
+)
 
 FX_INTERVAL_MS = 33
 DEFAULT_DUO_CANVAS_SIZE: tuple[int, int] = (420, 256)
@@ -48,6 +64,7 @@ class DuoManifest:
     max_scale_ratio: float
     scenes: dict[str, DuoSceneSpec]
     duo_dir: Path
+    shared_bowl: Path | None = None
 
     def has_scene(self, scene_key: str) -> bool:
         return scene_key in self.scenes
@@ -173,6 +190,7 @@ def load_duo_manifest(assets_dir: Path) -> DuoManifest | None:
     if not parsed_scenes:
         return None
 
+    shared_bowl = _resolve_duo_frame(duo_dir, root, data.get("shared_bowl"))
     return DuoManifest(
         version=version,
         canvas_size=canvas_size,
@@ -180,6 +198,7 @@ def load_duo_manifest(assets_dir: Path) -> DuoManifest | None:
         max_scale_ratio=max_ratio,
         scenes=parsed_scenes,
         duo_dir=duo_dir.resolve(),
+        shared_bowl=shared_bowl,
     )
 
 
@@ -203,12 +222,15 @@ class DuoSceneWindow(QWidget):
         self._fading_out: bool = False
         self._active_spec: DuoSceneSpec | None = None
         self._active_scale: float = 1.0
+        self._active_mesh: SplitScaleMeshSpec | None = None
+        self._prop_active: bool = False
+        self._prop_pixmap_path: Path | None = None
         self._frame_index: int = 0
         self._fade_anim: QPropertyAnimation | None = None
         self._fade_token: int = 0
 
         self._raw_pixmaps: dict[Path, QPixmap] = {}
-        self._scaled_cache: dict[tuple[str, int, int, int, float], QPixmap] = {}
+        self._scaled_cache: dict[tuple[Any, ...], QPixmap] = {}
         self._hearts: list[_DuoHeartParticle] = []
         self._fx_rng = random.Random()
 
@@ -253,7 +275,7 @@ class DuoSceneWindow(QWidget):
             flags |= Qt.WindowType.Tool
         if self._always_on_top:
             flags |= Qt.WindowType.WindowStaysOnTopHint
-        if self._click_through:
+        if self._click_through or self._prop_active:
             flags |= Qt.WindowType.WindowTransparentForInput
         self.setWindowFlags(flags)
 
@@ -371,13 +393,78 @@ class DuoSceneWindow(QWidget):
         if sys.platform == "darwin":
             QTimer.singleShot(0, self._sync_macos_window)
 
+    @staticmethod
+    def _warp_pixmap_with_mesh(raw: QPixmap, mesh: SplitScaleMeshSpec, dpr: float) -> QPixmap:
+        """Render bottom-anchored split-scale column quads onto a crisp HiDPI QPixmap."""
+        target_w = max(1, round(mesh.win_w * dpr))
+        target_h = max(1, round(mesh.win_h * dpr))
+        img = QImage(target_w, target_h, QImage.Format.Format_ARGB32_Premultiplied)
+        img.fill(Qt.GlobalColor.transparent)
+        rw = float(raw.width())
+        rh = float(raw.height())
+        if rw <= 0.0 or rh <= 0.0:
+            pm = QPixmap.fromImage(img)
+            pm.setDevicePixelRatio(dpr)
+            return pm
+
+        painter = QPainter(img)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        cols = mesh.columns
+        for i in range(len(cols) - 1):
+            c0 = cols[i]
+            c1 = cols[i + 1]
+            sx0 = c0.u * rw
+            sx1 = c1.u * rw
+            if sx1 - sx0 <= 1e-4 or c1.x - c0.x <= 1e-4:
+                continue
+            src_poly = QPolygonF(
+                [
+                    QPointF(sx0, 0.0),
+                    QPointF(sx1, 0.0),
+                    QPointF(sx1, rh),
+                    QPointF(sx0, rh),
+                ]
+            )
+            # 0.35px overlap on interior right edge prevents subpixel seam hairlines.
+            pad_r = 0.35 if i < len(cols) - 2 else 0.0
+            dx0 = c0.x * dpr
+            dx1 = c1.x * dpr + pad_r
+            dst_poly = QPolygonF(
+                [
+                    QPointF(dx0, c0.y_top * dpr),
+                    QPointF(dx1, c1.y_top * dpr),
+                    QPointF(dx1, c1.y_bot * dpr),
+                    QPointF(dx0, c0.y_bot * dpr),
+                ]
+            )
+            tx = QTransform()
+            if not QTransform.quadToQuad(src_poly, dst_poly, tx):
+                continue
+            clip_path = QPainterPath()
+            clip_path.addPolygon(dst_poly)
+            painter.save()
+            painter.setClipPath(clip_path)
+            painter.setTransform(tx, False)
+            painter.drawPixmap(QRectF(0.0, 0.0, rw, rh), raw, QRectF(0.0, 0.0, rw, rh))
+            painter.restore()
+
+        painter.end()
+        pm = QPixmap.fromImage(img)
+        pm.setDevicePixelRatio(dpr)
+        return pm
+
     def _load_pixmap(self, spec: DuoSceneSpec, frame_index: int) -> QPixmap:
         idx = frame_index % len(spec.frames)
         frame_path = spec.frames[idx]
         win_w = max(1, self.width())
         win_h = max(1, self.height())
         dpr = max(1.0, float(self.devicePixelRatioF()))
-        cache_key = (spec.name, idx, win_w, win_h, round(dpr, 2))
+        mesh = self._active_mesh
+        rel_l = round(mesh.rel_left, 3) if mesh is not None else 1.0
+        rel_r = round(mesh.rel_right, 3) if mesh is not None else 1.0
+        cache_key = (spec.name, idx, win_w, win_h, round(dpr, 2), rel_l, rel_r)
         cached = self._scaled_cache.get(cache_key)
         if cached is not None:
             return cached
@@ -389,15 +476,20 @@ class DuoSceneWindow(QWidget):
         if raw.isNull():
             return raw
 
-        target_w = max(1, round(win_w * dpr))
-        target_h = max(1, round(win_h * dpr))
-        scaled = raw.scaled(
-            target_w,
-            target_h,
-            Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-        scaled.setDevicePixelRatio(dpr)
+        if mesh is not None and not mesh.is_identity:
+            scaled = self._warp_pixmap_with_mesh(raw, mesh, dpr)
+        else:
+            target_w = max(1, round(win_w * dpr))
+            target_h = max(1, round(win_h * dpr))
+            scaled = raw.scaled(
+                target_w,
+                target_h,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            scaled.setDevicePixelRatio(dpr)
+        if len(self._scaled_cache) >= 64:
+            self._scaled_cache.clear()
         self._scaled_cache[cache_key] = scaled
         return scaled
 
@@ -428,6 +520,8 @@ class DuoSceneWindow(QWidget):
         avail_rect: QRect,
         duration_sec: float = DEFAULT_DUO_DURATION_SEC,
         initial_opacity: float = 1.0,
+        left_scale_pct: int | None = None,
+        right_scale_pct: int | None = None,
     ) -> bool:
         """Start playing a combined duo scene centered at `center_x` on `ground_y`."""
         spec = self.manifest.get_scene(scene_key)
@@ -436,8 +530,17 @@ class DuoSceneWindow(QWidget):
 
         canvas_w, canvas_h = self.manifest.canvas_size
         effective_scale = float(scale) * spec.display_scale
-        win_w = max(32, round(canvas_w * effective_scale))
-        win_h = max(32, round(canvas_h * effective_scale))
+        base_w = max(32.0, canvas_w * effective_scale)
+        base_h = max(32.0, canvas_h * effective_scale)
+        mesh = compute_split_scale_mesh(
+            base_w,
+            base_h,
+            left_scale_pct,
+            right_scale_pct,
+            center_plateau_half=0.11 if scene_key == "duo_meal" else 0.0,
+        )
+        win_w = mesh.win_w
+        win_h = mesh.win_h
 
         self._cancel_fade_animation()
         self._anim_timer.stop()
@@ -445,10 +548,16 @@ class DuoSceneWindow(QWidget):
         self._fx_timer.stop()
         self._hearts.clear()
 
+        if self._prop_active:
+            self._prop_active = False
+            self._prop_pixmap_path = None
+            self._apply_window_flags()
+
         self._active = True
         self._fading_out = False
         self._active_spec = spec
         self._active_scale = float(scale)
+        self._active_mesh = mesh
         self._frame_index = 0
 
         self.setFixedSize(win_w, win_h)
@@ -497,17 +606,92 @@ class DuoSceneWindow(QWidget):
         def _cleanup() -> None:
             self._fading_out = False
             self._active_spec = None
+            self._active_mesh = None
             if on_finished is not None:
                 on_finished()
 
         self.fade_out(duration_ms, on_finished=_cleanup)
 
+    def show_prop(
+        self,
+        pixmap_path: Path,
+        *,
+        center_x: float,
+        ground_y: int,
+        width_px: int,
+        avail_rect: QRect,
+        duration_sec: float = 6.0,
+    ) -> bool:
+        """Show a lightweight click-through floor prop (e.g. shared ceramic bowl) when no duo scene runs."""
+        if self._active or self._fading_out:
+            return False
+        path = Path(pixmap_path)
+        if not path.is_file():
+            return False
+        raw = self._raw_pixmaps.get(path)
+        if raw is None:
+            raw = QPixmap(str(path))
+            self._raw_pixmaps[path] = raw
+        if raw.isNull() or raw.width() <= 0 or raw.height() <= 0:
+            return False
+
+        prop_w = max(24, int(width_px))
+        prop_h = max(18, round(prop_w * (raw.height() / raw.width())))
+        self._cancel_fade_animation()
+        self._anim_timer.stop()
+        self._finish_timer.stop()
+        self._fx_timer.stop()
+        self._hearts.clear()
+
+        was_prop = self._prop_active
+        self._prop_active = True
+        self._prop_pixmap_path = path
+        if not was_prop:
+            self._apply_window_flags()
+
+        self.setFixedSize(prop_w, prop_h)
+        min_x = avail_rect.left()
+        max_x = max(min_x, avail_rect.right() - prop_w + 1)
+        pos_x = max(min_x, min(max_x, round(float(center_x) - prop_w * 0.5)))
+        min_y = avail_rect.top()
+        max_y = max(min_y, avail_rect.bottom() - prop_h + 1)
+        pos_y = max(min_y, min(max_y, round(int(ground_y) - prop_h)))
+        self.move(pos_x, pos_y)
+        self.setWindowOpacity(1.0)
+        self.show()
+        self.raise_()
+        self.update()
+        if duration_sec > 0:
+            self._finish_timer.start(round(float(duration_sec) * 1000.0))
+        return True
+
+    def hide_prop(self) -> None:
+        """Hide active floor prop without touching duo scene state."""
+        if not self._prop_active:
+            return
+        self._prop_active = False
+        self._prop_pixmap_path = None
+        if not self._active and not self._fading_out:
+            self._finish_timer.stop()
+            self.hide()
+            self._apply_window_flags()
+
+    @property
+    def is_prop_active(self) -> bool:
+        return self._prop_active
+
     def stop_scene(self, reason: str = "completed") -> None:
         """Stop playback immediately, hide the overlay, and emit `scene_finished(reason)`."""
+        if self._prop_active and not self._active:
+            self.hide_prop()
+            return
         was_active = self._active
         self._active = False
         self._fading_out = False
         self._active_spec = None
+        self._active_mesh = None
+        self._prop_active = False
+        self._prop_pixmap_path = None
         self._cancel_fade_animation()
         self._anim_timer.stop()
         self._finish_timer.stop()
@@ -574,6 +758,10 @@ class DuoSceneWindow(QWidget):
                 draw_x = (self.width() - logical_w) // 2
                 draw_y = self.height() - logical_h
                 painter.drawPixmap(draw_x, draw_y, pixmap)
+        elif self._prop_active and self._prop_pixmap_path is not None:
+            raw_prop = self._raw_pixmaps.get(self._prop_pixmap_path)
+            if raw_prop is not None and not raw_prop.isNull():
+                painter.drawPixmap(self.rect(), raw_prop, raw_prop.rect())
 
         for particle in self._hearts:
             progress = particle.age / max(0.05, particle.lifetime)

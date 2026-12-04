@@ -11,6 +11,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.view.MotionEvent
 import android.view.View
+import com.xiaomi.desktoppet.engine.DuoSplitScaleMeshSpec
 import com.xiaomi.desktoppet.engine.HeartParticle
 
 class DuoOverlayView(
@@ -27,8 +28,16 @@ class DuoOverlayView(
     private val dstRect = RectF()
 
     private var currentBitmap: Bitmap? = null
+    private var splitScaleMesh: DuoSplitScaleMeshSpec? = null
+    private var scaledMeshVerts: FloatArray? = null
     private var hearts: List<HeartParticle> = emptyList()
     private var fadeGeneration: Long = 0L
+
+    fun setSplitScaleMesh(mesh: DuoSplitScaleMeshSpec?) {
+        splitScaleMesh = mesh
+        scaledMeshVerts = null
+        invalidate()
+    }
 
     fun fadeIn(durationMs: Long = 150L) {
         val safeDuration = durationMs.coerceAtLeast(0L)
@@ -104,15 +113,35 @@ class DuoOverlayView(
         if (bmp != null && !bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
             val viewW = width.toFloat()
             val viewH = height.toFloat()
-            val scale = minOf(viewW / bmp.width.toFloat(), viewH / bmp.height.toFloat())
-            val drawW = bmp.width * scale
-            val drawH = bmp.height * scale
-            val left = (viewW - drawW) * 0.5f
-            val top = viewH - drawH
+            val mesh = splitScaleMesh
+            if (mesh != null && !mesh.isIdentity && mesh.winWidthPx > 0 && mesh.winHeightPx > 0) {
+                val sx = viewW / mesh.winWidthPx.toFloat()
+                val sy = viewH / mesh.winHeightPx.toFloat()
+                val vertsToDraw = if (kotlin.math.abs(sx - 1f) < 0.005f && kotlin.math.abs(sy - 1f) < 0.005f) {
+                    mesh.verts
+                } else {
+                    val buf = scaledMeshVerts?.takeIf { it.size == mesh.verts.size }
+                        ?: FloatArray(mesh.verts.size).also { scaledMeshVerts = it }
+                    var i = 0
+                    while (i < mesh.verts.size) {
+                        buf[i] = mesh.verts[i] * sx
+                        buf[i + 1] = mesh.verts[i + 1] * sy
+                        i += 2
+                    }
+                    buf
+                }
+                canvas.drawBitmapMesh(bmp, mesh.meshCols, 1, vertsToDraw, 0, null, 0, bitmapPaint)
+            } else {
+                val scale = minOf(viewW / bmp.width.toFloat(), viewH / bmp.height.toFloat())
+                val drawW = bmp.width * scale
+                val drawH = bmp.height * scale
+                val left = (viewW - drawW) * 0.5f
+                val top = viewH - drawH
 
-            srcRect.set(0, 0, bmp.width, bmp.height)
-            dstRect.set(left, top, left + drawW, top + drawH)
-            canvas.drawBitmap(bmp, srcRect, dstRect, bitmapPaint)
+                srcRect.set(0, 0, bmp.width, bmp.height)
+                dstRect.set(left, top, left + drawW, top + drawH)
+                canvas.drawBitmap(bmp, srcRect, dstRect, bitmapPaint)
+            }
         }
 
         for (p in hearts) {

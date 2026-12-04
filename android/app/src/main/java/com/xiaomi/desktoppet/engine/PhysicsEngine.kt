@@ -28,6 +28,7 @@ data class HeartParticle(
     val sizePx: Float,
     var age: Float = 0f,
     val lifetime: Float = 1.15f,
+    val isSpark: Boolean = false,
 ) {
     val alpha: Int
         get() {
@@ -84,6 +85,33 @@ class PhysicsEngine(
                     vy = randomRange(-42f, -28f) * density,
                     sizePx = randomRange(8f, 12f) * density,
                     lifetime = randomRange(0.95f, 1.30f),
+                    isSpark = false,
+                ),
+            )
+        }
+    }
+
+    fun spawnSparks(
+        petWidthPx: Int,
+        petHeightPx: Int,
+        density: Float,
+        facingLeft: Boolean = false,
+        count: Int = 3,
+    ) {
+        val frontX = petWidthPx * if (facingLeft) 0.28f else 0.72f
+        val midY = petHeightPx * 0.52f
+        val spreadX = petWidthPx * 0.12f
+        val spreadY = petHeightPx * 0.12f
+        repeat(count.coerceAtLeast(1)) {
+            _hearts.add(
+                HeartParticle(
+                    x = frontX + randomRange(-spreadX, spreadX),
+                    y = midY + randomRange(-spreadY, spreadY),
+                    vx = randomRange(-36f, 36f) * density,
+                    vy = randomRange(-52f, -18f) * density,
+                    sizePx = randomRange(8f, 13f) * density,
+                    lifetime = randomRange(0.45f, 0.72f),
+                    isSpark = true,
                 ),
             )
         }

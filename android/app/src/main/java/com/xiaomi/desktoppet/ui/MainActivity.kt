@@ -1302,9 +1302,9 @@ class MainActivity : AppCompatActivity() {
                 @Suppress("DEPRECATION")
                 packageManager.getPackageInfo(packageName, 0)
             }
-            info.versionName?.takeIf { it.isNotBlank() } ?: "1.4.2"
+            info.versionName?.takeIf { it.isNotBlank() } ?: "1.4.3"
         } catch (_: Exception) {
-            "1.4.2"
+            "1.4.3"
         }
     }
 

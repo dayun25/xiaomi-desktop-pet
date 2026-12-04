@@ -25,6 +25,8 @@ from typing import Any
 from PyQt6.QtCore import QObject, QRect, QTimer, pyqtSignal
 
 from app.social_anchors import (
+    DUO_MAX_SCALE_RATIO,
+    DUO_MIN_SCALE_RATIO,
     FEED_SPECTATE_OVERLAP_FRAC,
     GROUP_NAP_OVERLAP_FRAC,
     NUZZLE_OVERLAP_FRAC,
@@ -33,6 +35,7 @@ from app.social_anchors import (
     choose_z_front_for_nap,
     compute_contact_aligned_x,
     compute_facing_flips,
+    duo_average_scale,
 )
 
 logger = logging.getLogger("xiaomi_pet")
@@ -627,8 +630,8 @@ class SocialCoordinator(QObject):
         scale_a = self._win_scale_pct(primary_win)
         scale_b = self._win_scale_pct(partner_win)
         duo_manifest = getattr(self.pet_manager, "duo_manifest", None)
-        min_ratio = float(getattr(duo_manifest, "min_scale_ratio", 0.85)) if duo_manifest is not None else 0.85
-        max_ratio = float(getattr(duo_manifest, "max_scale_ratio", 1.15)) if duo_manifest is not None else 1.15
+        min_ratio = float(getattr(duo_manifest, "min_scale_ratio", DUO_MIN_SCALE_RATIO)) if duo_manifest is not None else DUO_MIN_SCALE_RATIO
+        max_ratio = float(getattr(duo_manifest, "max_scale_ratio", DUO_MAX_SCALE_RATIO)) if duo_manifest is not None else DUO_MAX_SCALE_RATIO
         if not can_trigger_duo_easter(scale_a, scale_b, min_ratio=min_ratio, max_ratio=max_ratio):
             return False
 
@@ -665,6 +668,25 @@ class SocialCoordinator(QObject):
                 stop_fn(reason)
             except TypeError:
                 stop_fn()
+
+    def _hide_shared_bowl_safe(self) -> None:
+        hide_fn = getattr(self.pet_manager, "hide_shared_bowl", None)
+        if callable(hide_fn):
+            try:
+                hide_fn()
+            except Exception:
+                pass
+
+    @staticmethod
+    def _spawn_sparks_safe(win: Any, count: int = 3) -> None:
+        fn = getattr(win, "spawn_sparks", None)
+        if callable(fn):
+            try:
+                fn(count=count)
+            except TypeError:
+                fn(count)
+            except Exception:
+                pass
 
     def on_duo_scene_finished(self, reason: str = "completed", now: float | None = None) -> None:
         """Finalize an active Plan 2 Duo Easter scene once DuoSceneWindow hides/stops."""
@@ -819,6 +841,8 @@ class SocialCoordinator(QObject):
         self._active_scene = None
         if scene.phase == "duo_easter" and not self._in_duo_finish_callback:
             self._stop_duo_if_active(reason)
+        if scene.kind == "feed_spectate":
+            self._hide_shared_bowl_safe()
         if enter_cooldown:
             self._start_cooldown(now)
 
@@ -1501,13 +1525,31 @@ class SocialCoordinator(QObject):
             )
 
         if feeder is not None:
-            p_left, _, p_right, _ = self._win_body_bounds(partner)
-            f_left, _, f_right, _ = self._win_body_bounds(feeder)
+            p_left, _, p_right, p_bottom = self._win_body_bounds(partner)
+            f_left, _, f_right, f_bottom = self._win_body_bounds(feeder)
             flip_partner, _ = compute_facing_flips(
                 (p_left + p_right) * 0.5,
                 (f_left + f_right) * 0.5,
             )
             self._set_facing_flip(partner, flip_partner)
+            show_bowl = getattr(self.pet_manager, "show_shared_bowl", None)
+            if callable(show_bowl):
+                if (p_left + p_right) <= (f_left + f_right):
+                    bowl_cx = 0.5 * (p_right + f_left)
+                else:
+                    bowl_cx = 0.5 * (f_right + p_left)
+                avg_scale = duo_average_scale(self._win_scale_pct(feeder), self._win_scale_pct(partner))
+                avail = self._win_screen_geometry(feeder)
+                try:
+                    show_bowl(
+                        bowl_cx,
+                        round(max(p_bottom, f_bottom)),
+                        avg_scale,
+                        avail,
+                        scene.watch_duration_sec + 0.5,
+                    )
+                except Exception:
+                    pass
 
     def _apply_feed_approach_override(self, scene: SocialScene, partner: Any) -> None:
         if scene.approach_x is None:
@@ -2212,7 +2254,13 @@ class SocialCoordinator(QObject):
             resume_autonomous=False,
         )
         self._apply_facing_each_other(primary_win, partner_win)
-        self._raise_window(partner_win)
+        _, front_id = choose_z_front_for_nap(
+            scene.primary_id,
+            self._win_effective_scale(primary_win),
+            scene.partner_id,
+            self._win_effective_scale(partner_win),
+        )
+        self._raise_window(primary_win if front_id == scene.primary_id else partner_win)
         primary_nuzzle_state = "groom" if self._win_has_state(primary_win, "groom") else "patpat"
         partner_nuzzle_state = "groom" if self._win_has_state(partner_win, "groom") else "patpat"
         self._set_state_guarded(
@@ -2802,6 +2850,7 @@ class SocialCoordinator(QObject):
         )
         self._apply_facing_each_other(primary_win, partner_win)
         self._raise_window(partner_win)
+        self._spawn_sparks_safe(partner_win, count=3)
 
         for pid, win in ((scene.primary_id, primary_win), (scene.partner_id, partner_win)):
             fight_state = "play_fight" if self._win_has_state(win, "play_fight") else "patpat"
@@ -2822,7 +2871,9 @@ class SocialCoordinator(QObject):
         if scene.next_z_toggle_at is not None and now >= scene.next_z_toggle_at:
             scene.z_front_is_primary = not scene.z_front_is_primary
             scene.next_z_toggle_at = now + PLAY_FIGHT_Z_TOGGLE_SEC
-            self._raise_window(primary_win if scene.z_front_is_primary else partner_win)
+            front_win = primary_win if scene.z_front_is_primary else partner_win
+            self._raise_window(front_win)
+            self._spawn_sparks_safe(front_win, count=3)
 
     def _update_active_play_chase(self, scene: SocialScene, now: float) -> None:
         if scene.phase == "duo_easter":

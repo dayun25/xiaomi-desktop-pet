@@ -34,7 +34,11 @@ from app.models import ManifestError, ManifestLoader, PetManifest, PetState
 from app.mouse_chase import DualMouseChaseCoordinator
 from app.pet_window import PetWindow
 from app.social import SocialCoordinator
-from app.social_anchors import can_trigger_duo_easter, duo_average_scale
+from app.social_anchors import (
+    can_trigger_duo_easter,
+    duo_average_scale,
+    resolve_duo_left_right_scales,
+)
 from app.sound_fx import SoundFxPlayer
 
 logger = logging.getLogger("xiaomi_pet")
@@ -861,6 +865,9 @@ class PetManager(QObject):
         center_x = 0.5 * (0.5 * (a_left + a_right) + 0.5 * (b_left + b_right))
         ground_y = round(max(a_bottom, b_bottom))
         avg_scale = duo_average_scale(scale_pct_a, scale_pct_b)
+        left_scale_pct, right_scale_pct = resolve_duo_left_right_scales(
+            primary_id, scale_pct_a, partner_id, scale_pct_b
+        )
         avail = win_a._current_screen_geometry()
 
         fade_ms = max(0, int(fade_duration_ms))
@@ -872,6 +879,8 @@ class PetManager(QObject):
             avail_rect=avail,
             duration_sec=duration_sec,
             initial_opacity=0.0 if fade_ms > 0 else 1.0,
+            left_scale_pct=left_scale_pct,
+            right_scale_pct=right_scale_pct,
         )
         if not ok:
             return False
@@ -906,6 +915,37 @@ class PetManager(QObject):
             return
         if self._active_duo_pair is not None:
             self._on_duo_window_finished(reason, fade_duration_ms=effective_fade)
+
+    def show_shared_bowl(
+        self,
+        center_x: float,
+        ground_y: int,
+        avg_scale: float,
+        avail_rect: Any,
+        duration_sec: float = 5.0,
+    ) -> bool:
+        """Display shared ceramic kibble bowl between two independent cats on extreme-ratio fallback."""
+        if self.config.low_disturbance_mode:
+            return False
+        if self.duo_manifest is None or self.duo_window is None:
+            return False
+        bowl_path = self.duo_manifest.shared_bowl
+        if bowl_path is None or not bowl_path.is_file():
+            return False
+        width_px = max(28, round(82.0 * max(0.35, float(avg_scale))))
+        return self.duo_window.show_prop(
+            bowl_path,
+            center_x=center_x,
+            ground_y=ground_y,
+            width_px=width_px,
+            avail_rect=avail_rect,
+            duration_sec=duration_sec,
+        )
+
+    def hide_shared_bowl(self) -> None:
+        """Hide any active shared floor bowl overlay."""
+        if self.duo_window is not None:
+            self.duo_window.hide_prop()
 
     def _on_duo_window_finished(
         self,

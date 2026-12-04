@@ -180,6 +180,7 @@ class _HeartParticle:
     size: float
     age: float = 0.0
     lifetime: float = 1.15
+    kind: str = "heart"  # "heart" | "spark"
 
 
 @dataclass
@@ -2050,6 +2051,28 @@ class PetWindow(QWidget):
                     vy=self._fx_rng.uniform(-42.0, -28.0),
                     size=self._fx_rng.uniform(8.0, 12.0),
                     lifetime=self._fx_rng.uniform(0.95, 1.3),
+                    kind="heart",
+                )
+            )
+        self._sync_motion_timer()
+        self.update()
+
+    def spawn_sparks(self, count: int = 4) -> None:
+        """Spawn playful amber/pink 4-point paw-clash sparkles during sparring."""
+        if self._low_disturbance or self._scale_pct <= 0:
+            return
+        front_x = self.width() * (0.28 if self._facing_flip else 0.72)
+        mid_y = self.height() * 0.52
+        for _ in range(max(1, count)):
+            self._hearts.append(
+                _HeartParticle(
+                    x=front_x + self._fx_rng.uniform(-self.width() * 0.12, self.width() * 0.12),
+                    y=mid_y + self._fx_rng.uniform(-self.height() * 0.14, self.height() * 0.08),
+                    vx=self._fx_rng.uniform(-38.0, 38.0),
+                    vy=self._fx_rng.uniform(-54.0, -18.0),
+                    size=self._fx_rng.uniform(8.0, 13.0),
+                    lifetime=self._fx_rng.uniform(0.45, 0.72),
+                    kind="spark",
                 )
             )
         self._sync_motion_timer()
@@ -2825,7 +2848,28 @@ class PetWindow(QWidget):
         for particle in self._hearts:
             progress = particle.age / max(0.05, particle.lifetime)
             alpha = max(0, min(255, round((1.0 - progress) * 235)))
-            self._draw_heart(painter, particle.x, particle.y, particle.size, alpha)
+            if particle.kind == "spark":
+                self._draw_spark(painter, particle.x, particle.y, particle.size, alpha)
+            else:
+                self._draw_heart(painter, particle.x, particle.y, particle.size, alpha)
+
+    @staticmethod
+    def _draw_spark(painter: QPainter, cx: float, cy: float, size: float, alpha: int) -> None:
+        r = size * 0.58
+        inner = r * 0.30
+        path = QPainterPath()
+        path.moveTo(cx, cy - r)
+        path.lineTo(cx + inner, cy - inner)
+        path.lineTo(cx + r, cy)
+        path.lineTo(cx + inner, cy + inner)
+        path.lineTo(cx, cy + r)
+        path.lineTo(cx - inner, cy + inner)
+        path.lineTo(cx - r, cy)
+        path.lineTo(cx - inner, cy - inner)
+        path.closeSubpath()
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(255, 198, 72, alpha))
+        painter.drawPath(path)
 
     @staticmethod
     def _draw_heart(painter: QPainter, cx: float, cy: float, size: float, alpha: int) -> None:

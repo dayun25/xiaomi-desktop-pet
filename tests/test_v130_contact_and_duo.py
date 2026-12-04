@@ -39,7 +39,9 @@ from app.social_anchors import (
     choose_z_front_for_nap,
     compute_contact_aligned_x,
     compute_facing_flips,
+    compute_split_scale_mesh,
     duo_average_scale,
+    resolve_duo_left_right_scales,
 )
 from app.tray_and_tools import TrayAndMenuController
 from pipeline.make_placeholders import generate_placeholders
@@ -135,11 +137,11 @@ def _build_two_cat_workspace(tmp_path: Path, *, with_duo: bool = True) -> tuple[
         (100, 100, True),
         (72, 72, True),
         (70, 60, True),
-        (75, 100, True),
-        (135, 100, True),
+        (65, 100, True),
+        (155, 100, True),
         (80, 90, True),
-        (74, 100, False),
-        (136, 100, False),
+        (64, 100, False),
+        (156, 100, False),
         (60, 150, False),
         (150, 60, False),
         (0, 100, False),
@@ -300,8 +302,9 @@ def test_plan1_nuzzle_mismatched_scales_overlap_facing_z_and_blocks_duo(
         assert xiaohui.social_facing_flip is False
     assert abs(actual_overlap - expected_overlap) <= NUZZLE_ARRIVE_TOLERANCE_PX + 1.5
 
-    # Partner (groomer) raised to top Z-layer and plays groom while primary plays patpat
-    assert xiaohui.raise_count >= 1
+    # Smaller cat raised to top Z-layer so giant cat never covers tiny cat
+    smaller_win = xiaomi if xiaomi_pct <= xiaohui_pct else xiaohui
+    assert smaller_win.raise_count >= 1
     assert xiaomi.current_state == "patpat"
     assert xiaohui.current_state == "groom"
 
@@ -451,8 +454,9 @@ def test_load_duo_manifest_real_repo_and_missing(tmp_path: Path) -> None:
     if (repo_assets / "duo" / "manifest.json").is_file():
         manifest = load_duo_manifest(repo_assets)
         assert manifest is not None
-        assert manifest.min_scale_ratio == pytest.approx(0.75)
-        assert manifest.max_scale_ratio == pytest.approx(1.35)
+        assert manifest.min_scale_ratio == pytest.approx(0.65)
+        assert manifest.max_scale_ratio == pytest.approx(1.55)
+        assert manifest.shared_bowl is not None and manifest.shared_bowl.is_file()
         assert set(manifest.scenes.keys()) >= {"duo_groom", "duo_wrestle", "duo_meal"}
 
 
@@ -496,8 +500,9 @@ def test_plan2_duo_easter_matching_scales_lifecycle_and_interrupts(
     assert mgr.duo_window.is_active is True
     assert mgr.duo_window.isVisible() is True
     assert mgr.duo_window.active_scale == pytest.approx(0.825)
-    assert mgr.duo_window.width() == round(384 * 0.825)
-    assert mgr.duo_window.height() == round(256 * 0.825)
+    expected_mesh = compute_split_scale_mesh(384 * 0.825, 256 * 0.825, 80, 85)
+    assert mgr.duo_window.width() == expected_mesh.win_w
+    assert mgr.duo_window.height() == expected_mesh.win_h
     duo_center_x = mgr.duo_window.x() + mgr.duo_window.width() * 0.5
     assert abs(duo_center_x - expected_mid_x) <= 2.0
 
@@ -699,3 +704,34 @@ def test_package_copy_runtime_assets_includes_duo_excluding_contact_sheet(
     assert (dest_assets / "duo" / "manifest.json").is_file()
     assert (dest_assets / "duo" / "duo_groom" / "duo_groom_0.png").is_file()
     assert not (dest_assets / "duo" / "contact_sheet.png").exists()
+
+
+def test_split_scale_mesh_and_left_right_scale_resolution() -> None:
+    # XiaoMi is always LEFT and XiaoHui is always RIGHT regardless of initiator order
+    assert resolve_duo_left_right_scales("xiaomi", 70, "xiaohui", 60) == (70, 60)
+    assert resolve_duo_left_right_scales("xiaohui", 60, "xiaomi", 70) == (70, 60)
+
+    # Identical scales -> identity fast path
+    eq_mesh = compute_split_scale_mesh(300.0, 200.0, 80, 80)
+    assert eq_mesh.is_identity is True
+    assert eq_mesh.win_w == 300
+    assert eq_mesh.win_h == 200
+
+    # Asymmetric 100/65 -> left taller than right, zero top clipping, flat floor
+    asym = compute_split_scale_mesh(300.0, 200.0, 100, 65)
+    assert asym.is_identity is False
+    assert asym.rel_left > 1.15
+    assert asym.rel_right < 0.85
+    assert asym.win_w == 300
+    assert asym.win_h > 200
+    left_col = asym.columns[0]
+    right_col = asym.columns[-1]
+    assert left_col.y_top >= 0.0
+    assert right_col.y_top > left_col.y_top
+    assert left_col.y_bot <= asym.win_h
+    assert right_col.y_bot <= asym.win_h
+    # Verify both ends remain anchored to the same floor line (y_top + floor_v * (y_bot - y_top))
+    fv = 246.0 / 256.0
+    left_floor = left_col.y_top + fv * (left_col.y_bot - left_col.y_top)
+    right_floor = right_col.y_top + fv * (right_col.y_bot - right_col.y_top)
+    assert left_floor == pytest.approx(right_floor, abs=0.25)

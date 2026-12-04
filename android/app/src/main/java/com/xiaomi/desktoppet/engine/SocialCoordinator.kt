@@ -1909,8 +1909,8 @@ class SocialCoordinator(
 
         const val DUO_EASTER_DURATION_MS = 4_500L
         const val DEFAULT_DUO_EASTER_PROBABILITY = 1.0f
-        const val DEFAULT_DUO_MIN_SCALE_RATIO = 0.85f
-        const val DEFAULT_DUO_MAX_SCALE_RATIO = 1.15f
+        const val DEFAULT_DUO_MIN_SCALE_RATIO = 0.75f
+        const val DEFAULT_DUO_MAX_SCALE_RATIO = 1.35f
 
         const val PEEK_PLAY_HOLD_MS = 1_800L
         const val PEEK_PLAY_APPROACH_TIMEOUT_MS = 12_000L

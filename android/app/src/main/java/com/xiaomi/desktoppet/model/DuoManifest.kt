@@ -31,8 +31,8 @@ data class DuoManifest(
         const val DEFAULT_MANIFEST_PATH = "duo/manifest.json"
         const val DEFAULT_CANVAS_WIDTH = 384
         const val DEFAULT_CANVAS_HEIGHT = 256
-        const val DEFAULT_MIN_SCALE_RATIO = 0.85f
-        const val DEFAULT_MAX_SCALE_RATIO = 1.15f
+        const val DEFAULT_MIN_SCALE_RATIO = 0.75f
+        const val DEFAULT_MAX_SCALE_RATIO = 1.35f
     }
 }
 

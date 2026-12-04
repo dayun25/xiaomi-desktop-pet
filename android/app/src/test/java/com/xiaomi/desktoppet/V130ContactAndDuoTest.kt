@@ -59,11 +59,12 @@ class V130ContactAndDuoTest {
     @Test
     fun canTriggerDuoEasterEnforcesStrictRatioBoundsAndAverageScale() {
         assertTrue(SocialCoordinator.canTriggerDuoEaster(100, 100))
-        assertTrue(SocialCoordinator.canTriggerDuoEaster(85, 100))
-        assertTrue(SocialCoordinator.canTriggerDuoEaster(115, 100))
+        assertTrue(SocialCoordinator.canTriggerDuoEaster(70, 60))
+        assertTrue(SocialCoordinator.canTriggerDuoEaster(75, 100))
+        assertTrue(SocialCoordinator.canTriggerDuoEaster(135, 100))
 
-        assertFalse(SocialCoordinator.canTriggerDuoEaster(84, 100))
-        assertFalse(SocialCoordinator.canTriggerDuoEaster(116, 100))
+        assertFalse(SocialCoordinator.canTriggerDuoEaster(74, 100))
+        assertFalse(SocialCoordinator.canTriggerDuoEaster(136, 100))
         assertFalse(SocialCoordinator.canTriggerDuoEaster(60, 160))
         assertFalse(SocialCoordinator.canTriggerDuoEaster(0, 100))
         assertFalse(SocialCoordinator.canTriggerDuoEaster(100, 0))

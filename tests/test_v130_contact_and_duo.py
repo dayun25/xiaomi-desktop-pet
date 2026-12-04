@@ -134,11 +134,12 @@ def _build_two_cat_workspace(tmp_path: Path, *, with_duo: bool = True) -> tuple[
     [
         (100, 100, True),
         (72, 72, True),
-        (85, 100, True),
-        (115, 100, True),
+        (70, 60, True),
+        (75, 100, True),
+        (135, 100, True),
         (80, 90, True),
-        (84, 100, False),
-        (116, 100, False),
+        (74, 100, False),
+        (136, 100, False),
         (60, 150, False),
         (150, 60, False),
         (0, 100, False),
@@ -450,8 +451,8 @@ def test_load_duo_manifest_real_repo_and_missing(tmp_path: Path) -> None:
     if (repo_assets / "duo" / "manifest.json").is_file():
         manifest = load_duo_manifest(repo_assets)
         assert manifest is not None
-        assert manifest.min_scale_ratio == pytest.approx(0.85)
-        assert manifest.max_scale_ratio == pytest.approx(1.15)
+        assert manifest.min_scale_ratio == pytest.approx(0.75)
+        assert manifest.max_scale_ratio == pytest.approx(1.35)
         assert set(manifest.scenes.keys()) >= {"duo_groom", "duo_wrestle", "duo_meal"}
 
 

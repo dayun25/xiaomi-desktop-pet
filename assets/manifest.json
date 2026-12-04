@@ -5,7 +5,7 @@
     256,
     256
   ],
-  "default_scale": 0.72,
+  "default_scale": 0.7,
   "icon": "sprites/icon.png",
   "states": {
     "stand": {

@@ -179,6 +179,20 @@ class PetPreferencesRepository(
 
         if (!rawPetsJson.isNullOrBlank()) {
             parsePetsJson(rawPetsJson, petsMap)
+            if (defaultScalePercents.isNotEmpty() && !safeGetBoolean(KEY_SCALE_DEFAULTS_MIGRATED_V142, false)) {
+                var migratedDefaults = false
+                for ((id, petCfg) in petsMap.toList()) {
+                    val targetDefault = defaultScalePercents[id] ?: continue
+                    if (petCfg.scalePercent == PetInstanceConfig.DEFAULT_SCALE_PERCENT && targetDefault != petCfg.scalePercent) {
+                        petsMap[id] = petCfg.copy(scalePercent = targetDefault).clamped()
+                        migratedDefaults = true
+                    }
+                }
+                store.edit { putBoolean(KEY_SCALE_DEFAULTS_MIGRATED_V142, true) }
+                if (migratedDefaults) {
+                    migratedFromLegacy = true
+                }
+            }
         } else {
             // Migrate legacy single-cat keys into xiaomi only.
             val hasLegacyScale = store.contains(KEY_SCALE)
@@ -473,6 +487,7 @@ class PetPreferencesRepository(
         const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
         const val KEY_IGNORED_UPDATE_VERSION = "ignored_update_version"
         const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms"
+        const val KEY_SCALE_DEFAULTS_MIGRATED_V142 = "scale_defaults_migrated_v142"
 
         fun stateKeyFor(petId: String): String = "pet_state_json_$petId"
     }

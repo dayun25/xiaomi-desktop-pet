@@ -4,8 +4,8 @@
     384,
     256
   ],
-  "min_scale_ratio": 0.85,
-  "max_scale_ratio": 1.15,
+  "min_scale_ratio": 0.75,
+  "max_scale_ratio": 1.35,
   "scenes": {
     "duo_meal": {
       "label": "双猫并排干饭",

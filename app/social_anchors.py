@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import math
 
-DUO_MIN_SCALE_RATIO: float = 0.85
-DUO_MAX_SCALE_RATIO: float = 1.15
+DUO_MIN_SCALE_RATIO: float = 0.75
+DUO_MAX_SCALE_RATIO: float = 1.35
 
 # Gentle overlap fractions of the smaller cat's visible body width for Plan 1 scenes.
 NUZZLE_OVERLAP_FRAC: float = 0.18

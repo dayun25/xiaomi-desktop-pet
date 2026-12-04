@@ -287,10 +287,11 @@ class UserConfig:
         entry = self.pets.get(pet_id)
         if isinstance(entry, dict) and "scale" in entry and entry["scale"] is not None:
             return scale_to_pct(entry["scale"], default_pct=DEFAULT_SCALE_PCT)
+        if fallback is not None:
+            if pet_id != "xiaomi" or abs(float(self.scale) - pct_to_scale(DEFAULT_SCALE_PCT)) < 1e-6:
+                return scale_to_pct(fallback, default_pct=DEFAULT_SCALE_PCT)
         if pet_id == "xiaomi":
             return scale_to_pct(self.scale, default_pct=DEFAULT_SCALE_PCT)
-        if fallback is not None:
-            return scale_to_pct(fallback, default_pct=DEFAULT_SCALE_PCT)
         return DEFAULT_SCALE_PCT
 
     def set_pet_scale_pct(self, pet_id: str, pct: int) -> int:

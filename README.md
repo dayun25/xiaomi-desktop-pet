@@ -6,12 +6,12 @@
 
 👉 **[前往 Releases 下载页（查看全部历史版本）](https://github.com/dayun25/xiaomi-desktop-pet/releases)** · **[最新版直达（Latest）](https://github.com/dayun25/xiaomi-desktop-pet/releases/latest)**
 
-| 适用设备 | 最新版直链（`v1.4.6`） | 体积 | 首次启动 / 升级方式 |
+| 适用设备 | 最新版直链（`v1.4.7`） | 体积 | 首次启动 / 升级方式 |
 | :--- | :--- | :---: | :--- |
-| **Android 手机（双猫悬浮版）** | [XiaoMi-Pet-v1.4.6-Android.apk](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.4.6/XiaoMi-Pet-v1.4.6-Android.apk) | 17.3 MB | 直接安装（与历史版本同签名，可直接覆盖更新保留数据）→ 开启「悬浮窗权限」→ 显示猫咪；优化关闭互动穿透透明度至 78% 动态防重叠清晰显示，保留双猫比例重制与动作语义互动按钮 |
-| **Windows 电脑** | [XiaoMi-Pet-v1.4.6-Windows-x64.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.4.6/XiaoMi-Pet-v1.4.6-Windows-x64.zip) | 47.7 MB | 全部解压缩 → 双击 `小咪.exe`（重构托盘全局菜单与单猫快捷菜单双层级、修复托盘点击拉起「猫咪管理中心」与「退出全部桌宠」） |
-| **Mac（Apple M1–M4 芯片）** | [XiaoMi-Pet-v1.4.6-macOS-AppleSilicon.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.4.6/XiaoMi-Pet-v1.4.6-macOS-AppleSilicon.zip) | 41.6 MB | 首次解压后右键 `首次点我启动小咪.command` 点「打开」并拖入应用程序；后续升级直接应用内多源自动换源后台静默替换重启，免重复解除拦截 |
-| **Mac（Intel 芯片）** | [XiaoMi-Pet-v1.4.6-macOS-Intel.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.4.6/XiaoMi-Pet-v1.4.6-macOS-Intel.zip) | 44.3 MB | 同上 |
+| **Android 手机（双猫悬浮版）** | [XiaoMi-Pet-v1.4.7-Android.apk](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.4.7/XiaoMi-Pet-v1.4.7-Android.apk) | 17.3 MB | 直接安装（与历史版本同签名，可直接覆盖更新保留数据）→ 开启「悬浮窗权限」→ 显示猫咪；双猫合体退出按真实猫身贴近对齐 + 分钟级双猫互动节律与深夜静息 + 收敛扑抓跳跃高度 |
+| **Windows 电脑** | [XiaoMi-Pet-v1.4.7-Windows-x64.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.4.7/XiaoMi-Pet-v1.4.7-Windows-x64.zip) | 47.7 MB | 全部解压缩 → 双击 `小咪.exe`（双猫退出合体贴近站位、分钟级双猫互动节律与深夜静息、收敛跳跃高度 + 任意界面按 `Esc` 立即退出逗猫） |
+| **Mac（Apple M1–M4 芯片）** | [XiaoMi-Pet-v1.4.7-macOS-AppleSilicon.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.4.7/XiaoMi-Pet-v1.4.7-macOS-AppleSilicon.zip) | 41.6 MB | 首次解压后右键 `首次点我启动小咪.command` 点「打开」并拖入应用程序；后续升级直接应用内多源自动换源后台静默替换重启，免重复解除拦截 |
+| **Mac（Intel 芯片）** | [XiaoMi-Pet-v1.4.7-macOS-Intel.zip](https://github.com/dayun25/xiaomi-desktop-pet/releases/download/v1.4.7/XiaoMi-Pet-v1.4.7-macOS-Intel.zip) | 44.3 MB | 同上 |
 
 > 💡 无法直连 GitHub 或下载偏慢时，请直接访问 [发布页（支持多源自动测速优选与线路切换）](https://dayun25.github.io/xiaomi-desktop-pet/) 下载全部四端安装包。
 

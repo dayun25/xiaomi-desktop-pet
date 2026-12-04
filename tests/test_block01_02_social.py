@@ -1123,13 +1123,13 @@ def test_duck_typed_minimal_window_fallbacks_and_delayed_grounded_frame(
 # ======================================================================
 
 
-def test_default_cooldown_is_20_to_45s(qapp: QApplication) -> None:
+def test_default_cooldown_is_120_to_240s_and_late_night_quiets_social(qapp: QApplication) -> None:
     _ = qapp
-    assert DEFAULT_COOLDOWN_RANGE == (20.0, 45.0)
+    assert DEFAULT_COOLDOWN_RANGE == (120.0, 240.0)
     leader = FakePetWindow("xiaomi", x=700.0, state="walk_right")
     follower = FakePetWindow("xiaohui", x=300.0, state="stand")
     mgr = FakePetManager({"xiaomi": leader, "xiaohui": follower})
-    coord = SocialCoordinator(mgr, rng=random.Random(30))
+    coord = SocialCoordinator(mgr, rng=random.Random(30), hour_provider=lambda: 14)
 
     now = _advance(coord, mgr, start_now=0.0, steps=4, dt=0.25)
     assert coord.active_scene is not None
@@ -1138,7 +1138,25 @@ def test_default_cooldown_is_20_to_45s(qapp: QApplication) -> None:
     assert coord.active_scene is None
     assert coord.cooldown_until is not None
     cd = coord.cooldown_until - (now + 0.25)
-    assert 20.0 <= cd <= 45.0
+    assert 120.0 <= cd <= 240.0
+
+    # Late-night (23:00-06:00) uses extended 180-360s cooldown and blocks autonomous play_fight/play_chase
+    night_a = FakePetWindow("xiaomi", x=400.0, state="stand", mood=95)
+    night_b = FakePetWindow("xiaohui", x=560.0, state="stand", mood=95)
+    night_mgr = FakePetManager({"xiaomi": night_a, "xiaohui": night_b})
+    night_coord = SocialCoordinator(
+        night_mgr,
+        rng=random.Random(1),
+        hour_provider=lambda: 23,
+        nuzzle_probability=0.0,
+        play_fight_probability=1.0,
+        play_chase_probability=1.0,
+    )
+    night_coord.tick(0.25, now=10.0)
+    assert night_coord.active_scene is None
+    night_coord._start_cooldown(100.0)
+    assert night_coord.cooldown_until is not None
+    assert 180.0 <= (night_coord.cooldown_until - 100.0) <= 360.0
 
 
 def test_feed_spectate_optional_lick_reaction_probabilistic(qapp: QApplication) -> None:

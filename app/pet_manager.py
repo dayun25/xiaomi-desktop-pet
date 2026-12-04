@@ -36,7 +36,7 @@ from app.edge_hide import (
 )
 from app.feather_wand import FeatherWandOverlay
 from app.models import ManifestError, ManifestLoader, PetManifest, PetState
-from app.mouse_chase import DualMouseChaseCoordinator
+from app.mouse_chase import DualMouseChaseCoordinator, is_escape_key_pressed
 from app.pet_window import PetWindow
 from app.social import SocialCoordinator
 from app.social_anchors import can_trigger_duo_easter, duo_average_scale
@@ -379,6 +379,7 @@ class PetManager(QObject):
         self._feather_wand_timer = QTimer(self)
         self._feather_wand_timer.setInterval(20)
         self._feather_wand_timer.timeout.connect(self._on_feather_wand_tick)
+        self._escape_key_poller = is_escape_key_pressed
 
         self._duo_fadeout_timer = QTimer(self)
         self._duo_fadeout_timer.setSingleShot(True)
@@ -980,23 +981,38 @@ class PetManager(QObject):
             win_a = self.windows.get(id_a)
             win_b = self.windows.get(id_b)
             if win_a is not None and win_b is not None:
-                if win_a.x() <= win_b.x():
+                if {id_a, id_b} == {"xiaomi", "xiaohui"}:
+                    left_id = "xiaomi"
+                    right_id = "xiaohui"
+                    left_win = win_a if id_a == "xiaomi" else win_b
+                    right_win = win_b if id_b == "xiaohui" else win_a
+                elif win_a.x() <= win_b.x():
                     left_id, left_win, right_id, right_win = id_a, win_a, id_b, win_b
                 else:
                     left_id, left_win, right_id, right_win = id_b, win_b, id_a, win_a
+
                 avail = left_win._current_screen_geometry()
-                gap_px = 10.0
-                left_raw_x = round(center_x - left_win.width() - gap_px * 0.5)
-                right_raw_x = round(center_x + gap_px * 0.5)
+                for pid, win in ((left_id, left_win), (right_id, right_win)):
+                    win.set_social_facing_flip(False)
+                    if self.is_pet_visible(pid) and win.scale_pct > 0:
+                        win.set_state("stand")
+
+                # Align restored solo cats by their *visible* body edges (not padded 256px canvas
+                # edges) right around duo center_x so they don't teleport apart on fade-out.
+                _, _, l_body_right, _ = left_win.visible_body_bounds()
+                r_body_left, _, _, _ = right_win.visible_body_bounds()
+                l_body_right_local = l_body_right - float(left_win.x())
+                r_body_left_local = r_body_left - float(right_win.x())
+                body_gap_px = 6.0
+                left_raw_x = round(center_x - body_gap_px * 0.5 - l_body_right_local)
+                right_raw_x = round(center_x + body_gap_px * 0.5 - r_body_left_local)
                 for pid, win, raw_x in (
                     (left_id, left_win, left_raw_x),
                     (right_id, right_win, right_raw_x),
                 ):
-                    win.set_social_facing_flip(False)
                     if self.is_pet_visible(pid) and win.scale_pct > 0:
                         cx, cy = win._clamp_pos_to_rect(raw_x, win._ground_y_for(avail), avail)
                         win._set_position(cx, cy)
-                        win.set_state("stand")
                     win.set_duo_hidden(False, fade_duration_ms=restore_fade)
             else:
                 for pid, win in ((id_a, win_a), (id_b, win_b)):
@@ -1352,6 +1368,9 @@ class PetManager(QObject):
         return (tip_x, tip_y)
 
     def _on_feather_wand_tick(self) -> None:
+        if self._escape_key_poller():
+            self.stop_feather_wand_chase("escape")
+            return
         self.step_feather_wand(self._feather_wand_timer.interval() / 1000.0)
 
     def stop_feather_wand_chase(self, reason: str = "user_stopped") -> None:

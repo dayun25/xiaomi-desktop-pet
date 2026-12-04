@@ -10,7 +10,9 @@ Implements Block 03 (追鼠标与爪尖遮挡):
 from __future__ import annotations
 
 import math
+import os
 import random
+import sys
 import time
 from typing import Any, Callable, Sequence
 
@@ -41,11 +43,46 @@ DEFAULT_POUNCE_GRAVITY_PX_PER_SEC2 = 2200.0
 DEFAULT_MISSED_DURATION_SEC = 0.85
 DEFAULT_POUNCE_COOLDOWN_SEC = 0.35
 DEFAULT_POUNCE_LAUNCH_HORIZ_FACTOR = 1.25
-DEFAULT_MAX_POUNCE_HEIGHT_FACTOR = 3.8
+DEFAULT_MAX_POUNCE_HEIGHT_FACTOR = 1.35
 
 _MIN_HIT_RADIUS_PX = 8.0
 _MAX_HIT_RADIUS_PX = 14.0
 _DEFAULT_PAW_ANCHOR_RIGHT = (0.74, 0.90)
+_MIDAIR_POUNCE_PAW_ANCHOR_Y = 0.46
+
+
+def is_escape_key_pressed() -> bool:
+    """Poll OS-level Escape key state without requiring Qt window focus.
+
+    Works globally during click-through Feather Wand & Mouse Chase play on Windows and macOS;
+    returns False in headless/offscreen test environments.
+    """
+    if os.environ.get("QT_QPA_PLATFORM", "").lower() in ("offscreen", "minimal"):
+        return False
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            user32 = ctypes.windll.user32
+            return bool(user32.GetAsyncKeyState(0x1B) & 0x8000)
+        except Exception:
+            return False
+    if sys.platform == "darwin":
+        try:
+            import ctypes
+            from ctypes.util import find_library
+
+            lib_path = find_library("ApplicationServices")
+            if not lib_path:
+                return False
+            app_svc = ctypes.CDLL(lib_path)
+            app_svc.CGEventSourceKeyState.argtypes = [ctypes.c_uint32, ctypes.c_uint16]
+            app_svc.CGEventSourceKeyState.restype = ctypes.c_bool
+            # kCGEventSourceStateCombinedSessionState = 1, kVK_Escape = 53
+            return bool(app_svc.CGEventSourceKeyState(1, 53))
+        except Exception:
+            return False
+    return False
 
 
 def compute_paw_tip_screen_pos(
@@ -1190,6 +1227,10 @@ class MouseChaseController:
 
             if elapsed >= DEFAULT_CROUCH_DURATION_SEC and self._pounce_stagger_delay_sec <= 0.0:
                 aim_x, aim_y = self._pounce_aim_pos
+                air_paw_anchor = (
+                    float(self._paw_anchor_frac[0]) if self._paw_anchor_frac is not None else _DEFAULT_PAW_ANCHOR_RIGHT[0],
+                    _MIDAIR_POUNCE_PAW_ANCHOR_Y,
+                )
                 paw_x, paw_y = compute_paw_tip_screen_pos(
                     wx,
                     ground_y,
@@ -1197,11 +1238,11 @@ class MouseChaseController:
                     wh,
                     facing_right=self._facing_right,
                     scale=scale,
-                    paw_anchor_frac=self._paw_anchor_frac,
+                    paw_anchor_frac=air_paw_anchor,
                 )
                 gravity = DEFAULT_POUNCE_GRAVITY_PX_PER_SEC2
-                apex_clearance = max(12.0, wh * 0.20)
-                min_h_up = max(20.0, wh * 0.26)
+                apex_clearance = max(4.0, wh * 0.03)
+                min_h_up = max(12.0, wh * 0.14)
                 max_jump_h = max(min_h_up, wh * DEFAULT_MAX_POUNCE_HEIGHT_FACTOR)
                 desired_peak_paw_y = max(float(ay) + wh * 0.12, min(paw_y, aim_y) - apex_clearance)
                 h_up = max(min_h_up, min(max_jump_h, paw_y - desired_peak_paw_y))
@@ -1275,6 +1316,10 @@ class MouseChaseController:
             self._pause_autonomous()
             self._set_window_position(next_x, min(ground_y, next_y))
 
+            air_paw_anchor = (
+                float(self._paw_anchor_frac[0]) if self._paw_anchor_frac is not None else _DEFAULT_PAW_ANCHOR_RIGHT[0],
+                _MIDAIR_POUNCE_PAW_ANCHOR_Y,
+            )
             paw_air = compute_paw_tip_screen_pos(
                 next_x,
                 min(ground_y, next_y),
@@ -1282,7 +1327,7 @@ class MouseChaseController:
                 wh,
                 facing_right=self._facing_right,
                 scale=scale,
-                paw_anchor_frac=self._paw_anchor_frac,
+                paw_anchor_frac=air_paw_anchor,
             )
             dist_air = euclidean_distance_2d(paw_air, (cx, cy))
             pounce_radius = self._pounce_hit_radius(scale)

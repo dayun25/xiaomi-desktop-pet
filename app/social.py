@@ -20,7 +20,8 @@ import logging
 import random
 import time
 from dataclasses import dataclass
-from typing import Any
+from datetime import datetime
+from typing import Any, Callable
 
 from PyQt6.QtCore import QObject, QRect, QTimer, pyqtSignal
 
@@ -42,7 +43,9 @@ logger = logging.getLogger("xiaomi_pet")
 
 SCAN_INTERVAL_MS = 250
 LEADER_WALK_TRIGGER_SEC = 1.0
-DEFAULT_COOLDOWN_RANGE: tuple[float, float] = (20.0, 45.0)
+DEFAULT_COOLDOWN_RANGE: tuple[float, float] = (120.0, 240.0)
+LATE_NIGHT_COOLDOWN_RANGE: tuple[float, float] = (180.0, 360.0)
+INITIAL_QUIET_RANGE: tuple[float, float] = (45.0, 90.0)
 SAME_GROUND_BAND_Y_PX = 80.0
 
 FOLLOW_WALK_DURATION_RANGE: tuple[float, float] = (8.0, 16.0)
@@ -70,14 +73,14 @@ NUZZLE_GAP_HEAD_RATIO = 0.5
 NUZZLE_MIN_GAP_HEAD_RATIO = 0.35
 NUZZLE_APPROACH_SPEED_PX_PER_SEC = 68.0
 NUZZLE_ARRIVE_TOLERANCE_PX = 8.0
-NUZZLE_DURATION_SEC = 3.0
+NUZZLE_DURATION_SEC = 4.5
 NUZZLE_APPROACH_TIMEOUT_SEC = 14.0
 
 GROUP_NAP_PROBABILITY = 0.55
 GROUP_NAP_GAP_HEAD_RATIO = 0.6
 GROUP_NAP_MIN_GAP_HEAD_RATIO = 0.45
 GROUP_NAP_APPROACH_SPEED_PX_PER_SEC = 64.0
-GROUP_NAP_DURATION_RANGE: tuple[float, float] = (20.0, 35.0)
+GROUP_NAP_DURATION_RANGE: tuple[float, float] = (90.0, 180.0)
 GROUP_NAP_APPROACH_TIMEOUT_SEC = 16.0
 NAP_TRIGGER_STATES: frozenset[str] = frozenset({"sleep", "easter_sploot"})
 
@@ -94,13 +97,14 @@ PLAY_CHASE_EDGE_STOP_MARGIN_PX = 24.0
 PLAY_CHASE_SPAR_PROBABILITY = 0.45
 
 PLAY_FIGHT_PROBABILITY = 0.25
-PLAY_FIGHT_DURATION_SEC = 3.0
+PLAY_FIGHT_DURATION_SEC = 4.5
 PLAY_FIGHT_Z_TOGGLE_SEC = 0.45
 PLAY_FIGHT_APPROACH_SPEED_PX_PER_SEC = 78.0
 PLAY_FIGHT_APPROACH_TIMEOUT_SEC = 14.0
 
 DUO_EASTER_PROBABILITY = 1.0
-DUO_SCENE_DEFAULT_DURATION_SEC = 4.0
+DUO_SCENE_DEFAULT_DURATION_SEC = 7.0
+DUO_SCENE_DURATION_RANGE: tuple[float, float] = (6.0, 8.0)
 
 PEEK_PLAY_INWARD_HEAD_RATIO = 1.2
 PEEK_PLAY_APPROACH_SPEED_PX_PER_SEC = 68.0
@@ -197,12 +201,17 @@ class SocialCoordinator(QObject):
         nuzzle_probability: float = 1.0,
         peek_play_probability: float = 1.0,
         duo_easter_probability: float = DUO_EASTER_PROBABILITY,
+        hour_provider: Callable[[], int] | None = None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
         self.pet_manager = pet_manager
         self._config = config if config is not None else getattr(pet_manager, "config", None)
         self._rng = rng if rng is not None else random.Random()
+        self._hour_provider: Callable[[], int] = (
+            hour_provider if hour_provider is not None else (lambda: datetime.now().hour)
+        )
+        self._custom_cooldown = cooldown_range != DEFAULT_COOLDOWN_RANGE
         self._scan_interval_ms = max(50, int(scan_interval_ms))
         self._leader_walk_trigger_sec = max(0.0, float(leader_walk_trigger_sec))
 
@@ -298,8 +307,18 @@ class SocialCoordinator(QObject):
             return False
         return self._resolve_now(now) < self._cooldown_until
 
+    def _is_late_night(self) -> bool:
+        hour = int(self._hour_provider()) % 24
+        return hour >= 23 or hour < 6
+
+    def clear_cooldown(self) -> None:
+        self._cooldown_until = None
+
     def start(self) -> None:
         self._running = True
+        if self._cooldown_until is None:
+            # Give cats a calm 45-90s startup grace period before the first autonomous duo scene.
+            self._cooldown_until = time.monotonic() + self._rng.uniform(*INITIAL_QUIET_RANGE)
         if self.enabled and not self._timer.isActive():
             self._timer.start(self._scan_interval_ms)
 
@@ -823,7 +842,10 @@ class SocialCoordinator(QObject):
     # ------------------------------------------------------------------
 
     def _start_cooldown(self, now: float) -> None:
-        low, high = self._cooldown_range
+        if not self._custom_cooldown and self._is_late_night():
+            low, high = LATE_NIGHT_COOLDOWN_RANGE
+        else:
+            low, high = self._cooldown_range
         self._cooldown_until = now + self._rng.uniform(low, high)
 
     def _end_scene(
@@ -3557,16 +3579,18 @@ class SocialCoordinator(QObject):
             return self._active_scene
 
         if not self.is_in_cooldown(t):
+            late_night = self._is_late_night()
             if self._try_scan_follow_walk(t):
                 return self._active_scene
             if self._try_scan_group_nap(t):
                 return self._active_scene
             if self._try_scan_peek_play(t):
                 return self._active_scene
-            if self._try_scan_play_fight(t):
+            if not late_night and self._try_scan_play_fight(t):
                 return self._active_scene
             if self._try_scan_nuzzle(t):
                 return self._active_scene
-            self._try_scan_play_chase(t)
+            if not late_night:
+                self._try_scan_play_chase(t)
 
         return self._active_scene

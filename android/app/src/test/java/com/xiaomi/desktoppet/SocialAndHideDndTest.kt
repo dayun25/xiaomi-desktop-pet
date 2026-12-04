@@ -27,7 +27,7 @@ class SocialAndHideDndTest {
     @Test
     fun followWalkWorksInBothRolesEnforcesDelayGapCooldownAndInstantCancel() {
         var nowMs = 10_000L
-        val coordinator = SocialCoordinator(nowMs = { nowMs }, rng = Random(42))
+        val coordinator = SocialCoordinator(nowMs = { nowMs }, rng = Random(42), hourProvider = { 14 })
 
         fun cat(
             id: String,
@@ -90,7 +90,7 @@ class SocialAndHideDndTest {
         assertTrue(stopCmds.any { it is SocialCommand.StopAndPose && it.petId == "xiaohui" })
         assertNull(coordinator.activeScene)
         val cooldown = coordinator.cooldownUntilMs - nowMs
-        assertTrue("Cooldown $cooldown should be in 20..45s", cooldown in 20_000L..45_000L)
+        assertTrue("Cooldown $cooldown should be in 120..240s", cooldown in 120_000L..240_000L)
 
         // During cooldown -> cannot start another follow walk
         nowMs += 10_000L
@@ -377,7 +377,7 @@ class SocialAndHideDndTest {
     @Test
     fun nuzzleApproachesPlaysPatpatSpawnsHeartsAndCancelsOnDndOrDrag() {
         var nowMs = 5_000L
-        val coordinator = SocialCoordinator(nowMs = { nowMs }, rng = Random(11))
+        val coordinator = SocialCoordinator(nowMs = { nowMs }, rng = Random(11), hourProvider = { 14 })
 
         fun cat(id: String, x: Float, state: String = "stand", dragging: Boolean = false, scale: Int = 72) =
             CatSocialSnapshot(
@@ -407,13 +407,13 @@ class SocialAndHideDndTest {
         )
         val poses = arrived.filterIsInstance<SocialCommand.StopAndPose>()
         assertEquals(2, poses.size)
-        assertTrue(poses.all { it.poseState == "patpat" && it.durationSec == 3.0f })
+        assertTrue(poses.all { it.poseState == "patpat" && it.durationSec == 4.5f })
         val hearts = arrived.filterIsInstance<SocialCommand.SpawnHearts>()
         assertEquals(2, hearts.size)
         assertEquals(setOf("xiaomi", "xiaohui"), hearts.map { it.petId }.toSet())
 
-        // After 3.0s -> completes cleanly and enters 20..45s cooldown
-        nowMs = 9_100L
+        // After 4.5s -> completes cleanly and enters 120..240s cooldown
+        nowMs = 10_600L
         val finished = coordinator.tick(
             listOf(cat("xiaomi", nuzzleScene.stopX, "patpat"), cat("xiaohui", 480f, "patpat")),
             lowDisturbanceMode = false,
@@ -421,7 +421,7 @@ class SocialAndHideDndTest {
         assertEquals(2, finished.filterIsInstance<SocialCommand.CancelSocial>().size)
         assertNull(coordinator.activeScene)
         val cooldown = coordinator.cooldownUntilMs - nowMs
-        assertTrue("Cooldown $cooldown should be in 20..45s", cooldown in 20_000L..45_000L)
+        assertTrue("Cooldown $cooldown should be in 120..240s", cooldown in 120_000L..240_000L)
 
         // DND suppresses Nuzzle & immediately cancels active Nuzzle without spawning hearts
         nowMs = coordinator.cooldownUntilMs + 500L
@@ -436,7 +436,7 @@ class SocialAndHideDndTest {
     @Test
     fun groupNapWalksNextToSleeperCurlsUpFor20To35sAndCancelsOnZeroScaleOrWake() {
         var nowMs = 10_000L
-        val coordinator = SocialCoordinator(nowMs = { nowMs }, rng = Random(23))
+        val coordinator = SocialCoordinator(nowMs = { nowMs }, rng = Random(23), hourProvider = { 14 })
 
         val sleeper = CatSocialSnapshot(
             petId = "xiaomi", visible = true, scalePercent = 72, state = "sleep",
@@ -450,7 +450,7 @@ class SocialAndHideDndTest {
         val cmds = coordinator.onPetEnteredSleep("xiaomi", "sleep", listOf(sleeper, partner), lowDisturbanceMode = false)
         val scene = coordinator.activeScene as? SocialScene.GroupNap
         assertNotNull("Expected GroupNap when cat enters sleep", scene)
-        assertTrue("Nap duration should be 20..35s", scene!!.napDurationMs in 20_000L..35_000L)
+        assertTrue("Nap duration should be 90..180s", scene!!.napDurationMs in 90_000L..180_000L)
         val walk = cmds.filterIsInstance<SocialCommand.WalkTo>().single()
         assertEquals("xiaohui", walk.petId)
         val partnerBodyRight = walk.targetX + 200f * 0.82f
@@ -482,7 +482,7 @@ class SocialAndHideDndTest {
         assertTrue(woke.any { it is SocialCommand.CancelSocial && it.petId == "xiaohui" })
         assertNull(coordinator.activeScene)
         val cooldown = coordinator.cooldownUntilMs - nowMs
-        assertTrue("Cooldown $cooldown should be in 20..45s", cooldown in 20_000L..45_000L)
+        assertTrue("Cooldown $cooldown should be in 120..240s", cooldown in 120_000L..240_000L)
 
         // Also supports easter_sploot trigger and instant cancel on 0% scale
         nowMs = coordinator.cooldownUntilMs + 500L
@@ -540,7 +540,7 @@ class SocialAndHideDndTest {
     @Test
     fun playChaseSprintsAtHighMoodFlipsAtEdgeFinishesInEasterPoseAndCancelsOnDrag() {
         var nowMs = 2_000L
-        val coordinator = SocialCoordinator(nowMs = { nowMs }, rng = Random(31))
+        val coordinator = SocialCoordinator(nowMs = { nowMs }, rng = Random(31), hourProvider = { 14 })
 
         fun happyCat(id: String, x: Float, mood: Int = 88, dragging: Boolean = false, screenRight: Float = 1080f) =
             CatSocialSnapshot(
@@ -600,7 +600,7 @@ class SocialAndHideDndTest {
         assertTrue(finishPoses.all { it.poseState == "easter_sploot" || it.poseState == "easter_belly" })
         assertNull(coordinator.activeScene)
         val cooldown = coordinator.cooldownUntilMs - nowMs
-        assertTrue("Cooldown $cooldown should be in 20..45s", cooldown in 20_000L..45_000L)
+        assertTrue("Cooldown $cooldown should be in 120..240s", cooldown in 120_000L..240_000L)
 
         // Dragging one cat cancels PlayChase immediately for both
         nowMs = coordinator.cooldownUntilMs + 500L
@@ -617,7 +617,7 @@ class SocialAndHideDndTest {
     @Test
     fun peekPlayWalksNearHiddenEdgeTriggersPeekThenRecallsOutAndRespectsDndOrZeroScale() {
         var nowMs = 4_000L
-        val coordinator = SocialCoordinator(nowMs = { nowMs }, rng = Random(17))
+        val coordinator = SocialCoordinator(nowMs = { nowMs }, rng = Random(17), hourProvider = { 14 })
 
         val hiddenLeft = CatSocialSnapshot(
             petId = "xiaomi", visible = true, scalePercent = 72, state = "stand",
@@ -666,7 +666,7 @@ class SocialAndHideDndTest {
         assertTrue(recalled.any { it is SocialCommand.CancelSocial && it.petId == "xiaohui" && it.resumeAutonomous })
         assertNull(coordinator.activeScene)
         val cooldown = coordinator.cooldownUntilMs - nowMs
-        assertTrue("Cooldown $cooldown should be in 20..45s", cooldown in 20_000L..45_000L)
+        assertTrue("Cooldown $cooldown should be in 120..240s", cooldown in 120_000L..240_000L)
     }
 
     @Test

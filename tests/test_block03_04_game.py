@@ -611,7 +611,7 @@ def test_high_cursor_pounce_catches_stationary_cursor_midair_and_lands() -> None
     avail = (0, 0, 1920, 1040)
     ground_y = 1040.0 - 184.0
     win = FakePetWindow(x=400.0, y=ground_y, width=184, height=184, scale=0.72)
-    target_x, target_y = 580.0, 460.0
+    target_x, target_y = 580.0, 720.0
     backend = FakeWin32Backend(virtual_rect=(0, 0, 1920, 1080), cursor_pos=(round(target_x), round(target_y)))
     hold = WinCursorHold(backend=backend, enabled=True)
     finished: list[str] = []
@@ -644,7 +644,7 @@ def test_high_cursor_pounce_catches_stationary_cursor_midair_and_lands() -> None
     assert saw_pounce is True
     assert saw_midair_catch is True
     assert saw_falling is True
-    assert min_y_reached < ground_y - 180.0
+    assert min_y_reached < ground_y - 120.0
     assert ctrl.catches_count == 1
     assert ctrl.misses_count == 0
     assert win.hearts_spawned >= 3
@@ -805,19 +805,19 @@ def test_pounce_height_scales_with_target_height_and_cat_body_size() -> None:
         return max_rise, caught, missed
 
     # 1. Same cat (0.72): lower cursor -> lower jump arc; higher cursor -> higher jump arc
-    low_rise, low_caught, _ = run_jump(0.72, target_y=700.0)
-    high_rise, high_caught, _ = run_jump(0.72, target_y=440.0)
+    low_rise, low_caught, _ = run_jump(0.72, target_y=810.0)
+    high_rise, high_caught, _ = run_jump(0.72, target_y=690.0)
     assert low_caught is True and high_caught is True
-    assert high_rise > low_rise + 140.0
+    assert high_rise > low_rise + 80.0
 
-    # 2. Same high cursor (target_y=440): tiny cat (0.30, ~77px) hits body-size cap, cannot reach, misses & sulks; big cat (0.90) catches it!
-    tiny_rise, tiny_caught, tiny_missed = run_jump(0.30, target_y=440.0)
-    big_rise, big_caught, _ = run_jump(0.90, target_y=440.0)
+    # 2. Same high cursor (target_y=690): tiny cat (0.30, ~77px) hits body-size cap (~1.35x = 104px), cannot reach, misses & sulks; big cat (0.90) catches it!
+    tiny_rise, tiny_caught, tiny_missed = run_jump(0.30, target_y=690.0)
+    big_rise, big_caught, _ = run_jump(0.90, target_y=690.0)
     assert tiny_caught is False
     assert tiny_missed is True
-    assert tiny_rise <= 77 * 3.8 + 20.0
+    assert tiny_rise <= 77 * 1.35 + 20.0
     assert big_caught is True
-    assert big_rise > tiny_rise + 150.0
+    assert big_rise > tiny_rise + 100.0
 
 
 def test_refuses_to_start_when_low_disturbance_zero_scale_or_hidden() -> None:

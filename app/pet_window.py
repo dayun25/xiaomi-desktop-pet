@@ -74,7 +74,7 @@ from app.edge_hide import (
     should_snap_to_edge_on_drop,
 )
 from app.models import PetManifest, PetState, StateSpec
-from app.mouse_chase import MouseChaseController
+from app.mouse_chase import MouseChaseController, is_escape_key_pressed
 from app.silhouette import compute_screen_body_rect, get_manifest_silhouette
 from app.win_cursor_hold import WinCursorHold
 from app.window_perch import (
@@ -458,6 +458,7 @@ class PetWindow(QWidget):
         # Block 03/04 mouse-chase mini-game & cursor hold
         walk_metrics = get_manifest_silhouette(self.manifest, "walk_right")
         self._cursor_hold = WinCursorHold(enabled=True)
+        self._escape_key_poller = is_escape_key_pressed
         self.mouse_chase = MouseChaseController(
             self,
             cursor_hold=self._cursor_hold,
@@ -2428,6 +2429,9 @@ class PetWindow(QWidget):
 
         if self.mouse_chase.is_active:
             if not self._external_chase_driver:
+                if self._escape_key_poller():
+                    self.stop_mouse_chase("escape")
+                    return
                 self.step_mouse_chase(dt)
         elif self._step_hide_transition(dt, avail, ground_y):
             pass

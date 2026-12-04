@@ -262,7 +262,8 @@ class TouchChaseEngine(
 
     fun pawTipPosition(): Pair<Float, Float> {
         val px = if (facingRight) catX + catWidth * 0.74f else catX + catWidth * 0.26f
-        val py = currentCatY + catHeight * 0.76f
+        val yRatio = if (phase == TouchChasePhase.POUNCING || phase == TouchChasePhase.CROUCHING) 0.46f else 0.76f
+        val py = currentCatY + catHeight * yRatio
         return px to py
     }
 
@@ -611,8 +612,8 @@ class TouchChaseEngine(
 
         val (pawX, pawY) = pawTipPosition()
         val g = pounceGravityPx
-        val apexClearance = maxOf(10f * density, catHeight * 0.20f)
-        val minHUp = maxOf(18f * density, catHeight * 0.26f)
+        val apexClearance = maxOf(4f * density, catHeight * 0.03f)
+        val minHUp = maxOf(12f * density, catHeight * 0.14f)
         val maxJumpH = maxOf(minHUp, catHeight * MAX_POUNCE_HEIGHT_FACTOR)
         val desiredPeakPawY = maxOf(topPaddingPx + catHeight * 0.20f, minOf(pawY, ty) - apexClearance)
         val hUp = (pawY - desiredPeakPawY).coerceIn(minHUp, maxJumpH)
@@ -817,6 +818,6 @@ class TouchChaseEngine(
         const val POUNCE_COOLDOWN_SEC = 0.35f
         const val POUNCE_GRAVITY_DP_PER_SEC2 = 1350f
         const val POUNCE_LAUNCH_HORIZ_FACTOR = 1.25f
-        const val MAX_POUNCE_HEIGHT_FACTOR = 3.8f
+        const val MAX_POUNCE_HEIGHT_FACTOR = 1.35f
     }
 }

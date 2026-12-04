@@ -533,6 +533,13 @@ def test_plan2_duo_easter_matching_scales_lifecycle_and_interrupts(
     assert xiaomi.current_state == "stand"
     assert xiaohui.current_state == "stand"
     assert vis_signals == []
+    # Restored solo cats stay snugly aligned by visible body bounds around duo midpoint (no ~115px jump!)
+    _, _, xm_body_right_after, _ = xiaomi.visible_body_bounds()
+    xh_body_left_after, _, _, _ = xiaohui.visible_body_bounds()
+    restored_body_gap = xh_body_left_after - xm_body_right_after
+    assert 0.0 <= restored_body_gap <= 14.0
+    restored_mid_x = 0.5 * (xm_body_right_after + xh_body_left_after)
+    assert abs(restored_mid_x - expected_mid_x) <= 6.0
 
     # 3. Scale change interrupts active DuoSceneWindow and restores solo windows
     assert mgr.start_duo_easter_scene("duo_wrestle", "xiaomi", "xiaohui", duration_sec=4.0) is True

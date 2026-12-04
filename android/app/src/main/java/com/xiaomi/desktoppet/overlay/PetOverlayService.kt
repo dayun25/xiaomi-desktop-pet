@@ -243,6 +243,7 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
                 maxScaleRatio = dm.maxScaleRatio,
             )
         }
+        socialCoordinator.armInitialQuietPeriod()
         val knownIds = manifests.map { it.petId }
         val defaultPercents = manifests.associate { it.petId to it.defaultScalePercent }
         companionStats = repository.loadCompanionStats()
@@ -1297,6 +1298,41 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         mainHandler.removeCallbacks(duoEndRunnable)
         val duo = activeDuoOverlay ?: return
         activeDuoOverlay = null
+
+        val bounds = computeScreenBounds()
+        val cPrimary = controllers[duo.primaryId]
+        val cPartner = controllers[duo.partnerId]
+        if (cPrimary != null && cPartner != null && cPrimary.overlayAttached && cPartner.overlayAttached) {
+            val duoCenterX = duo.params.x + duo.params.width * 0.5f
+            val isDefaultPair = (duo.primaryId == "xiaomi" && duo.partnerId == "xiaohui") ||
+                (duo.primaryId == "xiaohui" && duo.partnerId == "xiaomi")
+            val (leftCtrl, rightCtrl) = when {
+                isDefaultPair && duo.primaryId == "xiaomi" -> cPrimary to cPartner
+                isDefaultPair -> cPartner to cPrimary
+                cPrimary.physics.posX <= cPartner.physics.posX -> cPrimary to cPartner
+                else -> cPartner to cPrimary
+            }
+            val leftW = leftCtrl.currentWindowWidth().toFloat()
+            val rightW = rightCtrl.currentWindowWidth().toFloat()
+            val leftBodyRightRatio = if (leftCtrl.petId == "xiaomi") 0.62f else 0.70f
+            val rightBodyLeftRatio = if (rightCtrl.petId == "xiaohui") 0.23f else 0.28f
+            val bodyGapPx = 4f * density
+            val leftTargetX = (duoCenterX - bodyGapPx * 0.5f - leftW * leftBodyRightRatio).roundToInt()
+            val rightTargetX = (duoCenterX + bodyGapPx * 0.5f - rightW * rightBodyLeftRatio).roundToInt()
+            for ((ctrl, rawX) in listOf(leftCtrl to leftTargetX, rightCtrl to rightTargetX)) {
+                val params = ctrl.petParams ?: continue
+                val view = ctrl.petView ?: continue
+                if (ctrl.hideStage != HideStage.NONE) continue
+                val (cx, cy) = bounds.clampPosition(rawX, bounds.groundYFor(params.height), params.width, params.height)
+                params.x = cx
+                params.y = cy
+                ctrl.physics.setPosition(cx.toFloat(), cy.toFloat())
+                try {
+                    windowManager.updateViewLayout(view, params)
+                } catch (_: Exception) {
+                }
+            }
+        }
 
         if (immediate) {
             duo.view.animate().cancel()

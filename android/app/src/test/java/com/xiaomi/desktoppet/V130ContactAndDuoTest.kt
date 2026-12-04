@@ -466,5 +466,15 @@ class V130ContactAndDuoTest {
         assertEquals(4, com.xiaomi.desktoppet.engine.CompanionStatsEngine.INTERACTION_FX_CATALOG.size)
         assertEquals("sakura_petals", com.xiaomi.desktoppet.engine.CompanionStatsEngine.normalizeInteractionFx("sakura_petals"))
         assertEquals("pink_hearts", com.xiaomi.desktoppet.engine.CompanionStatsEngine.normalizeInteractionFx("unknown"))
+
+        // Verify minute-scale dual-cat pacing, initial quiet period, and late-night quiet rules
+        assertEquals(120_000L, SocialCoordinator.COOLDOWN_MIN_MS)
+        assertEquals(240_000L, SocialCoordinator.COOLDOWN_MAX_MS)
+        assertEquals(7_000L, SocialCoordinator.DUO_EASTER_DURATION_MS)
+        assertEquals(90_000L, SocialCoordinator.GROUP_NAP_MIN_MS)
+        val nightCoord = SocialCoordinator(nowMs = { 10_000L }, rng = Random(3), hourProvider = { 23 })
+        assertTrue(nightCoord.isLateNight())
+        nightCoord.armInitialQuietPeriod(10_000L)
+        assertTrue(nightCoord.cooldownUntilMs in 55_000L..100_000L)
     }
 }

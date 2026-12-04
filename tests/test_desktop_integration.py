@@ -427,6 +427,7 @@ def test_block01_02_real_pet_manager_follow_walk_and_feed_spectate(
         xiaomi.set_state("walk_right")
 
         # Tick social coordinator past 1.0s continuous leader walk
+        manager.social.clear_cooldown()
         t = 10.0
         for _ in range(6):
             t += 0.25

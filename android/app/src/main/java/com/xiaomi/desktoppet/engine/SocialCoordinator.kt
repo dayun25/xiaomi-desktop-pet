@@ -249,9 +249,24 @@ class SocialCoordinator(
     private val duoEasterProbability: Float = DEFAULT_DUO_EASTER_PROBABILITY,
     private var duoMinScaleRatio: Float = DEFAULT_DUO_MIN_SCALE_RATIO,
     private var duoMaxScaleRatio: Float = DEFAULT_DUO_MAX_SCALE_RATIO,
+    private val hourProvider: () -> Int = {
+        java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+    },
 ) {
+    private val customCooldown: Boolean = cooldownMinMs != COOLDOWN_MIN_MS || cooldownMaxMs != COOLDOWN_MAX_MS
     private val effectiveCooldownMinMs: Long = cooldownMinMs.coerceAtLeast(0L)
     private val effectiveCooldownMaxMs: Long = cooldownMaxMs.coerceAtLeast(effectiveCooldownMinMs)
+
+    fun isLateNight(): Boolean {
+        val h = ((hourProvider() % 24) + 24) % 24
+        return h >= 23 || h < 6
+    }
+
+    fun armInitialQuietPeriod(baseNowMs: Long = nowMs()) {
+        val span = (INITIAL_QUIET_MAX_MS - INITIAL_QUIET_MIN_MS).coerceAtLeast(0L)
+        val jitter = if (span == 0L) 0L else rng.nextLong(span + 1L)
+        cooldownUntilMs = maxOf(cooldownUntilMs, baseNowMs + INITIAL_QUIET_MIN_MS + jitter)
+    }
 
     var activeScene: SocialScene? = null
         private set
@@ -748,7 +763,7 @@ class SocialCoordinator(
         tryStartGroupNap(cats, now).let { if (it.isNotEmpty()) return it }
 
         val nuzzlePair = findNuzzlePair(cats)
-        val chasePair = findPlayChasePair(cats)
+        val chasePair = if (isLateNight()) null else findPlayChasePair(cats)
         if (nuzzlePair != null && chasePair != null) {
             return if (rng.nextBoolean()) {
                 startNuzzle(nuzzlePair.first, nuzzlePair.second, now)
@@ -1810,9 +1825,11 @@ class SocialCoordinator(
     }
 
     private fun scheduleCooldown(baseNowMs: Long = nowMs()) {
-        val span = (effectiveCooldownMaxMs - effectiveCooldownMinMs).coerceAtLeast(0L)
+        val minMs = if (!customCooldown && isLateNight()) LATE_NIGHT_COOLDOWN_MIN_MS else effectiveCooldownMinMs
+        val maxMs = if (!customCooldown && isLateNight()) LATE_NIGHT_COOLDOWN_MAX_MS else effectiveCooldownMaxMs
+        val span = (maxMs - minMs).coerceAtLeast(0L)
         val jitter = if (span == 0L) 0L else rng.nextLong(span + 1L)
-        cooldownUntilMs = baseNowMs + effectiveCooldownMinMs + jitter
+        cooldownUntilMs = baseNowMs + minMs + jitter
     }
 
     private fun isSameGroundBand(a: CatSocialSnapshot, b: CatSocialSnapshot): Boolean {
@@ -1914,8 +1931,12 @@ class SocialCoordinator(
     companion object {
         const val SCAN_INTERVAL_MS = 250L
         const val LEADER_MIN_WALK_MS = 1000L
-        const val COOLDOWN_MIN_MS = 20_000L
-        const val COOLDOWN_MAX_MS = 45_000L
+        const val COOLDOWN_MIN_MS = 120_000L
+        const val COOLDOWN_MAX_MS = 240_000L
+        const val LATE_NIGHT_COOLDOWN_MIN_MS = 180_000L
+        const val LATE_NIGHT_COOLDOWN_MAX_MS = 360_000L
+        const val INITIAL_QUIET_MIN_MS = 45_000L
+        const val INITIAL_QUIET_MAX_MS = 90_000L
         const val SPECTATE_WATCH_MS = 4_000L
         const val FEED_STEAL_LICK_CHANCE = 0.35f
         const val FEED_STEAL_LICK_MS = 1_500L
@@ -1925,13 +1946,13 @@ class SocialCoordinator(
         const val NUZZLE_MAX_DISTANCE_DP = 220f
         const val NUZZLE_GAP_HEAD_RATIO = 0.25f
         const val NUZZLE_OVERLAP_FRAC = 0.18f
-        const val NUZZLE_DURATION_MS = 3_000L
+        const val NUZZLE_DURATION_MS = 4_500L
         const val NUZZLE_APPROACH_TIMEOUT_MS = 10_000L
 
         const val GROUP_NAP_GAP_HEAD_RATIO = 0.45f
         const val GROUP_NAP_OVERLAP_FRAC = 0.18f
-        const val GROUP_NAP_MIN_MS = 20_000L
-        const val GROUP_NAP_MAX_MS = 35_000L
+        const val GROUP_NAP_MIN_MS = 90_000L
+        const val GROUP_NAP_MAX_MS = 180_000L
         const val GROUP_NAP_APPROACH_TIMEOUT_MS = 12_000L
 
         const val FEED_SPECTATE_OVERLAP_FRAC = 0.08f
@@ -1946,11 +1967,11 @@ class SocialCoordinator(
         const val PLAY_CHASE_SPEED_FACTOR = 1.4f
 
         const val PLAY_FIGHT_OVERLAP_FRAC = 0.18f
-        const val PLAY_FIGHT_DURATION_MS = 3_600L
+        const val PLAY_FIGHT_DURATION_MS = 4_500L
         const val PLAY_FIGHT_Z_SWAP_MS = 800L
         const val PLAY_FIGHT_APPROACH_TIMEOUT_MS = 10_000L
 
-        const val DUO_EASTER_DURATION_MS = 4_500L
+        const val DUO_EASTER_DURATION_MS = 7_000L
         const val DEFAULT_DUO_EASTER_PROBABILITY = 1.0f
         const val DEFAULT_DUO_MIN_SCALE_RATIO = 0.75f
         const val DEFAULT_DUO_MAX_SCALE_RATIO = 1.35f

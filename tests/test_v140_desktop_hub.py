@@ -529,6 +529,21 @@ def test_v140_feather_wand_dual_cat_chase_sfx_and_stats(
         assert mgr.feather_wand_overlay is None
         assert xiaomi.mouse_chase.is_active is False
         assert xiaohui.mouse_chase.is_active is False
+
+        # Global OS-level Esc poll also exits feather wand & standalone mouse chase without window focus
+        ok2, err2 = mgr.start_feather_wand_chase(None)
+        assert ok2 is True and err2 is None
+        mgr._escape_key_poller = lambda: True
+        mgr._on_feather_wand_tick()
+        assert mgr.is_feather_wand_active is False
+        assert xiaomi.mouse_chase.is_active is False
+        assert xiaohui.mouse_chase.is_active is False
+
+        ok3, err3 = xiaomi.start_mouse_chase()
+        assert ok3 is True and err3 is None
+        xiaomi._escape_key_poller = lambda: True
+        xiaomi.step_physics(0.02)
+        assert xiaomi.mouse_chase.is_active is False
     finally:
         mgr.cleanup()
 

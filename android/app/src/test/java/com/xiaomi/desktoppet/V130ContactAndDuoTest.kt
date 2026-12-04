@@ -426,6 +426,8 @@ class V130ContactAndDuoTest {
         assertEquals("显示", com.xiaomi.desktoppet.overlay.PetOverlayService.notificationVisibilityActionLabel(false))
         assertEquals("关闭互动", com.xiaomi.desktoppet.overlay.PetOverlayService.notificationInteractiveActionLabel(true))
         assertEquals("开启互动", com.xiaomi.desktoppet.overlay.PetOverlayService.notificationInteractiveActionLabel(false))
+        assertEquals("🐾 关闭互动", com.xiaomi.desktoppet.overlay.PetOverlayService.mainPanelInteractiveButtonLabel(true))
+        assertEquals("🐾 允许互动", com.xiaomi.desktoppet.overlay.PetOverlayService.mainPanelInteractiveButtonLabel(false))
     }
 
     @Test

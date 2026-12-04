@@ -132,13 +132,13 @@
                     android:layout_height="48dp"
                     android:layout_marginStart="8dp"
                     android:layout_weight="1"
-                    android:background="@drawable/bg_pill_active_green"
+                    android:background="@drawable/bg_chip_normal"
                     android:clickable="true"
                     android:focusable="true"
                     android:gravity="center"
                     android:singleLine="true"
-                    android:text="🐾 允许互动"
-                    android:textColor="@color/status_ok"
+                    android:text="🐾 关闭互动"
+                    android:textColor="@color/text_primary"
                     android:textSize="12.5sp"
                     android:textStyle="bold" />
             </LinearLayout>
@@ -761,7 +761,7 @@
                     android:background="@drawable/bg_chip_normal"
                     android:paddingHorizontal="10dp"
                     android:paddingVertical="3dp"
-                    android:text="当前版本 v1.4.4"
+                    android:text="当前版本 v1.4.5"
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp"
                     android:textStyle="bold" />

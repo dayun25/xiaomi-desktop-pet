@@ -706,7 +706,7 @@ class PetManagementPage(QWidget):
         self.touch_interactive_cb.toggled.connect(self.pet_manager.set_touch_interactive)
         self.touch_interactive_cb.setVisible(False)
 
-        self.touch_interactive_btn = QPushButton("🐾 允许互动")
+        self.touch_interactive_btn = QPushButton("🐾 关闭互动")
         self.touch_interactive_btn.clicked.connect(self._on_toggle_touch_interactive)
         ctrl_row.addWidget(self.touch_interactive_btn)
 
@@ -871,8 +871,8 @@ class PetManagementPage(QWidget):
         self.touch_interactive_cb.blockSignals(True)
         self.touch_interactive_cb.setChecked(interactive)
         self.touch_interactive_cb.blockSignals(False)
-        self.touch_interactive_btn.setText("🐾 允许互动" if interactive else "🐾 关闭互动")
-        self.touch_interactive_btn.setObjectName("ActiveGreenBtn" if interactive else "")
+        self.touch_interactive_btn.setText("🐾 关闭互动" if interactive else "🐾 允许互动")
+        self.touch_interactive_btn.setObjectName("" if interactive else "ActiveGreenBtn")
         self.duo_btn.setVisible(visible_count >= 2)
         for widget in (self.toggle_all_vis_btn, self.touch_interactive_btn):
             st = widget.style()

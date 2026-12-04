@@ -942,15 +942,15 @@ class MainActivity : AppCompatActivity() {
             btnTogglePet.text = getString(R.string.btn_summon_pet)
         }
 
-        btnTouchInteractive.text = if (touchInteractive) "🐾 允许互动" else "🐾 关闭互动"
+        btnTouchInteractive.text = PetOverlayService.mainPanelInteractiveButtonLabel(touchInteractive)
         btnTouchInteractive.background = ContextCompat.getDrawable(
             this,
-            if (touchInteractive) R.drawable.bg_pill_active_green else R.drawable.bg_chip_normal,
+            if (touchInteractive) R.drawable.bg_chip_normal else R.drawable.bg_pill_active_green,
         )
         btnTouchInteractive.setTextColor(
             ContextCompat.getColor(
                 this,
-                if (touchInteractive) R.color.status_ok else R.color.text_secondary,
+                if (touchInteractive) R.color.text_primary else R.color.status_ok,
             ),
         )
         val hasDuo = discoveredManifests.size >= 2
@@ -1296,9 +1296,9 @@ class MainActivity : AppCompatActivity() {
                 @Suppress("DEPRECATION")
                 packageManager.getPackageInfo(packageName, 0)
             }
-            info.versionName?.takeIf { it.isNotBlank() } ?: "1.4.4"
+            info.versionName?.takeIf { it.isNotBlank() } ?: "1.4.5"
         } catch (_: Exception) {
-            "1.4.4"
+            "1.4.5"
         }
     }
 

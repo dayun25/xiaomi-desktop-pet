@@ -225,9 +225,11 @@ def test_v140_click_through_sync_across_pet_and_duo_windows(
         autostart_getter=lambda: False,
         autostart_setter=lambda _v: True,
     )
+    center = PetCenterWindow(mgr)
     try:
         assert mgr.duo_window is not None
         assert tray._touch_interactive_action.isChecked() is True
+        assert center.management_page.touch_interactive_btn.text() == "🐾 关闭互动"
         for win in mgr.windows.values():
             assert win.is_click_through is False
             assert not bool(win.windowFlags() & Qt.WindowType.WindowTransparentForInput)
@@ -236,6 +238,7 @@ def test_v140_click_through_sync_across_pet_and_duo_windows(
         # Uncheck "允许点击交互" -> click-through enabled on all PetWindows + DuoSceneWindow
         tray._touch_interactive_action.setChecked(False)
         assert cfg.touch_interactive is False
+        assert center.management_page.touch_interactive_btn.text() == "🐾 允许互动"
         assert UserConfig.load(paths.config_path).touch_interactive is False
         for win in mgr.windows.values():
             assert win.is_click_through is True
@@ -249,11 +252,13 @@ def test_v140_click_through_sync_across_pet_and_duo_windows(
         # Re-enable interaction cleanly removes click-through
         tray._touch_interactive_action.setChecked(True)
         assert cfg.touch_interactive is True
+        assert center.management_page.touch_interactive_btn.text() == "🐾 关闭互动"
         for win in mgr.windows.values():
             assert win.is_click_through is False
             assert not bool(win.windowFlags() & Qt.WindowType.WindowTransparentForInput)
         assert mgr.duo_window.is_click_through is False
     finally:
+        center.close()
         tray.cleanup()
         mgr.cleanup()
 

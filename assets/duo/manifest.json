@@ -23,7 +23,7 @@
       "fps": 5.0,
       "loop": true,
       "hearts": false,
-      "display_scale": 0.8
+      "display_scale": 0.68
     },
     "duo_groom": {
       "label": "双猫互相舔毛",
@@ -57,7 +57,7 @@
       "fps": 6.5,
       "loop": true,
       "hearts": false,
-      "display_scale": 0.7
+      "display_scale": 0.69
     }
   }
 }

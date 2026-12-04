@@ -4471,6 +4471,9 @@ class PetOverlayService : Service(), QuickMenuOverlay.Callbacks {
         internal fun notificationInteractiveActionLabel(interactive: Boolean): String =
             if (interactive) "关闭互动" else "开启互动"
 
+        internal fun mainPanelInteractiveButtonLabel(interactive: Boolean): String =
+            if (interactive) "🐾 关闭互动" else "🐾 允许互动"
+
         fun sendCommand(context: Context, action: String, extras: (Intent.() -> Unit)? = null) {
             val intent = Intent(context, PetOverlayService::class.java).apply {
                 this.action = action
